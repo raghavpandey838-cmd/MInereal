@@ -8,8 +8,37 @@
     <meta property="og:title" content="Minecraft Web Edition" />
     <meta property="og:description" content="Authentic full-featured 3D voxel sandbox game featuring procedurally generated biomes, caves, survival &amp; creative modes, mining, crafting, mobs, and day/night cycle." />
   </head>
-  <body class="m-0 p-0 overflow-hidden bg-black select-none">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+  <body style="margin:0;padding:0;background:#111111;color:#ffffff;overflow:hidden;width:100%;height:100%;" class="m-0 p-0 overflow-hidden bg-black text-white select-none">
+    <div id="root">
+      <div id="mc-preloader" style="position:fixed;inset:0;background:#121212;color:#eeeeee;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:sans-serif;z-index:9999;">
+        <div style="font-size:32px;font-weight:bold;letter-spacing:2px;color:#55ff55;text-shadow:2px 2px #000;margin-bottom:10px;">MINECRAFT</div>
+        <div style="font-size:14px;color:#aaaaaa;margin-bottom:20px;">Loading voxel world...</div>
+        <div id="mc-deploy-hint" style="display:none;margin-top:16px;max-width:520px;padding:18px;background:#201c1c;border:2px solid #ef4444;border-radius:8px;font-size:13px;color:#fecaca;line-height:1.6;text-align:left;">
+          <div style="font-weight:bold;color:#f87171;font-size:14px;margin-bottom:6px;">Static Build Redirect</div>
+          <div style="margin-bottom:10px;">This host does not compile raw TSX directly. Launch the pre-compiled build below:</div>
+          <a href="./docs/" style="display:inline-block;padding:8px 14px;background:#22c55e;color:#000;font-weight:bold;border-radius:4px;text-decoration:none;font-size:12px;">Open Compiled Game (/docs) &rarr;</a>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./src/main.tsx"></script>
+    <script>
+      (function () {
+        var isUncompiled = Boolean(document.querySelector('script[src*="main.tsx"]'));
+        var host = window.location.hostname || '';
+        var path = window.location.pathname || '/';
+        if (isUncompiled && host.endsWith('github.io') && path.indexOf('/docs') === -1) {
+          if (!path.endsWith('/')) path += '/';
+          window.location.replace(path + 'docs/' + window.location.search + window.location.hash);
+          return;
+        }
+        setTimeout(function () {
+          var hint = document.getElementById('mc-deploy-hint');
+          var preloader = document.getElementById('mc-preloader');
+          if (hint && preloader) {
+            hint.style.display = 'block';
+          }
+        }, 4500);
+      })();
+    </script>
   </body>
 </html>
