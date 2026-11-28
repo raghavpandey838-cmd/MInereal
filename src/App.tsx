@@ -47,6 +47,7 @@ import { ChestModal } from './components/ChestModal';
 import { PauseMenu } from './components/PauseMenu';
 import { AdvancementsModal } from './components/AdvancementsModal';
 import { F3DebugScreen } from './components/F3DebugScreen';
+import { TouchControls } from './components/TouchControls';
 
 type ModalType =
   | 'none'
@@ -161,6 +162,15 @@ export default function App() {
   const [dragonHealth, setDragonHealth] = useState<{ current: number; max: number } | null>(null);
   const [mountedVehicleType, setMountedVehicleType] = useState<string | null>(null);
   const [isUnderwater, setIsUnderwater] = useState<boolean>(false);
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      'ontouchstart' in window ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+      Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
+    );
+  });
+  const [touchSprint, setTouchSprint] = useState<boolean>(false);
 
   const [gameSettings, setGameSettings] = useState<GameSettings>({
     fov: 75,
@@ -179,6 +189,15 @@ export default function App() {
 
   const soundsRef = useRef<SoundManager>(new SoundManager());
   const lastSpaceDownRef = useRef<number>(0);
+  const touchMoveRef = useRef<{ forward: number; right: number }>({ forward: 0, right: 0 });
+  const lookTouchRef = useRef<{ id: number | null; lastX: number; lastY: number }>({
+    id: null,
+    lastX: 0,
+    lastY: 0,
+  });
+  const vehicleKeysRef = useRef<Record<string, boolean>>({});
+  const handleMineRef = useRef<() => void>(() => {});
+  const handleInteractRef = useRef<() => void>(() => {});
 
   const engineRef = useRef<{
     scene: THREE.Scene;
@@ -251,6 +270,8 @@ export default function App() {
     selectedHotbarIndex,
     gameSettings,
     playerStats,
+    touchControlsEnabled,
+    touchSprint,
   });
   stateRefs.current = {
     gameState,
@@ -263,7 +284,33 @@ export default function App() {
     selectedHotbarIndex,
     gameSettings,
     playerStats,
+    touchControlsEnabled,
+    touchSprint,
   };
+
+  const tryLockPointer = useCallback(() => {
+    if (stateRefs.current.touchControlsEnabled) return;
+    try {
+      const canvas = mountRef.current?.querySelector('canvas');
+      if (canvas && typeof canvas.requestPointerLock === 'function') {
+        const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch {
+      // Ignore pointer lock rejection on mobile/sandbox browsers
+    }
+  }, []);
+
+  const handleTouchMoveInput = useCallback((forward: number, right: number) => {
+    touchMoveRef.current.forward = forward;
+    touchMoveRef.current.right = right;
+  }, []);
+
+  const handleTouchVirtualKey = useCallback((code: string, pressed: boolean) => {
+    if (engineRef.current) {
+      engineRef.current.keys[code] = pressed;
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -467,11 +514,11 @@ export default function App() {
       setActiveModal('none');
       setGameState('playing');
       showToast('Loaded saved world');
-      mountRef.current?.querySelector('canvas')?.requestPointerLock?.();
+      tryLockPointer();
     } catch {
       showToast('Failed to load saved world');
     }
-  }, [showToast]);
+  }, [showToast, tryLockPointer]);
 
   // Mount Three.js Engine
   useEffect(() => {
@@ -605,10 +652,10 @@ export default function App() {
       if (curModal !== 'none') {
         if (e.code === 'KeyE' && curModal === 'inventory') {
           setActiveModal('none');
-          engine.renderer.domElement.requestPointerLock?.();
+          tryLockPointer();
         } else if (e.code === 'KeyB' && curModal === 'build') {
           setActiveModal('none');
-          engine.renderer.domElement.requestPointerLock?.();
+          tryLockPointer();
         }
         return;
       }
@@ -748,7 +795,15 @@ export default function App() {
       renderer.domElement.remove();
       engineRef.current = null;
     };
-  }, [handleUndo, handleRedo, handlePickBlock, showToast, unlockAdvancement]);
+  }, [handleUndo, handleRedo, handlePickBlock, showToast, unlockAdvancement, tryLockPointer]);
+
+  useEffect(() => {
+    if (gameState !== 'playing' || activeModal !== 'none') {
+      lookTouchRef.current.id = null;
+      touchMoveRef.current.forward = 0;
+      touchMoveRef.current.right = 0;
+    }
+  }, [gameState, activeModal]);
 
   // Live Settings Synchronization
   useEffect(() => {
@@ -909,15 +964,20 @@ export default function App() {
       if (keys['ArrowLeft']) engine.cameraYaw += 2.4 * dt;
       if (keys['ArrowRight']) engine.cameraYaw -= 2.4 * dt;
 
-      vehicles.updateVehicles(world, dt, keys, (sx, sy, sz) => {
+      const vk = vehicleKeysRef.current;
+      vk['KeyW'] = !!(keys['KeyW'] || touchMoveRef.current.forward > 0.25);
+      vk['KeyS'] = !!(keys['KeyS'] || touchMoveRef.current.forward < -0.25);
+      vk['KeyA'] = !!(keys['KeyA'] || touchMoveRef.current.right < -0.25);
+      vk['KeyD'] = !!(keys['KeyD'] || touchMoveRef.current.right > 0.25);
+      vehicles.updateVehicles(world, dt, vk, (sx, sy, sz) => {
         entities.spawnParticleBurst(sx, sy, sz, '#7dd3fc', 3);
         soundsRef.current.playSplash(0.35);
       });
 
-      const isSprinting = !!(keys['ControlLeft'] || keys['ControlRight'] || keys['KeyR']);
+      const isSprinting = !!(keys['ControlLeft'] || keys['ControlRight'] || keys['KeyR'] || s.touchSprint);
       const isSneaking = !!(keys['ShiftLeft'] || keys['ShiftRight']);
-      let moveForward = 0;
-      let moveRight = 0;
+      let moveForward = touchMoveRef.current.forward;
+      let moveRight = touchMoveRef.current.right;
       if (keys['KeyW']) moveForward += 1;
       if (keys['KeyS']) moveForward -= 1;
       if (keys['KeyA']) moveRight -= 1;
@@ -956,13 +1016,19 @@ export default function App() {
         sc.horizForward.set(-Math.sin(engine.cameraYaw), 0, -Math.cos(engine.cameraYaw)).normalize();
         sc.horizRight.set(Math.cos(engine.cameraYaw), 0, -Math.sin(engine.cameraYaw)).normalize();
 
+        const rawInputMag = Math.hypot(moveForward, moveRight);
+        const inputMag = Math.min(1, rawInputMag);
         sc.moveVec.set(0, 0, 0);
-        if (moveForward !== 0 || moveRight !== 0) {
-          sc.moveVec.addScaledVector(sc.horizForward, moveForward).addScaledVector(sc.horizRight, moveRight).normalize();
+        if (rawInputMag > 0.001) {
+          sc.moveVec
+            .addScaledVector(sc.horizForward, moveForward)
+            .addScaledVector(sc.horizRight, moveRight)
+            .normalize()
+            .multiplyScalar(inputMag);
         }
 
         // True surface & mid-air momentum acceleration (ice slip vs crisp ground vs mid-air inertia)
-        const hasInput = moveForward !== 0 || moveRight !== 0;
+        const hasInput = rawInputMag > 0.02;
         const accel = s.isFlying
           ? 20.0
           : sc.wasInWater
@@ -1745,12 +1811,15 @@ export default function App() {
     }
   };
 
+  handleMineRef.current = handleMine;
+  handleInteractRef.current = handleInteract;
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.target !== mountRef.current?.querySelector('canvas') && e.target !== mountRef.current) return;
     if (activeModal !== 'none' || gameState !== 'playing') return;
 
-    if (document.pointerLockElement !== mountRef.current?.querySelector('canvas')) {
-      mountRef.current?.querySelector('canvas')?.requestPointerLock?.();
+    if (!touchControlsEnabled && document.pointerLockElement !== mountRef.current?.querySelector('canvas')) {
+      tryLockPointer();
       return;
     }
 
@@ -1759,6 +1828,52 @@ export default function App() {
       e.preventDefault();
       handlePickBlock();
     } else if (e.button === 2) handleInteract();
+  };
+
+  // Multi-touch screen swipe for smooth camera look on phones/tablets
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (gameState !== 'playing' || activeModal !== 'none') return;
+    const canvas = mountRef.current?.querySelector('canvas');
+    if (e.target !== canvas && e.target !== mountRef.current) return;
+    if (lookTouchRef.current.id !== null) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    lookTouchRef.current = { id: touch.identifier, lastX: touch.clientX, lastY: touch.clientY };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const id = lookTouchRef.current.id;
+    if (id === null) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (touch.identifier === id) {
+        const dx = touch.clientX - lookTouchRef.current.lastX;
+        const dy = touch.clientY - lookTouchRef.current.lastY;
+        lookTouchRef.current.lastX = touch.clientX;
+        lookTouchRef.current.lastY = touch.clientY;
+
+        const touchSens = Math.max(0.0038, gameSettings.mouseSensitivity * 2.1);
+        engine.cameraYaw -= dx * touchSens;
+        engine.cameraPitch -= dy * touchSens;
+        const maxPitch = Math.PI / 2 - 0.05;
+        engine.cameraPitch = Math.max(-maxPitch, Math.min(maxPitch, engine.cameraPitch));
+        break;
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const id = lookTouchRef.current.id;
+    if (id === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === id) {
+        lookTouchRef.current.id = null;
+        break;
+      }
+    }
   };
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -1875,8 +1990,11 @@ export default function App() {
     engine.sky.isAutoCycle = gameSettings.isAutoDayNight;
     engine.sky.setTimeOfDay(mode === 'creative' ? 0.5 : 0.68);
 
+    setTouchSprint(false);
+    touchMoveRef.current = { forward: 0, right: 0 };
+    lookTouchRef.current.id = null;
     setGameState('playing');
-    mountRef.current?.querySelector('canvas')?.requestPointerLock?.();
+    tryLockPointer();
   };
 
   // WorldEdit Region Action
@@ -1942,15 +2060,19 @@ export default function App() {
 
   const closeModalToGame = () => {
     setActiveModal('none');
-    mountRef.current?.querySelector('canvas')?.requestPointerLock?.();
+    tryLockPointer();
   };
 
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-black select-none font-mono"
+      className="relative w-screen h-screen overflow-hidden bg-black select-none font-mono touch-none"
       onMouseDown={handleMouseDown}
       onWheel={handleWheel}
       onMouseMove={handleMouseMove}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* 3D WebGL Canvas Mount */}
@@ -1991,6 +2113,15 @@ export default function App() {
             toastMessage={toastMessage}
             dragonHealth={dragonHealth}
             cameraMode={gameSettings.cameraMode}
+            touchEnabled={touchControlsEnabled}
+            onToggleTouch={() => {
+              setTouchControlsEnabled((prev) => {
+                const next = !prev;
+                if (next) document.exitPointerLock?.();
+                showToast(next ? 'Touch Controls ON' : 'Touch Controls OFF');
+                return next;
+              });
+            }}
             onToggleCamera={() =>
               setGameSettings((prev) => ({
                 ...prev,
@@ -2022,6 +2153,18 @@ export default function App() {
             onToggleHoverLock={() =>
               setFlightConfig((prev) => ({ ...prev, hoverLock: !prev.hoverLock }))
             }
+          />
+
+          <TouchControls
+            visible={touchControlsEnabled && activeModal === 'none'}
+            isFlying={isFlying}
+            isUnderwater={isUnderwater}
+            isSprinting={touchSprint}
+            onToggleSprint={() => setTouchSprint((prev) => !prev)}
+            onMoveInput={handleTouchMoveInput}
+            onSetVirtualKey={handleTouchVirtualKey}
+            onMineAction={() => handleMineRef.current()}
+            onPlaceAction={() => handleInteractRef.current()}
           />
 
           <F3DebugScreen

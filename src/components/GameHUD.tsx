@@ -32,6 +32,8 @@ interface GameHUDProps {
   toastMessage?: string | null;
   dragonHealth?: { current: number; max: number } | null;
   cameraMode: CameraMode;
+  touchEnabled?: boolean;
+  onToggleTouch?: () => void;
   onToggleCamera: () => void;
   onOpenSettings: () => void;
   onOpenInventory: () => void;
@@ -58,6 +60,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   toastMessage,
   dragonHealth,
   cameraMode,
+  touchEnabled = false,
+  onToggleTouch,
   onToggleCamera,
   onOpenInventory,
   onOpenBuildStudio,
@@ -74,16 +78,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     undoCount > 0;
 
   return (
-    <div className="absolute inset-0 pointer-events-none select-none flex flex-col justify-between p-3 z-20">
+    <div className="absolute inset-0 pointer-events-none select-none flex flex-col justify-between p-2 sm:p-3 z-20">
       {/* Top Header: Clean Telemetry & Quick Actions */}
       <div className="flex flex-col items-center w-full">
-        <div className="flex justify-between items-start w-full text-xs font-mono text-white/95 drop-shadow-md gap-2">
-          <div className="bg-black/45 backdrop-blur-sm px-3 py-1.5 rounded border border-white/15 space-y-0.5">
+        <div className="flex justify-between items-start w-full text-[10px] sm:text-xs font-mono text-white/95 drop-shadow-md gap-1.5 sm:gap-2">
+          <div className="bg-black/45 backdrop-blur-sm px-2 sm:px-3 py-1 sm:py-1.5 rounded border border-white/15 space-y-0.5 max-w-[46vw] sm:max-w-none truncate">
             <div>
               XYZ: {coords.x.toFixed(1)} / {coords.y.toFixed(1)} / {coords.z.toFixed(1)}
             </div>
-            <div className="text-stone-300">
+            <div className="text-stone-300 hidden sm:block">
               Facing: {heading} · FPS: {fps} · Mode: {gameMode.toUpperCase()}
+            </div>
+            <div className="text-stone-300 sm:hidden">
+              {heading} · {fps}fps · {gameMode.slice(0, 4).toUpperCase()}
             </div>
             {isFlying && (
               <div className="text-cyan-300">
@@ -104,13 +111,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap justify-end gap-1.5 pointer-events-auto">
+          <div
+            className="flex flex-wrap justify-end gap-1 sm:gap-1.5 pointer-events-auto"
+            onTouchStart={(e) => e.stopPropagation()}
+          >
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleFly();
               }}
-              className={`px-2.5 py-1 text-xs font-bold border rounded transition-colors cursor-pointer ${
+              className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer ${
                 isFlying
                   ? 'bg-cyan-700/90 border-cyan-400 text-white'
                   : 'bg-black/55 border-white/20 text-stone-200 hover:bg-black/75'
@@ -125,7 +135,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   e.stopPropagation();
                   onToggleHoverLock();
                 }}
-                className={`px-2.5 py-1 text-xs font-bold border rounded transition-colors cursor-pointer ${
+                className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer ${
                   flightConfig.hoverLock
                     ? 'bg-sky-700/90 border-sky-400 text-white'
                     : 'bg-black/55 border-white/20 text-stone-300 hover:bg-black/75'
@@ -140,7 +150,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.stopPropagation();
                 onOpenBuildStudio();
               }}
-              className="px-2.5 py-1 text-xs font-bold bg-emerald-900/75 border border-emerald-500/60 text-emerald-100 rounded hover:bg-emerald-800/85 cursor-pointer"
+              className="px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold bg-emerald-900/75 border border-emerald-500/60 text-emerald-100 rounded hover:bg-emerald-800/85 cursor-pointer"
             >
               BUILD [B]
             </button>
@@ -150,7 +160,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.stopPropagation();
                 onOpenInventory();
               }}
-              className="px-2.5 py-1 text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
+              className="px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
             >
               INV [E]
             </button>
@@ -160,17 +170,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.stopPropagation();
                 onToggleCamera();
               }}
-              className="px-2.5 py-1 text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
+              className="px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
             >
               {cameraMode === 'first-person' ? '1st' : cameraMode === 'third-person-back' ? '3rd-B' : '3rd-F'}
             </button>
+
+            {onToggleTouch && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTouch();
+                }}
+                className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer ${
+                  touchEnabled
+                    ? 'bg-amber-700/90 border-amber-400 text-white'
+                    : 'bg-black/55 border-white/20 text-stone-200 hover:bg-black/75'
+                }`}
+              >
+                TOUCH
+              </button>
+            )}
 
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenPause();
               }}
-              className="px-2.5 py-1 text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
+              className="px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold bg-black/55 border border-white/20 text-stone-200 rounded hover:bg-black/75 cursor-pointer"
             >
               MENU
             </button>
@@ -222,7 +248,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {gameMode !== 'creative' && gameMode !== 'spectator' && (
-          <div className="flex justify-between w-80 mb-1.5 px-1 drop-shadow-md">
+          <div className="flex justify-between w-72 sm:w-80 mb-1.5 px-1 drop-shadow-md">
             {/* Hearts (20 HP = 10 Hearts) */}
             <div className="flex gap-0.5">
               {Array.from({ length: 10 }).map((_, i) => {
@@ -231,7 +257,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 return (
                   <Heart
                     key={i}
-                    className={`w-4 h-4 ${
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
                       filled
                         ? 'fill-red-500 text-red-600'
                         : half
@@ -250,7 +276,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 return (
                   <div
                     key={i}
-                    className={`w-3.5 h-3.5 rounded-xs border ${
+                    className={`w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-xs border ${
                       filled ? 'bg-amber-600 border-amber-800' : 'bg-stone-800 border-stone-600'
                     }`}
                   />
@@ -261,7 +287,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Hotbar Slots (9 items) */}
-        <div className="flex bg-stone-900/85 border-2 border-stone-600 rounded p-1 gap-1 shadow-2xl backdrop-blur-sm pointer-events-auto">
+        <div
+          className="flex bg-stone-900/85 border-2 border-stone-600 rounded p-0.5 sm:p-1 gap-0.5 sm:gap-1 shadow-2xl backdrop-blur-sm pointer-events-auto"
+          onTouchStart={(e) => e.stopPropagation()}
+        >
           {inventory.slice(0, 9).map((slot, idx) => {
             const durRatio =
               slot && slot.durability !== undefined && slot.maxDurability
@@ -274,7 +303,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   e.stopPropagation();
                   onSelectSlot(idx);
                 }}
-                className={`w-11 h-11 relative flex items-center justify-center border-2 rounded transition-transform cursor-pointer ${
+                className={`w-9 h-9 sm:w-11 sm:h-11 relative flex items-center justify-center border-2 rounded transition-transform cursor-pointer ${
                   selectedSlot === idx
                     ? 'border-white bg-stone-700 scale-105 shadow-[0_0_8px_rgba(255,255,255,0.4)]'
                     : 'border-stone-700 bg-stone-800/90 hover:border-stone-500'
@@ -286,7 +315,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <img
                       src={TextureManager.getItemIcon(slot.id)}
                       alt={slot.id}
-                      className="w-8 h-8 object-contain pixelated drop-shadow"
+                      className="w-6 h-6 sm:w-8 sm:h-8 object-contain pixelated drop-shadow"
                     />
                     {slot.count > 1 && (
                       <span className="absolute bottom-0.5 right-1 text-[11px] font-bold text-white drop-shadow-[0_1px_2px_#000]">
