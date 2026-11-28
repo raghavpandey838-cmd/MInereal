@@ -4,360 +4,337 @@
  */
 
 import * as THREE from 'three';
-import { WeatherType } from './weather';
+import { WeatherType } from './types';
 
-export class DayNightCycle {
+export class SkyManager {
   public scene: THREE.Scene;
-  public sunLight: THREE.DirectionalLight;
+  public timeOfDay: number = 0.5; // 0.0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset
+  public isAutoCycle: boolean = true;
+  public dayDurationSec: number = 600;
+
+  public dirLight: THREE.DirectionalLight;
   public hemiLight: THREE.HemisphereLight;
   public sunMesh: THREE.Mesh;
-  public sunCoronaMesh: THREE.Mesh;
   public moonMesh: THREE.Mesh;
-  public starPoints: THREE.Points;
-  public cloudMesh: THREE.Mesh;
-  public cloudTexture: THREE.CanvasTexture;
-  public timeOfDay: number = 0.5; // 0.0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset
-  public dayDurationSec: number = 360; // 6 minute full 24-hr day/night cycle
-  public isAutoCycle: boolean = true; // Toggleable in settings
-  public isUnderwater: boolean = false;
+  public skyDome: THREE.Mesh;
+  public clouds: THREE.InstancedMesh;
+  public fog: THREE.FogExp2;
 
-  constructor(scene: THREE.Scene) {
+  private skyMaterial: THREE.ShaderMaterial;
+  private cloudMaterial: THREE.MeshLambertMaterial;
+  private cloudPositions: { x: number; y: number; z: number; sx: number; sz: number; speed: number }[] = [];
+  private dummyObj = new THREE.Object3D();
+  private sunDir = new THREE.Vector3(0, 1, 0);
+  private targetColorA = new THREE.Color();
+  private targetColorB = new THREE.Color();
+  private horizonColor = new THREE.Color(0x7fb4f2);
+  private underwaterFogColor = new THREE.Color(0x031830);
+  private elapsed = 0;
+
+  constructor(scene: THREE.Scene, highQualityShadows: boolean = true) {
     this.scene = scene;
 
-    // 1. Directional Sun Key Light (Warm golden sunlight with cast shadows)
-    this.sunLight = new THREE.DirectionalLight(0xfffaec, 2.15);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
-    this.sunLight.shadow.camera.near = 0.5;
-    this.sunLight.shadow.camera.far = 160;
-    const d = 40;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.scene.add(this.sunLight);
+    // Atmospheric Horizon Fog
+    this.fog = new THREE.FogExp2(0x9ec5ff, 0.009);
+    this.scene.fog = this.fog;
 
-    // 2. Hemisphere Ambient Light (Realistic atmospheric bounce lighting)
-    this.hemiLight = new THREE.HemisphereLight(0x8abaff, 0x567e37, 1.1);
+    // Procedural Atmospheric Scattering Sky Dome (Zenith + Horizon + Sun Corona + Twinkling Stars)
+    const domeGeom = new THREE.SphereGeometry(420, 32, 20);
+    this.skyMaterial = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uZenithColor: { value: new THREE.Color(0x2563eb) },
+        uHorizonColor: { value: new THREE.Color(0x93c5fd) },
+        uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+        uSunGlowColor: { value: new THREE.Color(0xfff0c2) },
+        uNightFactor: { value: 0.0 },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec3 vLocalPos;
+        void main() {
+          vLocalPos = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenithColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunGlowColor;
+        uniform float uNightFactor;
+        uniform float uTime;
+        varying vec3 vLocalPos;
+
+        float starHash(vec3 p) {
+          p = fract(p * 0.3183099 + 0.1);
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        void main() {
+          vec3 dir = normalize(vLocalPos);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+
+          // Solar atmospheric scattering & warm aureole
+          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+          float halo = pow(sunDot, 12.0) * 0.42 + pow(sunDot, 96.0) * 0.75;
+          sky += uSunGlowColor * halo * (1.0 - uNightFactor * 0.85);
+
+          // Procedural twinkling starfield at night
+          if (uNightFactor > 0.05 && dir.y > 0.04) {
+            vec3 cell = floor(dir * 220.0);
+            float n = starHash(cell);
+            if (n > 0.992) {
+              float twinkle = 0.65 + 0.35 * sin(uTime * 2.6 + n * 120.0);
+              float fade = smoothstep(0.04, 0.25, dir.y);
+              sky += vec3(0.85, 0.92, 1.0) * uNightFactor * twinkle * fade * 1.1;
+            }
+          }
+
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(domeGeom, this.skyMaterial);
+    this.skyDome.renderOrder = -2;
+    this.scene.add(this.skyDome);
+
+    // Directional Sun / Moon Light with tight tracking orthographic shadow frustum
+    this.dirLight = new THREE.DirectionalLight(0xfff4e0, 1.12);
+    this.dirLight.castShadow = true;
+    const shadowRes = highQualityShadows ? 2048 : 1024;
+    this.dirLight.shadow.mapSize.width = shadowRes;
+    this.dirLight.shadow.mapSize.height = shadowRes;
+    this.dirLight.shadow.camera.near = 1;
+    this.dirLight.shadow.camera.far = 130;
+    this.dirLight.shadow.camera.left = -32;
+    this.dirLight.shadow.camera.right = 32;
+    this.dirLight.shadow.camera.top = 32;
+    this.dirLight.shadow.camera.bottom = -32;
+    this.dirLight.shadow.bias = -0.0005;
+    this.dirLight.shadow.normalBias = 0.025;
+    this.scene.add(this.dirLight);
+    this.scene.add(this.dirLight.target);
+
+    // Warm/cool hemisphere fill light
+    this.hemiLight = new THREE.HemisphereLight(0xbcd6fa, 0x2f3b26, 0.40);
     this.scene.add(this.hemiLight);
 
-    // 3. Iconic Square Minecraft Sun & Celestial Corona Bloom
-    const sunGeom = new THREE.PlaneGeometry(24, 24);
-    const sunMat = new THREE.MeshBasicMaterial({
-      color: 0xfffbe8,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    this.sunMesh = new THREE.Mesh(sunGeom, sunMat);
+    // 3D Celestial Sun & Moon Discs
+    this.sunMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfff8d6, side: THREE.DoubleSide, fog: false })
+    );
     this.scene.add(this.sunMesh);
 
-    // Atmospheric Celestial Corona Glow (BSL Shaderpack style bloom)
-    const coronaGeom = new THREE.PlaneGeometry(58, 58);
-    const coronaMat = new THREE.MeshBasicMaterial({
-      color: 0xffdf80,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.35,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    });
-    this.sunCoronaMesh = new THREE.Mesh(coronaGeom, coronaMat);
-    this.scene.add(this.sunCoronaMesh);
-
-    // 4. Iconic Square Minecraft Moon with Crater Surface
-    const moonCanvas = document.createElement('canvas');
-    moonCanvas.width = 64;
-    moonCanvas.height = 64;
-    const mctx = moonCanvas.getContext('2d')!;
-    mctx.fillStyle = '#f1f5f9';
-    mctx.fillRect(0, 0, 64, 64);
-    mctx.fillStyle = '#cbd5e1';
-    mctx.fillRect(8, 8, 20, 20);
-    mctx.fillRect(36, 12, 16, 24);
-    mctx.fillRect(16, 36, 24, 16);
-    mctx.fillStyle = '#94a3b8';
-    mctx.fillRect(12, 12, 10, 10);
-    mctx.fillRect(40, 18, 8, 12);
-    const moonTexture = new THREE.CanvasTexture(moonCanvas);
-    moonTexture.magFilter = THREE.NearestFilter;
-    moonTexture.minFilter = THREE.NearestFilter;
-
-    const moonGeom = new THREE.PlaneGeometry(20, 20);
-    const moonMat = new THREE.MeshBasicMaterial({
-      map: moonTexture,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    this.moonMesh = new THREE.Mesh(moonGeom, moonMat);
+    this.moonMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(17, 17),
+      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide, fog: false })
+    );
     this.scene.add(this.moonMesh);
 
-    // 5. Starfield (600 sparkling stars across celestial dome)
-    const starCount = 600;
-    const starGeom = new THREE.BufferGeometry();
-    const starPositions = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(Math.random() * 0.9 + 0.1); // upper hemisphere
-      const dist = 170;
-      starPositions[i * 3] = dist * Math.sin(phi) * Math.cos(theta);
-      starPositions[i * 3 + 1] = dist * Math.cos(phi);
-      starPositions[i * 3 + 2] = dist * Math.sin(phi) * Math.sin(theta);
-    }
-    starGeom.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-    const starMat = new THREE.PointsMaterial({
+    // Instanced High-Altitude Volumetric Voxel Cloud Layer (single draw call)
+    const cloudGeom = new THREE.BoxGeometry(1, 2.2, 1);
+    this.cloudMaterial = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      size: 1.8,
-      fog: false,
       transparent: true,
-      opacity: 0,
+      opacity: 0.78,
     });
-    this.starPoints = new THREE.Points(starGeom, starMat);
-    this.scene.add(this.starPoints);
+    const cloudCount = 44;
+    this.clouds = new THREE.InstancedMesh(cloudGeom, this.cloudMaterial, cloudCount);
+    this.clouds.frustumCulled = false;
 
-    // 6. Procedural Authentic Minecraft Drifting Pixel Voxel Clouds
-    const cloudCanvas = document.createElement('canvas');
-    cloudCanvas.width = 128;
-    cloudCanvas.height = 128;
-    const cctx = cloudCanvas.getContext('2d')!;
-    cctx.clearRect(0, 0, 128, 128);
-
-    const blockSize = 4;
-    const cols = 128 / blockSize;
-    const rows = 128 / blockSize;
-
-    for (let by = 0; by < rows; by++) {
-      for (let bx = 0; bx < cols; bx++) {
-        const nx = bx / cols;
-        const ny = by / rows;
-        const v1 = Math.sin(nx * Math.PI * 4) * Math.cos(ny * Math.PI * 3);
-        const v2 = Math.sin(nx * Math.PI * 8 + 1.2) * Math.sin(ny * Math.PI * 6 + 0.8) * 0.5;
-        const v3 = Math.cos((nx + ny) * Math.PI * 6) * 0.35;
-        const density = v1 + v2 + v3;
-
-        if (density > 0.42) {
-          const px = bx * blockSize;
-          const py = by * blockSize;
-          cctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-          cctx.fillRect(px, py, blockSize, blockSize);
-
-          cctx.fillStyle = 'rgba(210, 224, 246, 0.85)';
-          cctx.fillRect(px, py + blockSize - 1, blockSize, 1);
-        }
-      }
+    for (let i = 0; i < cloudCount; i++) {
+      this.cloudPositions.push({
+        x: (Math.random() - 0.5) * 260,
+        y: 78 + (i % 3) * 2.5,
+        z: (Math.random() - 0.5) * 260,
+        sx: 10 + Math.random() * 18,
+        sz: 8 + Math.random() * 14,
+        speed: 1.2 + Math.random() * 0.8,
+      });
     }
+    this.scene.add(this.clouds);
 
-    this.cloudTexture = new THREE.CanvasTexture(cloudCanvas);
-    this.cloudTexture.magFilter = THREE.NearestFilter;
-    this.cloudTexture.minFilter = THREE.NearestFilter;
-    this.cloudTexture.wrapS = THREE.RepeatWrapping;
-    this.cloudTexture.wrapT = THREE.RepeatWrapping;
-    this.cloudTexture.repeat.set(5, 5);
-
-    const cloudGeom = new THREE.PlaneGeometry(1600, 1600);
-    const cloudMat = new THREE.MeshBasicMaterial({
-      map: this.cloudTexture,
-      transparent: true,
-      opacity: 0.92,
-      side: THREE.DoubleSide,
-      fog: false,
-      depthWrite: false,
-    });
-    this.cloudMesh = new THREE.Mesh(cloudGeom, cloudMat);
-    this.cloudMesh.rotation.x = Math.PI / 2;
-    this.cloudMesh.position.set(0, 138, 0);
-    this.scene.add(this.cloudMesh);
-
-    // 7. Horizon Fog
-    this.scene.fog = new THREE.FogExp2(0x7cb2ff, 0.0085);
+    this.setTimeOfDay(0.5);
   }
 
   public setTimeOfDay(time: number) {
-    this.timeOfDay = Math.max(0, Math.min(1, time));
-  }
-
-  public setUnderwater(underwater: boolean) {
-    this.isUnderwater = underwater;
+    this.timeOfDay = ((time % 1.0) + 1.0) % 1.0;
   }
 
   public update(
     dt: number,
-    playerPos: THREE.Vector3,
+    centerPos: THREE.Vector3,
     weather: WeatherType = 'clear',
     isLightning: boolean = false,
-    windSpeed: number = 2.5,
-    windAngle: number = 0.4
+    windSpeed: number = 1.6,
+    _windAngle: number = 0,
+    isUnderwater: boolean = false
   ) {
-    // If auto cycle enabled, advance time naturally
+    this.elapsed += dt;
     if (this.isAutoCycle) {
       this.timeOfDay = (this.timeOfDay + dt / this.dayDurationSec) % 1.0;
     }
 
-    // Celestial angle
-    const angle = this.timeOfDay * Math.PI * 2;
-    const orbitRadius = 140;
+    this.skyDome.position.copy(centerPos);
+    this.skyMaterial.uniforms.uTime.value = this.elapsed;
 
-    // Sun positions
-    const sunX = playerPos.x + Math.sin(angle) * orbitRadius;
-    const sunY = playerPos.y + Math.cos(angle) * orbitRadius;
-    const sunZ = playerPos.z + 12;
-
-    this.sunMesh.position.set(sunX, sunY, sunZ);
-    this.sunMesh.lookAt(playerPos);
-
-    this.sunCoronaMesh.position.set(sunX, sunY, sunZ);
-    this.sunCoronaMesh.lookAt(playerPos);
-
-    // Moon is opposite to the sun
-    const moonAngle = angle + Math.PI;
-    const moonX = playerPos.x + Math.sin(moonAngle) * orbitRadius;
-    const moonY = playerPos.y + Math.cos(moonAngle) * orbitRadius;
-    const moonZ = playerPos.z + 12;
-
-    this.moonMesh.position.set(moonX, moonY, moonZ);
-    this.moonMesh.lookAt(playerPos);
-
-    // Starfield moves with player
-    this.starPoints.position.copy(playerPos);
-
-    // Sun Key Light tracks sun or moon
-    const isDay = sunY > playerPos.y - 10;
-    if (isDay) {
-      this.sunLight.position.set(sunX, Math.max(playerPos.y + 15, sunY), sunZ);
-      this.sunLight.target.position.copy(playerPos);
-    } else {
-      // At night, moon acts as softer key light
-      this.sunLight.position.set(moonX, Math.max(playerPos.y + 15, moonY), moonZ);
-      this.sunLight.target.position.copy(playerPos);
+    // Update drifting cloud layer in 1 draw call
+    for (let i = 0; i < this.cloudPositions.length; i++) {
+      const c = this.cloudPositions[i];
+      c.x += (windSpeed + c.speed) * dt;
+      if (c.x > 130) c.x = -130;
+      this.dummyObj.position.set(centerPos.x + c.x, c.y, centerPos.z + c.z);
+      this.dummyObj.scale.set(c.sx, 1, c.sz);
+      this.dummyObj.updateMatrix();
+      this.clouds.setMatrixAt(i, this.dummyObj.matrix);
     }
-    this.sunLight.target.updateMatrixWorld();
+    this.clouds.instanceMatrix.needsUpdate = true;
 
-    // Drifting Minecraft cloud layer with wind
-    this.cloudMesh.position.x = playerPos.x;
-    this.cloudMesh.position.z = playerPos.z;
-    if (this.cloudTexture) {
-      const windDrift = (windSpeed / 5.0) * dt * 0.003;
-      this.cloudTexture.offset.x += Math.sin(windAngle) * windDrift;
-      this.cloudTexture.offset.y += Math.cos(windAngle) * windDrift;
-    }
+    const angle = this.timeOfDay * Math.PI * 2 - Math.PI / 2;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    this.sunDir.set(cosA, sinA, 0.22).normalize();
+    this.skyMaterial.uniforms.uSunDir.value.copy(this.sunDir);
 
-    // Color gradient transitions across the 24-hour cycle
-    let skyColor: THREE.Color;
-    let fogDensity = 0.0085;
-    let sunIntensity = 2.15;
-    let hemiIntensity = 1.1;
-    let starOpacity = 0.0;
+    const orbitRadius = 260;
+    this.sunMesh.position.set(
+      centerPos.x + this.sunDir.x * orbitRadius,
+      centerPos.y + this.sunDir.y * orbitRadius,
+      centerPos.z + this.sunDir.z * orbitRadius
+    );
+    this.sunMesh.lookAt(centerPos);
 
-    // Compute day progression phase
-    if (this.timeOfDay >= 0.22 && this.timeOfDay < 0.32) {
-      // Dawn / Sunrise: Golden orange and peach
-      const t = (this.timeOfDay - 0.22) / 0.1;
-      const dawnCol = new THREE.Color(0xef854b);
-      const dayCol = new THREE.Color(0x7cb2ff);
-      skyColor = dawnCol.clone().lerp(dayCol, t);
-      sunIntensity = 1.2 + t * 0.95;
-      hemiIntensity = 0.8 + t * 0.3;
-      starOpacity = Math.max(0, 1 - t * 2.5);
-    } else if (this.timeOfDay >= 0.32 && this.timeOfDay < 0.68) {
-      // Full Daytime / High Noon: Vibrant azure blue
-      skyColor = new THREE.Color(0x7cb2ff);
-      sunIntensity = 2.15;
-      hemiIntensity = 1.1;
-      starOpacity = 0.0;
-    } else if (this.timeOfDay >= 0.68 && this.timeOfDay < 0.78) {
-      // Golden Hour / Sunset: Rich crimson-amber
-      const t = (this.timeOfDay - 0.68) / 0.1;
-      const dayCol = new THREE.Color(0x7cb2ff);
-      const sunsetCol = new THREE.Color(0xe06638);
-      skyColor = dayCol.clone().lerp(sunsetCol, t);
-      sunIntensity = 2.15 - t * 0.9;
-      hemiIntensity = 1.1 - t * 0.35;
-      starOpacity = Math.max(0, (t - 0.5) * 2);
-    } else if (this.timeOfDay >= 0.78 && this.timeOfDay < 0.85) {
-      // Dusk / Twilight: Deep purple indigo
-      const t = (this.timeOfDay - 0.78) / 0.07;
-      const sunsetCol = new THREE.Color(0xe06638);
-      const duskCol = new THREE.Color(0x181a33);
-      skyColor = sunsetCol.clone().lerp(duskCol, t);
-      sunIntensity = 1.25 - t * 0.85;
-      hemiIntensity = 0.75 - t * 0.4;
-      starOpacity = 0.6 + t * 0.4;
-    } else {
-      // Full Night: Starry deep dark navy
-      skyColor = new THREE.Color(0x070b16);
-      sunIntensity = 0.45; // Silvery moonlight
-      hemiIntensity = 0.35;
-      starOpacity = 1.0;
-    }
+    this.moonMesh.position.set(
+      centerPos.x - this.sunDir.x * orbitRadius,
+      centerPos.y - this.sunDir.y * orbitRadius,
+      centerPos.z - this.sunDir.z * orbitRadius
+    );
+    this.moonMesh.lookAt(centerPos);
 
-    // Weather modifiers
-    if (weather === 'rain') {
-      skyColor.lerp(new THREE.Color(0x404a58), 0.75);
-      fogDensity = 0.014;
-      sunIntensity *= 0.55;
-      hemiIntensity *= 0.65;
-    } else if (weather === 'thunderstorm') {
-      skyColor.lerp(new THREE.Color(0x242833), 0.85);
-      fogDensity = 0.018;
-      sunIntensity *= 0.4;
-      hemiIntensity *= 0.5;
-    } else if (weather === 'snow') {
-      skyColor.lerp(new THREE.Color(0xdde3ed), 0.6);
-      fogDensity = 0.016;
-      sunIntensity *= 0.7;
-    } else if (weather === 'foggy') {
-      skyColor.lerp(new THREE.Color(0xb0bcc9), 0.7);
-      fogDensity = 0.024;
-      sunIntensity *= 0.6;
-    }
+    const sunAltitude = this.sunDir.y;
 
-    // Lightning Flash illumination
     if (isLightning) {
-      skyColor = new THREE.Color(0xdbeafe);
-      sunIntensity = 4.2;
-      hemiIntensity = 2.8;
-      fogDensity = 0.009;
+      this.skyMaterial.uniforms.uZenithColor.value.setHex(0xcbd5e1);
+      this.skyMaterial.uniforms.uHorizonColor.value.setHex(0xf8fafc);
+      this.skyMaterial.uniforms.uNightFactor.value = 0.0;
+      this.dirLight.intensity = 2.8;
+      this.dirLight.color.setHex(0xe0f2fe);
+      this.hemiLight.intensity = 1.6;
+      this.fog.color.setHex(0xe2e8f0);
+      this.fog.density = isUnderwater ? 0.075 : 0.014;
+      if (isUnderwater) this.fog.color.copy(this.underwaterFogColor);
+      return;
     }
 
-    // Star opacity
-    (this.starPoints.material as THREE.PointsMaterial).opacity = starOpacity;
+    if (sunAltitude > 0.12) {
+      const t = Math.min(1.0, (sunAltitude - 0.12) / 0.45);
+      // Zenith: dusk slate -> rich azure blue
+      this.targetColorA.setHex(0x4b5c96);
+      this.targetColorB.setHex(0x1b4eb8);
+      this.skyMaterial.uniforms.uZenithColor.value.copy(this.targetColorA).lerp(this.targetColorB, t);
 
-    // Apply to scene background and fog
-    if (this.isUnderwater) {
-      const waterSkyColor = new THREE.Color(0x0a284e);
-      this.scene.background = waterSkyColor;
-      if (this.scene.fog && this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.setHex(0x0c305c);
-        this.scene.fog.density = 0.038;
-      }
-      this.sunLight.intensity = 0.65;
-      this.hemiLight.intensity = 0.4;
+      // Horizon: golden apricot -> crisp atmospheric sky blue
+      this.targetColorA.setHex(0xe89c58);
+      this.targetColorB.setHex(0x78b2ed);
+      this.horizonColor.copy(this.targetColorA).lerp(this.targetColorB, t);
+      this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
+      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(t < 0.4 ? 0xff8f3a : 0xffe8b8);
+      this.skyMaterial.uniforms.uNightFactor.value = 0.0;
+
+      // Shadow-casting Sun close enough to player so shadows stay razor-sharp
+      this.dirLight.position.set(
+        centerPos.x + this.sunDir.x * 55,
+        centerPos.y + this.sunDir.y * 55,
+        centerPos.z + this.sunDir.z * 55
+      );
+      this.dirLight.target.position.copy(centerPos);
+      this.dirLight.target.updateMatrixWorld();
+      this.dirLight.intensity = 1.12 * Math.max(0.45, sunAltitude);
+      this.dirLight.color.setHex(t < 0.35 ? 0xffb878 : 0xfff3d9);
+      this.hemiLight.intensity = 0.40;
+      this.hemiLight.color.setHex(0xbcd6fa);
+      this.hemiLight.groundColor.setHex(0x2f3b26);
+      this.cloudMaterial.color.setHex(t < 0.3 ? 0xf5cca8 : 0xeff4fa);
+    } else if (sunAltitude > -0.12) {
+      const t = (sunAltitude + 0.12) / 0.24;
+      this.targetColorA.setHex(0x0b1026);
+      this.targetColorB.setHex(0x4b3f72);
+      this.skyMaterial.uniforms.uZenithColor.value.copy(this.targetColorA).lerp(this.targetColorB, t);
+
+      this.targetColorA.setHex(0x1f193d);
+      this.targetColorB.setHex(0xf97316);
+      this.horizonColor.copy(this.targetColorA).lerp(this.targetColorB, t);
+      this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
+      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(0xff7733);
+      this.skyMaterial.uniforms.uNightFactor.value = (1.0 - t) * 0.7;
+
+      this.dirLight.position.set(
+        centerPos.x + this.sunDir.x * 55,
+        centerPos.y + Math.max(8, this.sunDir.y * 55),
+        centerPos.z + this.sunDir.z * 55
+      );
+      this.dirLight.target.position.copy(centerPos);
+      this.dirLight.target.updateMatrixWorld();
+      this.dirLight.intensity = 0.55;
+      this.dirLight.color.setHex(0xff8c42);
+      this.hemiLight.intensity = 0.36;
+      this.hemiLight.color.setHex(0x93a8d4);
+      this.cloudMaterial.color.setHex(0xfca572);
     } else {
-      this.scene.background = skyColor;
-      if (this.scene.fog && this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.copy(skyColor);
-        this.scene.fog.density = fogDensity;
-      }
-      this.sunLight.intensity = sunIntensity;
-      this.hemiLight.intensity = hemiIntensity;
-    }
-  }
+      // Starry Night with crisp moonlight
+      this.skyMaterial.uniforms.uZenithColor.value.setHex(0x040714);
+      this.horizonColor.setHex(0x0f172a);
+      this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
+      this.skyMaterial.uniforms.uNightFactor.value = 1.0;
 
-  public dispose() {
-    this.scene.remove(this.sunLight);
-    this.scene.remove(this.hemiLight);
-    this.scene.remove(this.sunMesh);
-    this.sunMesh.geometry.dispose();
-    this.scene.remove(this.sunCoronaMesh);
-    this.sunCoronaMesh.geometry.dispose();
-    this.scene.remove(this.moonMesh);
-    this.moonMesh.geometry.dispose();
-    this.scene.remove(this.starPoints);
-    this.starPoints.geometry.dispose();
-    this.scene.remove(this.cloudMesh);
-    this.cloudMesh.geometry.dispose();
-    this.cloudTexture.dispose();
+      this.dirLight.position.set(
+        centerPos.x - this.sunDir.x * 55,
+        centerPos.y + Math.max(12, -this.sunDir.y * 55),
+        centerPos.z - this.sunDir.z * 55
+      );
+      this.dirLight.target.position.copy(centerPos);
+      this.dirLight.target.updateMatrixWorld();
+      this.dirLight.intensity = 0.35;
+      this.dirLight.color.setHex(0x93b4f5);
+      this.hemiLight.intensity = 0.22;
+      this.hemiLight.color.setHex(0x334155);
+      this.hemiLight.groundColor.setHex(0x111827);
+      this.cloudMaterial.color.setHex(0x334155);
+    }
+
+    // Weather atmospheric attenuation & horizon fog
+    let fogDensity = 0.008;
+    if (weather === 'thunder') {
+      this.dirLight.intensity *= 0.32;
+      this.skyMaterial.uniforms.uZenithColor.value.multiplyScalar(0.45);
+      this.horizonColor.multiplyScalar(0.48);
+      this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
+      this.cloudMaterial.color.multiplyScalar(0.55);
+      fogDensity = 0.017;
+    } else if (weather === 'rain' || weather === 'snow') {
+      this.dirLight.intensity *= 0.62;
+      this.skyMaterial.uniforms.uZenithColor.value.multiplyScalar(0.72);
+      this.horizonColor.multiplyScalar(0.76);
+      this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
+      this.cloudMaterial.color.multiplyScalar(0.75);
+      fogDensity = 0.013;
+    } else if (weather === 'fog') {
+      fogDensity = 0.036;
+    }
+
+    // Underwater deep-ocean optical fog vs surface horizon fog
+    if (isUnderwater) {
+      this.fog.color.copy(this.underwaterFogColor);
+      this.fog.density = 0.115;
+    } else {
+      this.fog.color.copy(this.horizonColor);
+      this.fog.density = fogDensity;
+    }
   }
 }

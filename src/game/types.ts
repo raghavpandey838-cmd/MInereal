@@ -3,275 +3,142 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as THREE from 'three';
+
 export enum BlockType {
   AIR = 0,
   GRASS = 1,
   DIRT = 2,
   STONE = 3,
   COBBLESTONE = 4,
-  BEDROCK = 5,
-  OAK_LOG = 6,
-  OAK_LEAVES = 7,
-  OAK_PLANKS = 8,
-  SAND = 9,
-  GRAVEL = 10,
-  GLASS = 11,
-  WATER = 12,
-  COAL_ORE = 13,
-  IRON_ORE = 14,
-  GOLD_ORE = 15,
-  DIAMOND_ORE = 16,
-  REDSTONE_ORE = 17,
+  OAK_WOOD = 5,
+  OAK_LEAVES = 6,
+  SAND = 7,
+  GRAVEL = 8,
+  WATER = 9,
+  GLASS = 10,
+  BEDROCK = 11,
+  OAK_PLANKS = 12,
+  BRICKS = 13,
+  COAL_ORE = 14,
+  IRON_ORE = 15,
+  GOLD_ORE = 16,
+  DIAMOND_ORE = 17,
   CRAFTING_TABLE = 18,
   FURNACE = 19,
   CHEST = 20,
-  TNT = 21,
-  TORCH = 22,
-  BRICKS = 23,
-  BOOKSHELF = 24,
-  OBSIDIAN = 25,
-  NETHERRACK = 26,
-  CACTUS = 27,
-  POPPY = 28,
-  DANDELION = 29,
-  SNOW = 30,
-  BIRCH_PLANKS = 31,
-  SPRUCE_PLANKS = 32,
-  STONE_BRICKS = 33,
-  MOSSY_COBBLESTONE = 34,
-  SMOOTH_STONE = 35,
-  SANDSTONE = 36,
-  QUARTZ_BLOCK = 37,
-  NETHER_BRICKS = 38,
-  GLOWSTONE = 39,
-  SEA_LANTERN = 40,
-  REDSTONE_LAMP = 41,
-  HAY_BALE = 42,
-  GOLD_BLOCK = 43,
-  DIAMOND_BLOCK = 44,
-  EMERALD_BLOCK = 45,
-  IRON_BLOCK = 46,
-  LAPIS_BLOCK = 47,
-  PUMPKIN = 48,
-  MELON = 49,
-  TERRACOTTA_ORANGE = 50,
-  TERRACOTTA_CYAN = 51,
-  ICE = 52,
-  LAVA = 53,
-  BIRCH_LOG = 54,
-  // Extensive Real Minecraft Blocks
-  JUNGLE_PLANKS = 55,
-  ACACIA_PLANKS = 56,
-  DARK_OAK_PLANKS = 57,
-  CRACKED_STONE_BRICKS = 58,
-  RED_SANDSTONE = 59,
-  PURPUR_BLOCK = 60,
-  END_STONE = 61,
-  AMETHYST_BLOCK = 62,
-  COPPER_BLOCK = 63,
-  COAL_BLOCK = 64,
-  REDSTONE_BLOCK = 65,
-  SLIME_BLOCK = 66,
-  HONEY_BLOCK = 67,
-  WHITE_WOOL = 68,
-  RED_WOOL = 69,
-  BLUE_WOOL = 70,
-  YELLOW_WOOL = 71,
-  GREEN_WOOL = 72,
-  BLACK_WOOL = 73,
-  PINK_WOOL = 74,
-  PURPLE_WOOL = 75,
-  WHITE_CONCRETE = 76,
-  RED_CONCRETE = 77,
-  BLUE_CONCRETE = 78,
-  YELLOW_CONCRETE = 79,
-  GREEN_CONCRETE = 80,
-  BLACK_CONCRETE = 81,
-  STAINED_GLASS_CYAN = 82,
-  STAINED_GLASS_RED = 83,
-  STAINED_GLASS_WHITE = 84,
-  PODZOL = 85,
-  MYCELIUM = 86,
-  SOUL_SAND = 87,
-  BASALT = 88,
-  CRYING_OBSIDIAN = 89,
-  SPRUCE_LOG = 90,
-  JUNGLE_LOG = 91,
-  BIRCH_LEAVES = 92,
-  SPRUCE_LEAVES = 93,
-  JUNGLE_LEAVES = 94,
-  LANTERN = 95,
-  RED_MUSHROOM = 96,
-  BROWN_MUSHROOM = 97,
-  BLUE_ORCHID = 98,
-  TERRACOTTA_RED = 99,
-  TERRACOTTA_WHITE = 100,
-  RED_SAND = 101,
-  SOUL_LANTERN = 102,
-  CANDLE = 103,
-  SOUL_CANDLE = 104,
+  BOOKSHELF = 21,
+  TNT = 22,
+  OBSIDIAN = 23,
+  SNOW = 24,
+  ICE = 25,
+  CACTUS = 26,
+  CLAY = 27,
+  MOSSY_COBBLESTONE = 28,
+  TORCH = 29,
+  LAVA = 30,
+  WHITE_CONCRETE = 31,
+  BLACK_CONCRETE = 32,
+  YELLOW_CONCRETE = 33,
+  RED_CONCRETE = 34,
+  STONE_BRICKS = 35,
+  CRACKED_STONE_BRICKS = 36,
+  SMOOTH_STONE = 37,
+  IRON_BLOCK = 38,
+  GOLD_BLOCK = 39,
+  DIAMOND_BLOCK = 40,
+  EMERALD_BLOCK = 41,
+  LAPIS_BLOCK = 42,
+  REDSTONE_BLOCK = 43,
+  COAL_BLOCK = 44,
+  SLIME_BLOCK = 45,
+  HONEY_BLOCK = 46,
+  REDSTONE_ORE = 47,
+  LANTERN = 48,
+  SOUL_LANTERN = 49,
+  CANDLE = 50,
+  SOUL_CANDLE = 51,
+  REDSTONE_LAMP = 52,
+  SEA_LANTERN = 53,
+  GLOWSTONE = 54,
+  QUARTZ_BLOCK = 55,
+  SANDSTONE = 56,
+  RED_SANDSTONE = 57,
+  STAINED_GLASS_CYAN = 58,
+  STAINED_GLASS_RED = 59,
+  STAINED_GLASS_WHITE = 60,
+  OAK_LOG = 61,
+  POPPY = 62,
+  DANDELION = 63,
+  BLUE_ORCHID = 64,
+  NETHERRACK = 65,
 }
 
 export type ItemId =
-  | 'grass'
-  | 'dirt'
-  | 'stone'
-  | 'cobblestone'
-  | 'bedrock'
-  | 'oak_log'
-  | 'oak_leaves'
-  | 'oak_planks'
-  | 'sand'
-  | 'gravel'
-  | 'glass'
-  | 'water'
-  | 'coal_ore'
-  | 'iron_ore'
-  | 'gold_ore'
-  | 'diamond_ore'
-  | 'redstone_ore'
-  | 'crafting_table'
-  | 'furnace'
-  | 'chest'
-  | 'tnt'
-  | 'torch'
-  | 'bricks'
-  | 'bookshelf'
-  | 'obsidian'
-  | 'netherrack'
-  | 'cactus'
-  | 'poppy'
-  | 'dandelion'
-  | 'snow'
-  // Real Minecraft Placeable Blocks
-  | 'birch_planks'
-  | 'spruce_planks'
-  | 'stone_bricks'
-  | 'mossy_cobblestone'
-  | 'smooth_stone'
-  | 'sandstone'
-  | 'quartz_block'
-  | 'nether_bricks'
-  | 'glowstone'
-  | 'sea_lantern'
-  | 'redstone_lamp'
-  | 'hay_bale'
-  | 'gold_block'
-  | 'diamond_block'
-  | 'emerald_block'
-  | 'iron_block'
-  | 'lapis_block'
-  | 'pumpkin'
-  | 'melon'
-  | 'terracotta_orange'
-  | 'terracotta_cyan'
-  | 'ice'
-  | 'lava'
-  | 'birch_log'
-  // Extended Blocks
-  | 'jungle_planks'
-  | 'acacia_planks'
-  | 'dark_oak_planks'
-  | 'cracked_stone_bricks'
-  | 'red_sandstone'
-  | 'purpur_block'
-  | 'end_stone'
-  | 'amethyst_block'
-  | 'copper_block'
-  | 'coal_block'
-  | 'redstone_block'
-  | 'slime_block'
-  | 'honey_block'
-  | 'white_wool'
-  | 'red_wool'
-  | 'blue_wool'
-  | 'yellow_wool'
-  | 'green_wool'
-  | 'black_wool'
-  | 'pink_wool'
-  | 'purple_wool'
-  | 'white_concrete'
-  | 'red_concrete'
-  | 'blue_concrete'
-  | 'yellow_concrete'
-  | 'green_concrete'
-  | 'black_concrete'
-  | 'stained_glass_cyan'
-  | 'stained_glass_red'
-  | 'stained_glass_white'
-  | 'podzol'
-  | 'mycelium'
-  | 'soul_sand'
-  | 'basalt'
-  | 'crying_obsidian'
-  | 'spruce_log'
-  | 'jungle_log'
-  | 'birch_leaves'
-  | 'spruce_leaves'
-  | 'jungle_leaves'
-  | 'lantern'
-  | 'red_mushroom'
-  | 'brown_mushroom'
-  | 'blue_orchid'
-  | 'terracotta_red'
-  | 'terracotta_white'
-  | 'red_sand'
-  | 'soul_lantern'
-  | 'candle'
-  | 'soul_candle'
-  // Tools
-  | 'wooden_pickaxe'
-  | 'stone_pickaxe'
-  | 'iron_pickaxe'
-  | 'diamond_pickaxe'
-  | 'wooden_axe'
-  | 'stone_axe'
-  | 'iron_axe'
-  | 'diamond_axe'
   | 'wooden_sword'
-  | 'stone_sword'
-  | 'iron_sword'
-  | 'diamond_sword'
+  | 'wooden_pickaxe'
+  | 'wooden_axe'
   | 'wooden_shovel'
+  | 'stone_sword'
+  | 'stone_pickaxe'
+  | 'stone_axe'
   | 'stone_shovel'
+  | 'iron_sword'
+  | 'iron_pickaxe'
+  | 'iron_axe'
   | 'iron_shovel'
+  | 'diamond_sword'
+  | 'diamond_pickaxe'
+  | 'diamond_axe'
   | 'diamond_shovel'
-  // Armor & Defense
-  | 'iron_chestplate'
-  | 'diamond_chestplate'
-  | 'iron_helmet'
-  | 'diamond_helmet'
-  | 'shield'
-  // Materials & Food
   | 'stick'
   | 'coal'
   | 'iron_ingot'
   | 'gold_ingot'
   | 'diamond'
-  | 'redstone'
   | 'apple'
-  | 'raw_porkchop'
-  | 'cooked_porkchop'
-  | 'raw_beef'
-  | 'cooked_beef'
   | 'bread'
-  | 'wheat'
+  | 'cooked_beef'
+  | 'raw_beef'
   | 'string'
   | 'feather'
   | 'gunpowder'
-  | 'rotten_flesh'
-  | 'bone'
-  | 'raw_chicken'
-  | 'cooked_chicken'
-  | 'egg'
-  | 'seeds'
-  | 'carrot'
+  | 'leather'
+  | 'torch'
+  | 'shield'
   | 'bow'
   | 'arrow'
   | 'ender_pearl'
   | 'eye_of_ender'
   | 'dragon_egg'
-  | 'golden_apple';
+  | 'golden_apple'
+  | 'bucket'
+  | 'water_bucket'
+  | 'lava_bucket'
+  | 'grass'
+  | 'dirt'
+  | 'stone'
+  | 'cobblestone'
+  | 'oak_wood'
+  | 'oak_leaves'
+  | 'sand'
+  | 'gravel'
+  | 'glass'
+  | 'bedrock'
+  | 'oak_planks'
+  | 'bricks'
+  | 'crafting_table'
+  | 'furnace'
+  | 'chest'
+  | 'bookshelf'
+  | 'tnt'
+  | 'obsidian'
+  | 'snow'
+  | 'ice'
+  | 'cactus'
+  | 'clay'
+  | 'mossy_cobblestone'
+  | (string & {});
 
 export interface ItemStack {
   id: ItemId;
@@ -280,20 +147,13 @@ export interface ItemStack {
   maxDurability?: number;
 }
 
-export interface BlockDefinition {
-  type: BlockType;
-  id: ItemId;
-  name: string;
-  isTransparent?: boolean;
-  isSolid?: boolean;
-  isFluid?: boolean;
-  hardness: number; // break time in seconds by bare hand
-  requiredToolType?: 'pickaxe' | 'axe' | 'shovel' | 'sword';
-  drops: { id: ItemId; count: number; chance?: number }[];
-  lightEmission?: number;
-}
-
 export type GameMode = 'survival' | 'creative' | 'adventure' | 'spectator' | 'hardcore';
+
+export type CameraMode = 'first-person' | 'third-person-back' | 'third-person-front';
+
+export type WeatherType = 'clear' | 'rain' | 'thunder' | 'snow' | 'fog';
+
+export type SeasonType = 'spring' | 'summer' | 'autumn' | 'winter';
 
 export interface PlayerStats {
   health: number;
@@ -310,7 +170,7 @@ export interface PlayerStats {
 
 export interface MobEntity {
   id: string;
-  type: 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman' | 'ender_dragon' | 'pig' | 'cow' | 'sheep' | 'chicken';
+  type: 'pig' | 'cow' | 'sheep' | 'chicken' | 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman' | 'ender_dragon';
   x: number;
   y: number;
   z: number;
@@ -321,77 +181,119 @@ export interface MobEntity {
   pitch: number;
   health: number;
   maxHealth: number;
-  hurtCooldown: number;
+  isHostile: boolean;
   attackCooldown: number;
-  isGrounded: boolean;
-  fuse?: number; // for creeper
-  burning?: number; // daylight burn for zombies
-  fleeTimer?: number;
-  grazeTimer?: number;
-  provoked?: boolean; // for enderman
+  stateTimer: number;
+  targetX?: number;
+  targetZ?: number;
+  targetPlayer?: boolean;
+  provoked?: boolean;
 }
 
-export interface DroppedItemEntity {
+export interface ArrowEntity {
   id: string;
-  item: ItemStack;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
-  rotation: number;
-  spawnTime: number;
-  isGrounded: boolean;
+  fromPlayer: boolean;
+  lifetime: number;
 }
 
-export interface ParticleEffect {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  color: string;
-  size: number;
-  life: number;
-  maxLife: number;
-}
-
-export interface FurnaceState {
-  x: number;
-  y: number;
-  z: number;
-  input: ItemStack | null;
-  fuel: ItemStack | null;
-  output: ItemStack | null;
-  burnTime: number;
-  maxBurnTime: number;
-  cookTime: number;
-  maxCookTime: number;
-}
-
-export interface ChestState {
-  x: number;
-  y: number;
-  z: number;
-  slots: (ItemStack | null)[]; // 27 slots
-}
-
-export type VehicleType = 'car' | 'bike' | 'boat';
-
-export interface VehicleEntity {
+export interface EnderPearlEntity {
   id: string;
-  type: VehicleType;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
-  yaw: number;
-  speed: number;
-  steering: number;
-  isMounted: boolean;
+  lifetime: number;
+  onLand: (pos: THREE.Vector3) => void;
 }
 
+export interface DragonFireballEntity {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  lifetime: number;
+}
+
+export interface BlockDef {
+  id: BlockType;
+  name: string;
+  itemId: ItemId;
+  isSolid: boolean;
+  isTransparent: boolean;
+  hardness: number;
+  topTile: number;
+  sideTile: number;
+  bottomTile: number;
+  soundType: 'stone' | 'wood' | 'grass' | 'gravel' | 'glass' | 'sand' | 'wool';
+  requiredTool?: 'pickaxe' | 'axe' | 'shovel';
+  dropsSelf?: boolean;
+  dropItem?: ItemId;
+}
+
+export type BuildBrushMode =
+  | 'single'
+  | 'cube3'
+  | 'sphere3'
+  | 'sphere5'
+  | 'wall3x3'
+  | 'floor5x5'
+  | 'column4'
+  | 'cylinder5'
+  | 'dome7'
+  | 'highway'
+  | 'demolish'
+  | 'tntCluster';
+
+export type SymmetryMode = 'none' | 'x' | 'z' | 'xz';
+
+export interface FlightConfig {
+  speedMultiplier: 0.5 | 1 | 2 | 4;
+  hoverLock: boolean;
+  bankRoll: boolean;
+  dynamicFov: boolean;
+}
+
+export interface BuildConfig {
+  brushMode: BuildBrushMode;
+  symmetry: SymmetryMode;
+  symmetryAnchor: { x: number; z: number } | null;
+  replaceMode: boolean;
+  reachDistance: number;
+  wandMode: boolean;
+  pos1: { x: number; y: number; z: number } | null;
+  pos2: { x: number; y: number; z: number } | null;
+}
+
+export interface BlockChange {
+  x: number;
+  y: number;
+  z: number;
+  oldType: BlockType;
+  newType: BlockType;
+}
+
+export interface GameSettings {
+  fov: number;
+  renderDistance: number; // in chunks
+  graphicsPreset: 'low' | 'medium' | 'high' | 'ultra' | 'cinematic';
+  soundVolume: number;
+  musicVolume: number;
+  weatherVolume: number;
+  weather: WeatherType;
+  season: SeasonType;
+  isAutoDayNight: boolean;
+  windSway: boolean;
+  cameraMode: CameraMode;
+  mouseSensitivity: number;
+}

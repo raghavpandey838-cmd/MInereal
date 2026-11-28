@@ -4,8 +4,10 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { X, Flame } from 'lucide-react';
 import { ItemStack } from '../game/types';
 import { getItemIcon } from '../game/textures';
+import { getItemDisplayName } from '../game/constants';
 import { SMELTING_RECIPES, FUEL_VALUES } from '../game/recipes';
 import { sounds } from '../game/audio';
 
@@ -29,21 +31,15 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
   const [cookProgress, setCookProgress] = useState<number>(0);
   const [selectedSlotIndex, setSelectedSlotIndex] = useState<number | null>(null);
 
-  // Smelting simulation loop
   useEffect(() => {
     if (!isOpen) return;
 
     const interval = setInterval(() => {
-      // Check recipe match
       const recipe = inputSlot ? SMELTING_RECIPES.find((r) => r.input === inputSlot.id) : null;
 
       if (recipe && (fuelSlot || burnProgress > 0)) {
         if (burnProgress <= 0 && fuelSlot) {
-          // Consume fuel
-          setFuelSlot((f) => {
-            if (!f) return null;
-            return f.count > 1 ? { ...f, count: f.count - 1 } : null;
-          });
+          setFuelSlot((f) => (!f || f.count <= 1 ? null : { ...f, count: f.count - 1 }));
           setBurnProgress(100);
         }
 
@@ -51,16 +47,12 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
           setBurnProgress((b) => Math.max(0, b - 5));
           setCookProgress((c) => {
             if (c >= 100) {
-              // Cooked!
               setOutputSlot((out) => {
                 if (!out) return { id: recipe.output, count: 1 };
                 if (out.id === recipe.output) return { ...out, count: out.count + 1 };
                 return out;
               });
-              setInputSlot((inp) => {
-                if (!inp) return null;
-                return inp.count > 1 ? { ...inp, count: inp.count - 1 } : null;
-              });
+              setInputSlot((inp) => (!inp || inp.count <= 1 ? null : { ...inp, count: inp.count - 1 }));
               sounds.playPop();
               return 0;
             }
@@ -80,20 +72,23 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
   const handleInvSlotClick = (slotIdx: number) => {
     const item = inventory[slotIdx];
     if (selectedSlotIndex === null) {
-      if (item) setSelectedSlotIndex(slotIdx);
+      if (item) {
+        setSelectedSlotIndex(slotIdx);
+        sounds.playPop();
+      }
     } else {
-      const newInv = [...inventory];
+      const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       const target = newInv[slotIdx];
-
-      if (source && target && source.id === target.id) {
-        target.count += source.count;
-        newInv[selectedSlotIndex] = null;
+      if (source && target && source.id === target.id && selectedSlotIndex !== slotIdx) {
+        const add = Math.min(64 - target.count, source.count);
+        target.count += add;
+        source.count -= add;
+        if (source.count <= 0) newInv[selectedSlotIndex] = null;
       } else {
         newInv[slotIdx] = source;
         newInv[selectedSlotIndex] = target;
       }
-
       onUpdateInventory(newInv);
       setSelectedSlotIndex(null);
       sounds.playPop();
@@ -102,17 +97,17 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
 
   const handlePlaceInInput = () => {
     if (selectedSlotIndex !== null) {
-      const newInv = [...inventory];
+      const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       if (source) {
+        newInv[selectedSlotIndex] = inputSlot;
         setInputSlot(source);
-        newInv[selectedSlotIndex] = null;
         setSelectedSlotIndex(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
     } else if (inputSlot) {
-      const newInv = [...inventory];
+      const newInv = inventory.map((s) => (s ? { ...s } : null));
       const emptyIdx = newInv.findIndex((s) => s === null);
       if (emptyIdx !== -1) {
         newInv[emptyIdx] = inputSlot;
@@ -125,17 +120,17 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
 
   const handlePlaceInFuel = () => {
     if (selectedSlotIndex !== null) {
-      const newInv = [...inventory];
+      const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       if (source && FUEL_VALUES[source.id]) {
+        newInv[selectedSlotIndex] = fuelSlot;
         setFuelSlot(source);
-        newInv[selectedSlotIndex] = null;
         setSelectedSlotIndex(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
     } else if (fuelSlot) {
-      const newInv = [...inventory];
+      const newInv = inventory.map((s) => (s ? { ...s } : null));
       const emptyIdx = newInv.findIndex((s) => s === null);
       if (emptyIdx !== -1) {
         newInv[emptyIdx] = fuelSlot;
@@ -148,138 +143,140 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
 
   const handleCollectOutput = () => {
     if (!outputSlot) return;
-    const newInv = [...inventory];
+    const newInv = inventory.map((s) => (s ? { ...s } : null));
+    const stackIdx = newInv.findIndex((s) => s && s.id === outputSlot.id && s.count + outputSlot.count <= 64);
+    if (stackIdx !== -1) {
+      newInv[stackIdx]!.count += outputSlot.count;
+      setOutputSlot(null);
+      onUpdateInventory(newInv);
+      sounds.playCraft();
+      return;
+    }
     const emptyIdx = newInv.findIndex((s) => s === null);
     if (emptyIdx !== -1) {
       newInv[emptyIdx] = outputSlot;
       setOutputSlot(null);
       onUpdateInventory(newInv);
-      sounds.playPop();
+      sounds.playCraft();
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pointer-events-auto">
-      <div className="mc-panel p-5 rounded text-[#3f3f3f] w-[460px] relative select-none">
-        <div className="flex justify-between items-center mb-3">
-          <span className="font-bold text-lg">Furnace (Smelting)</span>
-          <button
-            onClick={onClose}
-            className="w-7 h-7 bg-[#a53b3b] text-white border-2 border-[#551111] hover:bg-[#c24646] font-bold text-sm cursor-pointer"
-          >
-            ✕
+    <div
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto p-3 select-none"
+      onClick={onClose}
+    >
+      <div
+        className="w-[480px] max-w-[96vw] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex justify-between items-center px-4 py-3 bg-stone-950 border-b border-stone-800">
+          <div className="flex items-center gap-2">
+            <Flame className="w-5 h-5 text-orange-400" />
+            <h2 className="font-bold text-sm uppercase tracking-wider text-white">Smelting Furnace</h2>
+          </div>
+          <button onClick={onClose} className="p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer">
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Smelting Center */}
-        <div className="flex items-center justify-center gap-6 mb-4 bg-[#b5b5b5] p-4 rounded border border-[#888]">
-          <div className="flex flex-col items-center gap-2">
-            {/* Input Slot (Ore/Sand/Meat) */}
-            <div onClick={handlePlaceInInput} className="mc-slot cursor-pointer">
-              {inputSlot && (
-                <img src={getItemIcon(inputSlot.id)} alt="" className="w-8 h-8 pixelated pointer-events-none" />
-              )}
-              {inputSlot && inputSlot.count > 1 && (
-                <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                  {inputSlot.count}
-                </span>
-              )}
+        <div className="p-4 space-y-3">
+          {/* Smelting Area */}
+          <div className="flex items-center justify-center gap-6 bg-stone-950/70 p-4 rounded border border-stone-800">
+            <div className="flex flex-col items-center gap-2">
+              <button
+                onClick={handlePlaceInInput}
+                className="w-12 h-12 rounded border border-stone-600 bg-stone-800 hover:border-amber-400 flex items-center justify-center relative cursor-pointer"
+                title={inputSlot ? getItemDisplayName(inputSlot.id) : 'Place Ore, Sand, or Raw Food'}
+              >
+                {inputSlot && <img src={getItemIcon(inputSlot.id)} alt="" className="w-8 h-8 pixelated pointer-events-none" />}
+                {inputSlot && inputSlot.count > 1 && (
+                  <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">{inputSlot.count}</span>
+                )}
+              </button>
+
+              <Flame className={`w-5 h-5 ${burnProgress > 0 ? 'text-orange-400 animate-pulse' : 'text-stone-600'}`} />
+
+              <button
+                onClick={handlePlaceInFuel}
+                className="w-12 h-12 rounded border border-stone-600 bg-stone-800 hover:border-orange-400 flex items-center justify-center relative cursor-pointer"
+                title={fuelSlot ? getItemDisplayName(fuelSlot.id) : 'Place Fuel (Coal / Wood / Planks)'}
+              >
+                {fuelSlot && <img src={getItemIcon(fuelSlot.id)} alt="" className="w-8 h-8 pixelated pointer-events-none" />}
+                {fuelSlot && fuelSlot.count > 1 && (
+                  <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">{fuelSlot.count}</span>
+                )}
+              </button>
             </div>
 
-            {/* Fire flame indicator */}
-            <div className="text-xl">
-              {burnProgress > 0 ? (
-                <span className="text-orange-500 animate-pulse drop-shadow">🔥</span>
-              ) : (
-                <span className="text-gray-400 opacity-40">🔥</span>
-              )}
+            <div className="flex flex-col items-center gap-1">
+              <div className="w-20 h-2.5 bg-stone-800 rounded overflow-hidden border border-stone-700">
+                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${cookProgress}%` }} />
+              </div>
+              <span className="text-xs font-mono text-stone-400">➔</span>
             </div>
 
-            {/* Fuel Slot (Coal/Wood) */}
-            <div onClick={handlePlaceInFuel} className="mc-slot cursor-pointer">
-              {fuelSlot && (
-                <img src={getItemIcon(fuelSlot.id)} alt="" className="w-8 h-8 pixelated pointer-events-none" />
+            <button
+              onClick={handleCollectOutput}
+              className={`w-14 h-14 rounded border-2 flex items-center justify-center relative ${
+                outputSlot
+                  ? 'cursor-pointer bg-emerald-950/80 border-emerald-400 hover:scale-105'
+                  : 'bg-stone-900 border-stone-700 opacity-50'
+              }`}
+              title={outputSlot ? `Collect ${getItemDisplayName(outputSlot.id)}` : 'Smelted Output'}
+            >
+              {outputSlot && <img src={getItemIcon(outputSlot.id)} alt="" className="w-9 h-9 pixelated pointer-events-none" />}
+              {outputSlot && outputSlot.count > 1 && (
+                <span className="absolute bottom-0.5 right-1 text-xs font-bold text-white drop-shadow">{outputSlot.count}</span>
               )}
-              {fuelSlot && fuelSlot.count > 1 && (
-                <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                  {fuelSlot.count}
-                </span>
-              )}
+            </button>
+          </div>
+
+          <div>
+            <span className="text-xs font-bold text-stone-300 uppercase mb-1 block">Inventory (Select item then click Input/Fuel)</span>
+            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+              {inventory.slice(9, 36).map((slot, i) => {
+                const actualIdx = i + 9;
+                const isSelected = selectedSlotIndex === actualIdx;
+                return (
+                  <button
+                    key={`furn-inv-${actualIdx}`}
+                    onClick={() => handleInvSlotClick(actualIdx)}
+                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                      isSelected ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
+                    }`}
+                  >
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && slot.count > 1 && (
+                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Progress Arrow */}
-          <div className="flex flex-col items-center">
-            <div className="w-16 h-3 bg-gray-400 rounded overflow-hidden border border-gray-600">
-              <div className="h-full bg-green-500 transition-all" style={{ width: `${cookProgress}%` }} />
+          <div>
+            <span className="text-xs font-bold text-stone-300 uppercase mb-1 block">Hotbar</span>
+            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+              {inventory.slice(0, 9).map((slot, i) => {
+                const isSelected = selectedSlotIndex === i;
+                return (
+                  <button
+                    key={`furn-hotbar-${i}`}
+                    onClick={() => handleInvSlotClick(i)}
+                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                      isSelected ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
+                    }`}
+                  >
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && slot.count > 1 && (
+                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <span className="text-sm font-bold mt-1">➔</span>
-          </div>
-
-          {/* Output Slot */}
-          <div
-            onClick={handleCollectOutput}
-            className={`mc-slot w-14 h-14 ${outputSlot ? 'cursor-pointer hover:bg-[#a6d89b]' : 'opacity-60'}`}
-          >
-            {outputSlot && (
-              <img src={getItemIcon(outputSlot.id)} alt="" className="w-10 h-10 pixelated pointer-events-none" />
-            )}
-            {outputSlot && outputSlot.count > 1 && (
-              <span className="absolute bottom-0 right-1 text-sm font-bold text-white drop-shadow">
-                {outputSlot.count}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Inventory */}
-        <div className="mb-3">
-          <span className="text-xs font-bold text-[#333] mb-1 block">Inventory</span>
-          <div className="grid grid-cols-9 gap-1 bg-[#8b8b8b] p-2 border border-[#444]">
-            {inventory.slice(9, 36).map((slot, i) => {
-              const actualIdx = i + 9;
-              const isSelected = selectedSlotIndex === actualIdx;
-              const icon = slot ? getItemIcon(slot.id) : null;
-              return (
-                <div
-                  key={`furn-inv-${actualIdx}`}
-                  onClick={() => handleInvSlotClick(actualIdx)}
-                  className={`mc-slot cursor-pointer ${isSelected ? 'selected' : ''}`}
-                >
-                  {icon && <img src={icon} alt="" className="w-8 h-8 pixelated pointer-events-none" />}
-                  {slot && slot.count > 1 && (
-                    <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                      {slot.count}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Hotbar */}
-        <div>
-          <span className="text-xs font-bold text-[#333] mb-1 block">Hotbar</span>
-          <div className="grid grid-cols-9 gap-1 bg-[#8b8b8b] p-2 border border-[#444]">
-            {inventory.slice(0, 9).map((slot, i) => {
-              const isSelected = selectedSlotIndex === i;
-              const icon = slot ? getItemIcon(slot.id) : null;
-              return (
-                <div
-                  key={`furn-hotbar-${i}`}
-                  onClick={() => handleInvSlotClick(i)}
-                  className={`mc-slot cursor-pointer ${isSelected ? 'selected' : ''}`}
-                >
-                  {icon && <img src={icon} alt="" className="w-8 h-8 pixelated pointer-events-none" />}
-                  {slot && slot.count > 1 && (
-                    <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                      {slot.count}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
           </div>
         </div>
       </div>

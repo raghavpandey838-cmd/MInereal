@@ -5,7 +5,6 @@
 
 import * as THREE from 'three';
 import { ItemId } from './types';
-import { TileIndex, getTileUV } from './textures';
 
 export class HandRenderer {
   public camera: THREE.PerspectiveCamera;
@@ -45,7 +44,7 @@ export class HandRenderer {
     }
 
     if (!itemId) {
-      // Bare Steve Arm
+      // Steve Arm
       const geom = new THREE.BoxGeometry(0.14, 0.35, 0.14);
       const mat = new THREE.MeshStandardMaterial({
         color: 0xc48c66,
@@ -55,13 +54,12 @@ export class HandRenderer {
       this.heldItemMesh.position.set(0, 0, 0);
       this.heldItemMesh.rotation.set(-0.3, 0.2, -0.2);
       this.handGroup.add(this.heldItemMesh);
-    } else if (itemId.includes('sword') || itemId.includes('pickaxe') || itemId.includes('axe') || itemId.includes('shovel')) {
-      // 3D Tool Model in hand
+    } else if (itemId.includes('sword') || itemId.includes('pickaxe') || itemId.includes('axe') || itemId.includes('shovel') || itemId === 'bow') {
       const geom = new THREE.BoxGeometry(0.08, 0.45, 0.08);
       const isDiamond = itemId.includes('diamond');
       const isIron = itemId.includes('iron');
       const mat = new THREE.MeshStandardMaterial({
-        color: isDiamond ? 0x4dedeb : isIron ? 0xd0d0d0 : 0x855428,
+        color: isDiamond ? 0x4dedeb : isIron ? 0xd0d0d0 : itemId === 'bow' ? 0x8b5a2b : 0x855428,
         metalness: isIron || isDiamond ? 0.3 : 0.05,
         roughness: 0.5,
       });
@@ -69,11 +67,39 @@ export class HandRenderer {
       this.heldItemMesh.position.set(0, 0.1, 0);
       this.heldItemMesh.rotation.set(-0.6, 0.3, -0.3);
       this.handGroup.add(this.heldItemMesh);
-    } else {
-      // Mini Voxel Block in hand
-      const geom = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    } else if (itemId === 'bucket' || itemId === 'water_bucket' || itemId === 'lava_bucket') {
+      const geom = new THREE.CylinderGeometry(0.11, 0.085, 0.22, 8);
+      const color = itemId === 'water_bucket' ? 0x0b3d8c : itemId === 'lava_bucket' ? 0xd9480f : 0x94a3b8;
       const mat = new THREE.MeshStandardMaterial({
-        color: itemId === 'tnt' ? 0xdd3333 : itemId === 'torch' ? 0xffbb44 : 0x7fa245,
+        color,
+        metalness: itemId === 'bucket' ? 0.65 : 0.35,
+        roughness: 0.38,
+        emissive: itemId === 'lava_bucket' ? 0x9a2504 : 0x000000,
+        emissiveIntensity: itemId === 'lava_bucket' ? 0.65 : 0,
+      });
+      this.heldItemMesh = new THREE.Mesh(geom, mat);
+      this.heldItemMesh.position.set(0, 0.02, 0);
+      this.heldItemMesh.rotation.set(0.25, 0.3, -0.1);
+      this.handGroup.add(this.heldItemMesh);
+    } else {
+      const geom = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+      const isWarmLight = itemId === 'torch' || itemId === 'lantern' || itemId === 'glowstone';
+      const isSoul = itemId === 'soul_lantern' || itemId === 'sea_lantern';
+      const mat = new THREE.MeshStandardMaterial({
+        color:
+          itemId === 'tnt'
+            ? 0xdd3333
+            : isWarmLight
+            ? 0xffaa33
+            : isSoul
+            ? 0x38bdf8
+            : itemId === 'golden_apple'
+            ? 0xfacc15
+            : itemId === 'bedrock'
+            ? 0x262626
+            : 0x5c852d,
+        emissive: isWarmLight ? 0xff7b1c : isSoul ? 0x0284c7 : 0x000000,
+        emissiveIntensity: isWarmLight || isSoul ? 0.6 : 0,
         roughness: 0.7,
       });
       this.heldItemMesh = new THREE.Mesh(geom, mat);
@@ -84,21 +110,18 @@ export class HandRenderer {
   }
 
   public update(dt: number, isMoving: boolean) {
-    // Handle swing animation
     if (this.isSwinging) {
-      this.swingProgress += dt * 6.5; // ~0.15s per swing
+      this.swingProgress += dt * 6.5;
       if (this.swingProgress >= 1) {
         this.swingProgress = 0;
         this.isSwinging = false;
       }
     }
 
-    // Walking hand bob
     const walkBobTime = Date.now() * 0.009;
     const bobX = isMoving ? Math.cos(walkBobTime * 0.5) * 0.015 : 0;
     const bobY = isMoving ? Math.sin(walkBobTime) * 0.015 : 0;
 
-    // Swing transformation
     const swingSin = Math.sin(this.swingProgress * Math.PI);
     const swingRotX = -swingSin * 0.9;
     const swingRotY = swingSin * 0.5;
@@ -117,120 +140,80 @@ export class HandRenderer {
   }
 }
 
-// Wireframe block outline and cracking stage visual
 export class BlockHighlightManager {
   public outlineMesh: THREE.LineSegments;
-  public crackMesh: THREE.Mesh;
-  public crackMaterial: THREE.MeshBasicMaterial;
-  public ghostMesh: THREE.Mesh;
-  public ghostWireMesh: THREE.LineSegments;
+  public selectionBox: THREE.LineSegments;
+  public symmetryMarker: THREE.Line;
   public scene: THREE.Scene;
 
-  constructor(scene: THREE.Scene, atlasTexture: THREE.CanvasTexture) {
+  constructor(scene: THREE.Scene) {
     this.scene = scene;
-
-    // 1. Black Wireframe Box Outline
-    const wireGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.002, 1.002, 1.002));
+    const wireGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
     const wireMat = new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 2 });
     this.outlineMesh = new THREE.LineSegments(wireGeom, wireMat);
     this.outlineMesh.visible = false;
     this.scene.add(this.outlineMesh);
 
-    // 2. Crack Overlay Mesh (slightly enlarged to avoid coplanar Z-fighting)
-    const crackGeom = new THREE.BoxGeometry(1.004, 1.004, 1.004);
-    this.crackMaterial = new THREE.MeshBasicMaterial({
-      map: atlasTexture,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    this.crackMesh = new THREE.Mesh(crackGeom, this.crackMaterial);
-    this.crackMesh.visible = false;
-    this.scene.add(this.crackMesh);
+    const selGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+    const selMat = new THREE.LineBasicMaterial({ color: 0x10b981 });
+    this.selectionBox = new THREE.LineSegments(selGeom, selMat);
+    this.selectionBox.visible = false;
+    this.scene.add(this.selectionBox);
 
-    // 3. Ghost Placement Preview Box
-    const ghostGeom = new THREE.BoxGeometry(0.998, 0.998, 0.998);
-    const ghostMat = new THREE.MeshBasicMaterial({
-      color: 0x55ff77,
-      transparent: true,
-      opacity: 0.35,
-      depthWrite: false,
-    });
-    this.ghostMesh = new THREE.Mesh(ghostGeom, ghostMat);
-    this.ghostMesh.visible = false;
-    this.scene.add(this.ghostMesh);
-
-    const ghostWireGeom = new THREE.EdgesGeometry(ghostGeom);
-    const ghostWireMat = new THREE.LineBasicMaterial({
-      color: 0x88ffa0,
-      transparent: true,
-      opacity: 0.8,
-    });
-    this.ghostWireMesh = new THREE.LineSegments(ghostWireGeom, ghostWireMat);
-    this.ghostWireMesh.visible = false;
-    this.scene.add(this.ghostWireMesh);
+    const symGeom = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, -32, 0),
+      new THREE.Vector3(0, 64, 0),
+    ]);
+    const symMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 });
+    this.symmetryMarker = new THREE.Line(symGeom, symMat);
+    this.symmetryMarker.visible = false;
+    this.scene.add(this.symmetryMarker);
   }
 
-  public setHighlight(x: number, y: number, z: number, visible: boolean) {
-    this.outlineMesh.visible = visible;
-    if (visible) {
-      this.outlineMesh.position.set(x + 0.5, y + 0.5, z + 0.5);
-    }
+  public show(x: number, y: number, z: number, brushScale: number = 1, isBuildBrush: boolean = false) {
+    this.outlineMesh.position.set(x + 0.5, y + 0.5, z + 0.5);
+    this.outlineMesh.scale.set(brushScale, brushScale, brushScale);
+    (this.outlineMesh.material as THREE.LineBasicMaterial).color.setHex(isBuildBrush ? 0x10b981 : 0x000000);
+    this.outlineMesh.visible = true;
   }
 
-  public setGhostPlacement(x: number, y: number, z: number, visible: boolean, colorHex: number = 0x55ff77) {
-    this.ghostMesh.visible = visible;
-    this.ghostWireMesh.visible = visible;
-    if (visible) {
-      this.ghostMesh.position.set(x + 0.5, y + 0.5, z + 0.5);
-      this.ghostWireMesh.position.set(x + 0.5, y + 0.5, z + 0.5);
-      (this.ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
-    }
+  public hide() {
+    this.outlineMesh.visible = false;
   }
 
-  public setCrackStage(x: number, y: number, z: number, progress: number) {
-    if (progress <= 0 || progress >= 1) {
-      this.crackMesh.visible = false;
+  public updateSelectionBox(
+    pos1: { x: number; y: number; z: number } | null,
+    pos2: { x: number; y: number; z: number } | null
+  ) {
+    if (!pos1 || !pos2) {
+      if (pos1) {
+        this.selectionBox.position.set(pos1.x + 0.5, pos1.y + 0.5, pos1.z + 0.5);
+        this.selectionBox.scale.set(1.04, 1.04, 1.04);
+        this.selectionBox.visible = true;
+      } else {
+        this.selectionBox.visible = false;
+      }
       return;
     }
 
-    this.crackMesh.visible = true;
-    this.crackMesh.position.set(x + 0.5, y + 0.5, z + 0.5);
+    const minX = Math.min(pos1.x, pos2.x);
+    const maxX = Math.max(pos1.x, pos2.x) + 1;
+    const minY = Math.min(pos1.y, pos2.y);
+    const maxY = Math.max(pos1.y, pos2.y) + 1;
+    const minZ = Math.min(pos1.z, pos2.z);
+    const maxZ = Math.max(pos1.z, pos2.z) + 1;
 
-    // Calculate stage 0-9
-    const stage = Math.min(9, Math.floor(progress * 10));
-    const tileIndex = TileIndex.BREAK_0 + stage;
-    const [u0, v0, u1, v1] = getTileUV(tileIndex);
-
-    // Update UVs for 6 faces
-    const uvAttr = this.crackMesh.geometry.getAttribute('uv') as THREE.BufferAttribute;
-    if (uvAttr) {
-      for (let f = 0; f < 6; f++) {
-        const base = f * 8;
-        uvAttr.array[base] = u0;
-        uvAttr.array[base + 1] = v1;
-        uvAttr.array[base + 2] = u1;
-        uvAttr.array[base + 3] = v1;
-        uvAttr.array[base + 4] = u0;
-        uvAttr.array[base + 5] = v0;
-        uvAttr.array[base + 6] = u1;
-        uvAttr.array[base + 7] = v0;
-      }
-      uvAttr.needsUpdate = true;
-    }
+    this.selectionBox.position.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+    this.selectionBox.scale.set(maxX - minX + 0.04, maxY - minY + 0.04, maxZ - minZ + 0.04);
+    this.selectionBox.visible = true;
   }
 
-  public dispose() {
-    this.scene.remove(this.outlineMesh);
-    this.outlineMesh.geometry.dispose();
-    this.scene.remove(this.crackMesh);
-    this.crackMesh.geometry.dispose();
-    this.scene.remove(this.ghostMesh);
-    this.ghostMesh.geometry.dispose();
-    this.scene.remove(this.ghostWireMesh);
-    this.ghostWireMesh.geometry.dispose();
+  public updateSymmetryMarker(anchor: { x: number; z: number } | null, y: number) {
+    if (!anchor) {
+      this.symmetryMarker.visible = false;
+      return;
+    }
+    this.symmetryMarker.position.set(anchor.x + 0.5, y, anchor.z + 0.5);
+    this.symmetryMarker.visible = true;
   }
 }

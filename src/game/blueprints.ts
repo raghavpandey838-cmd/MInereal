@@ -1022,7 +1022,7 @@ export function placeStructure(
     const wy = originY + b.dy;
     const wz = originZ + b.dz;
 
-    if (wy >= 0 && wy < 64) {
+    if (wy > 0 && wy < 96) {
       const oldType = world.getBlock(wx, wy, wz);
       history.push({ x: wx, y: wy, z: wz, oldType, newType: b.type });
       world.setBlock(wx, wy, wz, b.type);

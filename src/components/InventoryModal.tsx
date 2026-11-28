@@ -1,661 +1,671 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import React, { useState } from 'react';
-import { ItemStack, ItemId } from '../game/types';
-import { getItemIcon } from '../game/textures';
-import { findMatchingRecipe, CRAFTING_RECIPES } from '../game/recipes';
-import { BLOCK_DEFS } from '../game/constants';
+import React, { useMemo, useState } from 'react';
+import { X, Search, Layers, ArrowUpDown, Trash2, Sparkles, Hammer, Package, BookOpen } from 'lucide-react';
+import { GameMode, ItemId, ItemStack, PlayerStats } from '../game/types';
+import { TextureManager } from '../game/textures';
+import { CRAFTING_RECIPES, SMELTING_RECIPES, findMatchingRecipe } from '../game/recipes';
+import { CREATIVE_CATALOG_ITEMS, ITEM_MAX_DURABILITY, ITEM_TO_BLOCK, getItemDisplayName } from '../game/constants';
 import { sounds } from '../game/audio';
 
 interface InventoryModalProps {
-  isOpen: boolean;
-  onClose: () => void;
   inventory: (ItemStack | null)[];
+  selectedSlot: number;
+  gameMode: GameMode;
+  stats: PlayerStats;
+  onClose: () => void;
   onUpdateInventory: (newInv: (ItemStack | null)[]) => void;
+  onSelectSlot?: (idx: number) => void;
 }
 
-type TabType = 'crafting' | 'creative' | 'recipes';
+const LOADOUT_KITS: { name: string; desc: string; items: ItemStack[] }[] = [
+  {
+    name: 'Architect Builder Kit',
+    desc: 'Quartz, stone bricks, glass, lanterns, planks, and diamond pickaxe.',
+    items: [
+      { id: 'diamond_pickaxe', count: 1 },
+      { id: 'quartz_block', count: 64 },
+      { id: 'stone_bricks', count: 64 },
+      { id: 'stained_glass_cyan', count: 64 },
+      { id: 'oak_planks', count: 64 },
+      { id: 'smooth_stone', count: 64 },
+      { id: 'sea_lantern', count: 64 },
+      { id: 'glowstone', count: 64 },
+      { id: 'black_concrete', count: 64 },
+    ],
+  },
+  {
+    name: 'Combat & Boss Kit',
+    desc: 'Diamond sword, bow, 64 arrows, shield, golden apples, and ender pearls.',
+    items: [
+      { id: 'diamond_sword', count: 1 },
+      { id: 'bow', count: 1 },
+      { id: 'shield', count: 1 },
+      { id: 'arrow', count: 64 },
+      { id: 'golden_apple', count: 16 },
+      { id: 'cooked_beef', count: 32 },
+      { id: 'ender_pearl', count: 16 },
+      { id: 'tnt', count: 32 },
+      { id: 'torch', count: 64 },
+    ],
+  },
+  {
+    name: 'Redstone & Lighting Kit',
+    desc: 'Lanterns, glowstone, sea lanterns, slime blocks, TNT, and obsidian.',
+    items: [
+      { id: 'torch', count: 64 },
+      { id: 'lantern', count: 64 },
+      { id: 'sea_lantern', count: 64 },
+      { id: 'glowstone', count: 64 },
+      { id: 'redstone_lamp', count: 64 },
+      { id: 'redstone_block', count: 64 },
+      { id: 'slime_block', count: 64 },
+      { id: 'obsidian', count: 64 },
+      { id: 'tnt', count: 64 },
+    ],
+  },
+];
 
 export const InventoryModal: React.FC<InventoryModalProps> = ({
-  isOpen,
-  onClose,
   inventory,
+  selectedSlot,
+  gameMode,
+  stats,
+  onClose,
   onUpdateInventory,
+  onSelectSlot,
 }) => {
-  const [activeTab, setActiveTab] = useState<TabType>('crafting');
-  // 2x2 Crafting Grid (indices 0, 1, 2, 3)
+  const [activeTab, setActiveTab] = useState<'workbench' | 'catalog' | 'recipes'>('workbench');
   const [craftGrid, setCraftGrid] = useState<(ItemStack | null)[]>([null, null, null, null]);
-  const [selectedSlotIndex, setSelectedSlotIndex] = useState<number | null>(null);
+  const [selectedSlotRef, setSelectedSlotRef] = useState<{ area: 'inv' | 'craft'; index: number } | null>(null);
+  const [quickMove, setQuickMove] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [quickMoveActive, setQuickMoveActive] = useState<boolean>(false);
+  const [catalogCategory, setCatalogCategory] = useState<'all' | 'blocks' | 'nature' | 'lighting' | 'tools' | 'food'>('all');
+  const [hoveredItem, setHoveredItem] = useState<ItemStack | null>(null);
 
-  if (!isOpen) return null;
+  const craftOutput = useMemo(() => findMatchingRecipe(craftGrid, 2), [craftGrid]);
 
-  const craftResult = findMatchingRecipe(craftGrid, 2);
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return CREATIVE_CATALOG_ITEMS.filter((entry) => {
+      if (catalogCategory !== 'all' && entry.category !== catalogCategory) return false;
+      if (!q) return true;
+      return getItemDisplayName(entry.id).toLowerCase().includes(q) || entry.id.includes(q);
+    });
+  }, [searchQuery, catalogCategory]);
 
-  // Return all items from 2x2 grid back to inventory with ONE CLICK
-  const handleClearCraftGrid = () => {
-    const newInv = [...inventory];
-    const newGrid = [...craftGrid];
+  const addItemToInventory = (stack: ItemStack, targetInv?: (ItemStack | null)[]): (ItemStack | null)[] => {
+    const next = [...(targetInv || inventory)];
+    let remaining = stack.count;
+    const isTool = !!ITEM_MAX_DURABILITY[stack.id];
+    const maxStack = isTool ? 1 : 64;
 
-    for (let i = 0; i < 4; i++) {
-      const item = newGrid[i];
-      if (item) {
-        let placed = false;
-        for (let j = 0; j < newInv.length; j++) {
-          if (newInv[j] && newInv[j]!.id === item.id && newInv[j]!.count + item.count <= 64) {
-            newInv[j]!.count += item.count;
-            placed = true;
-            break;
-          }
+    if (!isTool) {
+      for (let i = 0; i < next.length && remaining > 0; i++) {
+        const cur = next[i];
+        if (cur && cur.id === stack.id && cur.count < maxStack) {
+          const add = Math.min(maxStack - cur.count, remaining);
+          next[i] = { ...cur, count: cur.count + add };
+          remaining -= add;
         }
-        if (!placed) {
-          const emptyIdx = newInv.findIndex((s) => s === null);
-          if (emptyIdx !== -1) {
-            newInv[emptyIdx] = item;
-          }
-        }
-        newGrid[i] = null;
       }
     }
 
-    setCraftGrid(newGrid);
-    onUpdateInventory(newInv);
-    sounds.playPop();
+    while (remaining > 0) {
+      const emptyIdx = next.findIndex((s) => s === null);
+      if (emptyIdx === -1) break;
+      const take = Math.min(maxStack, remaining);
+      next[emptyIdx] = { ...stack, count: take };
+      remaining -= take;
+    }
+
+    return next;
   };
 
-  // Quick Move / Shift-Click between Hotbar (0..8) and Main Inventory (9..35)
-  const handleQuickMove = (slotIdx: number) => {
-    const item = inventory[slotIdx];
+  const handleQuickMoveInv = (idx: number) => {
+    const item = inventory[idx];
     if (!item) return;
 
-    const newInv = [...inventory];
-    const isHotbar = slotIdx < 9;
-    const targetRange = isHotbar ? { start: 9, end: 36 } : { start: 0, end: 9 };
-
+    const next = [...inventory];
+    const isHotbar = idx < 9;
+    const start = isHotbar ? 9 : 0;
+    const end = isHotbar ? 36 : 9;
     let remaining = item.count;
-    // 1. Try stacking into existing non-full stacks
-    for (let i = targetRange.start; i < targetRange.end; i++) {
-      if (newInv[i] && newInv[i]!.id === item.id && newInv[i]!.count < 64) {
-        const space = 64 - newInv[i]!.count;
-        const add = Math.min(space, remaining);
-        newInv[i]!.count += add;
-        remaining -= add;
-        if (remaining <= 0) break;
-      }
-    }
+    const maxStack = ITEM_MAX_DURABILITY[item.id] ? 1 : 64;
 
-    // 2. Put remainder into first empty slot in target range
-    if (remaining > 0) {
-      for (let i = targetRange.start; i < targetRange.end; i++) {
-        if (!newInv[i]) {
-          newInv[i] = { ...item, count: remaining };
-          remaining = 0;
-          break;
+    if (maxStack > 1) {
+      for (let i = start; i < end && remaining > 0; i++) {
+        const cur = next[i];
+        if (cur && cur.id === item.id && cur.count < maxStack) {
+          const add = Math.min(maxStack - cur.count, remaining);
+          next[i] = { ...cur, count: cur.count + add };
+          remaining -= add;
         }
       }
     }
-
-    if (remaining <= 0) {
-      newInv[slotIdx] = null;
-    } else {
-      newInv[slotIdx] = { ...item, count: remaining };
+    for (let i = start; i < end && remaining > 0; i++) {
+      if (!next[i]) {
+        next[i] = { ...item, count: remaining };
+        remaining = 0;
+      }
     }
 
-    if (selectedSlotIndex === slotIdx) setSelectedSlotIndex(null);
-    onUpdateInventory(newInv);
+    if (remaining === 0) {
+      next[idx] = null;
+    } else {
+      next[idx] = { ...item, count: remaining };
+    }
+    onUpdateInventory(next);
     sounds.playPop();
   };
 
-  // Auto-Stack & Compact Inventory
-  const handleAutoStack = () => {
-    const newInv = [...inventory];
-    for (let i = 0; i < 36; i++) {
-      if (!newInv[i]) continue;
-      for (let j = i + 1; j < 36; j++) {
-        if (newInv[j] && newInv[j]!.id === newInv[i]!.id) {
-          const space = 64 - newInv[i]!.count;
-          if (space > 0) {
-            const transfer = Math.min(space, newInv[j]!.count);
-            newInv[i]!.count += transfer;
-            newInv[j]!.count -= transfer;
-            if (newInv[j]!.count <= 0) {
-              newInv[j] = null;
+  const handleSlotLeftClick = (area: 'inv' | 'craft', idx: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+
+    if (area === 'inv' && (e.shiftKey || quickMove)) {
+      handleQuickMoveInv(idx);
+      return;
+    }
+
+    if (!selectedSlotRef) {
+      const item = area === 'inv' ? inventory[idx] : craftGrid[idx];
+      if (item) {
+        setSelectedSlotRef({ area, index: idx });
+        sounds.playPop();
+      }
+      return;
+    }
+
+    if (selectedSlotRef.area === area && selectedSlotRef.index === idx) {
+      setSelectedSlotRef(null);
+      return;
+    }
+
+    const nextInv = [...inventory];
+    const nextCraft = [...craftGrid];
+
+    const getSlot = (ref: { area: 'inv' | 'craft'; index: number }) =>
+      ref.area === 'inv' ? nextInv[ref.index] : nextCraft[ref.index];
+    const setSlot = (ref: { area: 'inv' | 'craft'; index: number }, val: ItemStack | null) => {
+      if (ref.area === 'inv') nextInv[ref.index] = val;
+      else nextCraft[ref.index] = val;
+    };
+
+    const src = getSlot(selectedSlotRef);
+    const dst = getSlot({ area, index: idx });
+
+    if (src && dst && src.id === dst.id && !ITEM_MAX_DURABILITY[src.id]) {
+      const space = 64 - dst.count;
+      const move = Math.min(space, src.count);
+      setSlot({ area, index: idx }, { ...dst, count: dst.count + move });
+      const left = src.count - move;
+      setSlot(selectedSlotRef, left > 0 ? { ...src, count: left } : null);
+    } else {
+      setSlot({ area, index: idx }, src);
+      setSlot(selectedSlotRef, dst);
+    }
+
+    onUpdateInventory(nextInv);
+    setCraftGrid(nextCraft);
+    setSelectedSlotRef(null);
+    sounds.playPop();
+  };
+
+  const handleSlotRightClick = (area: 'inv' | 'craft', idx: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    // If a source is selected and target is empty or same item, drop 1 item!
+    if (selectedSlotRef && (selectedSlotRef.area !== area || selectedSlotRef.index !== idx)) {
+      const nextInv = [...inventory];
+      const nextCraft = [...craftGrid];
+      const getSlot = (ref: { area: 'inv' | 'craft'; index: number }) =>
+        ref.area === 'inv' ? nextInv[ref.index] : nextCraft[ref.index];
+      const setSlot = (ref: { area: 'inv' | 'craft'; index: number }, val: ItemStack | null) => {
+        if (ref.area === 'inv') nextInv[ref.index] = val;
+        else nextCraft[ref.index] = val;
+      };
+
+      const src = getSlot(selectedSlotRef);
+      const dst = getSlot({ area, index: idx });
+      if (src && (!dst || (dst.id === src.id && dst.count < 64 && !ITEM_MAX_DURABILITY[src.id]))) {
+        setSlot({ area, index: idx }, dst ? { ...dst, count: dst.count + 1 } : { ...src, count: 1 });
+        setSlot(selectedSlotRef, src.count > 1 ? { ...src, count: src.count - 1 } : null);
+        if (src.count <= 1) setSelectedSlotRef(null);
+        onUpdateInventory(nextInv);
+        setCraftGrid(nextCraft);
+        sounds.playPop();
+        return;
+      }
+    }
+
+    // Otherwise split stack in half into an empty slot
+    const list = area === 'inv' ? [...inventory] : [...craftGrid];
+    const item = list[idx];
+    if (!item || item.count <= 1) return;
+
+    const half = Math.floor(item.count / 2);
+    list[idx] = { ...item, count: item.count - half };
+    const nextInv = area === 'inv' ? list : addItemToInventory({ ...item, count: half });
+
+    if (area === 'inv') {
+      const emptyIdx = nextInv.findIndex((s, i) => s === null && i !== idx);
+      if (emptyIdx === -1) return;
+      nextInv[emptyIdx] = { ...item, count: half };
+      onUpdateInventory(nextInv);
+    } else {
+      setCraftGrid(list);
+      onUpdateInventory(nextInv);
+    }
+    sounds.playPop();
+  };
+
+  const handleCraft = (craftAll: boolean = false) => {
+    let result = findMatchingRecipe(craftGrid, 2);
+    if (!result) return;
+
+    let nextInv = [...inventory];
+    let nextCraft = [...craftGrid];
+    const loops = craftAll ? 64 : 1;
+
+    for (let step = 0; step < loops && result; step++) {
+      const beforeFree = JSON.stringify(nextInv);
+      const updated = addItemToInventory({ ...result }, nextInv);
+      if (JSON.stringify(updated) === beforeFree) break;
+      nextInv = updated;
+      nextCraft = nextCraft.map((slot) =>
+        slot ? (slot.count > 1 ? { ...slot, count: slot.count - 1 } : null) : null
+      );
+      result = findMatchingRecipe(nextCraft, 2);
+    }
+
+    onUpdateInventory(nextInv);
+    setCraftGrid(nextCraft);
+    sounds.playCraft();
+  };
+
+  const handleClearCraftGrid = () => {
+    let nextInv = [...inventory];
+    for (const slot of craftGrid) {
+      if (slot) nextInv = addItemToInventory(slot, nextInv);
+    }
+    setCraftGrid([null, null, null, null]);
+    onUpdateInventory(nextInv);
+    sounds.playPop();
+  };
+
+  const handleAutoStackAndSort = () => {
+    const nextInv = [...inventory];
+    // Keep hotbar 0..8 order, consolidate & sort storage 9..35
+    const consolidated: ItemStack[] = [];
+    for (let i = 9; i < 36; i++) {
+      const item = nextInv[i];
+      if (!item) continue;
+      if (ITEM_MAX_DURABILITY[item.id]) {
+        consolidated.push({ ...item });
+        continue;
+      }
+      let rem = item.count;
+      for (const existing of consolidated) {
+        if (existing.id === item.id && existing.count < 64) {
+          const add = Math.min(64 - existing.count, rem);
+          existing.count += add;
+          rem -= add;
+        }
+      }
+      while (rem > 0) {
+        const take = Math.min(64, rem);
+        consolidated.push({ id: item.id, count: take });
+        rem -= take;
+      }
+    }
+    consolidated.sort((a, b) => a.id.localeCompare(b.id));
+    for (let i = 9; i < 36; i++) {
+      nextInv[i] = consolidated[i - 9] || null;
+    }
+    onUpdateInventory(nextInv);
+    sounds.playCraft();
+  };
+
+  const handleDeleteSelected = () => {
+    if (!selectedSlotRef) return;
+    if (selectedSlotRef.area === 'inv') {
+      const next = [...inventory];
+      next[selectedSlotRef.index] = null;
+      onUpdateInventory(next);
+    } else {
+      const next = [...craftGrid];
+      next[selectedSlotRef.index] = null;
+      setCraftGrid(next);
+    }
+    setSelectedSlotRef(null);
+    sounds.playPop();
+  };
+
+  const handleGiveCatalogItem = (id: ItemId) => {
+    const count = ITEM_MAX_DURABILITY[id] ? 1 : 64;
+    const next = [...inventory];
+    // Prefer placing into active hotbar slot if empty or matching, otherwise add to inventory
+    const cur = next[selectedSlot];
+    if (!cur || (cur.id === id && !ITEM_MAX_DURABILITY[id] && cur.count < 64)) {
+      next[selectedSlot] = { id, count };
+      onUpdateInventory(next);
+    } else {
+      onUpdateInventory(addItemToInventory({ id, count }, next));
+    }
+    sounds.playPop();
+  };
+
+  const handleApplyLoadout = (items: ItemStack[]) => {
+    const next = [...inventory];
+    for (let i = 0; i < 9; i++) {
+      next[i] = items[i] ? { ...items[i] } : null;
+    }
+    onUpdateInventory(next);
+    sounds.playLevelUp();
+  };
+
+  const canAffordRecipe = (recipeIdx: number) => {
+    const r = CRAFTING_RECIPES[recipeIdx];
+    const pat = r.grid || r.pattern;
+    if (!pat) return false;
+    const needed = new Map<string, number>();
+    for (const row of pat) {
+      for (const cell of row) {
+        if (cell) needed.set(cell, (needed.get(cell) || 0) + 1);
+      }
+    }
+    for (const [id, reqCount] of needed.entries()) {
+      const owned = inventory.reduce((sum, s) => (s && s.id === id ? sum + s.count : sum), 0);
+      if (owned < reqCount) return false;
+    }
+    return true;
+  };
+
+  const handleOneClickRecipe = (recipeIdx: number) => {
+    const r = CRAFTING_RECIPES[recipeIdx];
+    const pat = r.grid || r.pattern;
+    if (!pat) return;
+
+    if (gameMode !== 'creative' && !canAffordRecipe(recipeIdx)) return;
+
+    let nextInv = [...inventory];
+    if (gameMode !== 'creative') {
+      for (const row of pat) {
+        for (const cell of row) {
+          if (!cell) continue;
+          for (let i = 0; i < nextInv.length; i++) {
+            const s = nextInv[i];
+            if (s && s.id === cell) {
+              nextInv[i] = s.count > 1 ? { ...s, count: s.count - 1 } : null;
+              break;
             }
           }
         }
       }
     }
-    onUpdateInventory(newInv);
+    nextInv = addItemToInventory({ id: r.result.id, count: r.result.count }, nextInv);
+    onUpdateInventory(nextInv);
     sounds.playCraft();
   };
 
-  // Split stack in half
-  const handleSplitStack = (slotIdx: number) => {
-    const item = inventory[slotIdx];
-    if (!item || item.count <= 1) return;
-
-    const newInv = [...inventory];
-    const half = Math.floor(item.count / 2);
-    item.count -= half;
-
-    const emptyIdx = newInv.findIndex((s, i) => s === null && i !== slotIdx);
-    if (emptyIdx !== -1) {
-      newInv[emptyIdx] = { ...item, count: half };
-      onUpdateInventory(newInv);
-      sounds.playPop();
-    }
+  const renderSlot = (slot: ItemStack | null, area: 'inv' | 'craft', idx: number, hotkeyLabel?: string) => {
+    const isSelected = selectedSlotRef?.area === area && selectedSlotRef.index === idx;
+    const isHotbarActive = area === 'inv' && idx === selectedSlot;
+    return (
+      <button
+        key={`${area}-${idx}`}
+        type="button"
+        onClick={(e) => handleSlotLeftClick(area, idx, e)}
+        onContextMenu={(e) => handleSlotRightClick(area, idx, e)}
+        onMouseEnter={() => setHoveredItem(slot)}
+        onMouseLeave={() => setHoveredItem(null)}
+        className={`w-10 h-10 relative flex items-center justify-center border rounded transition-all cursor-pointer select-none ${
+          isSelected
+            ? 'bg-emerald-950/70 border-emerald-400 ring-2 ring-emerald-400/50 scale-105'
+            : isHotbarActive
+            ? 'bg-stone-800 border-amber-400/80'
+            : 'bg-stone-950/90 border-stone-700 hover:border-stone-400'
+        }`}
+        title={slot ? `${getItemDisplayName(slot.id)} (${slot.count})` : 'Empty Slot'}
+      >
+        {hotkeyLabel && (
+          <span className="absolute top-0.5 left-1 text-[9px] text-stone-500 font-mono leading-none pointer-events-none">
+            {hotkeyLabel}
+          </span>
+        )}
+        {slot && (
+          <>
+            <img
+              src={TextureManager.getItemIcon(slot.id)}
+              alt={getItemDisplayName(slot.id)}
+              className="w-7 h-7 object-contain pointer-events-none"
+            />
+            {slot.count > 1 && (
+              <span className="absolute bottom-0.5 right-1 text-[11px] font-bold text-white tabular-nums drop-shadow-[0_1px_2px_#000] pointer-events-none">
+                {slot.count}
+              </span>
+            )}
+          </>
+        )}
+      </button>
+    );
   };
-
-  // Trash / Drop selected item
-  const handleTrashSlot = () => {
-    if (selectedSlotIndex === null) return;
-    const newInv = [...inventory];
-    newInv[selectedSlotIndex] = null;
-    setSelectedSlotIndex(null);
-    onUpdateInventory(newInv);
-    sounds.playPop();
-  };
-
-  // Transfer item from inventory to crafting grid or vice versa
-  const handleSlotClick = (slotIdx: number, e?: React.MouseEvent) => {
-    // If Shift is pressed or Quick Move mode is active, do instant transfer
-    if (e?.shiftKey || quickMoveActive) {
-      handleQuickMove(slotIdx);
-      return;
-    }
-
-    const item = inventory[slotIdx];
-    if (selectedSlotIndex === null) {
-      if (item) {
-        setSelectedSlotIndex(slotIdx);
-        sounds.playPop();
-      }
-    } else {
-      const newInv = [...inventory];
-      const source = newInv[selectedSlotIndex];
-      const target = newInv[slotIdx];
-
-      if (source && target && source.id === target.id) {
-        const space = 64 - target.count;
-        const add = Math.min(space, source.count);
-        target.count += add;
-        source.count -= add;
-        if (source.count <= 0) {
-          newInv[selectedSlotIndex] = null;
-        }
-      } else {
-        newInv[slotIdx] = source;
-        newInv[selectedSlotIndex] = target;
-      }
-
-      onUpdateInventory(newInv);
-      setSelectedSlotIndex(null);
-      sounds.playPop();
-    }
-  };
-
-  // Craft All / Max batches possible from 2x2 grid
-  const handleCraftMax = () => {
-    let result = findMatchingRecipe(craftGrid, 2);
-    if (!result) return;
-
-    const newInv = [...inventory];
-    const newGrid = [...craftGrid];
-
-    while (result) {
-      let placed = false;
-      for (let i = 0; i < newInv.length; i++) {
-        if (newInv[i] && newInv[i]!.id === result.id && newInv[i]!.count + result.count <= 64) {
-          newInv[i]!.count += result.count;
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) {
-        const emptyIdx = newInv.findIndex((s) => s === null);
-        if (emptyIdx !== -1) {
-          newInv[emptyIdx] = { ...result };
-          placed = true;
-        }
-      }
-      if (!placed) break; // Inventory full
-
-      // Decrement each slot
-      for (let g = 0; g < 4; g++) {
-        if (newGrid[g]) {
-          newGrid[g]!.count -= 1;
-          if (newGrid[g]!.count <= 0) newGrid[g] = null;
-        }
-      }
-      result = findMatchingRecipe(newGrid, 2);
-    }
-
-    setCraftGrid(newGrid);
-    onUpdateInventory(newInv);
-    sounds.playCraft();
-  };
-
-  // Quick One-Click Crafting directly from Recipe Book
-  const handleOneClickCraft = (recipeName: string) => {
-    const recipe = CRAFTING_RECIPES.find((r) => r.name === recipeName);
-    if (!recipe) return;
-
-    const newInv = [...inventory];
-    const emptyIdx = newInv.findIndex((s) => s === null);
-    if (emptyIdx === -1) {
-      // Find matching item stack to add to
-      const stackIdx = newInv.findIndex((s) => s && s.id === recipe.result.id);
-      if (stackIdx !== -1) {
-        newInv[stackIdx]!.count += recipe.result.count;
-      } else {
-        return; // Full inventory
-      }
-    } else {
-      newInv[emptyIdx] = { ...recipe.result };
-    }
-
-    onUpdateInventory(newInv);
-    sounds.playCraft();
-  };
-
-  // Auto-fill 2x2 Crafting Grid with recipe pattern in ONE CLICK
-  const handleAutoFill2x2Grid = (recipeName: string) => {
-    const recipe = CRAFTING_RECIPES.find((r) => r.name === recipeName && r.gridSize === 2);
-    if (!recipe) return;
-
-    const newGrid: (ItemStack | null)[] = [null, null, null, null];
-    for (let i = 0; i < 4; i++) {
-      const neededId = recipe.pattern[i];
-      if (neededId) {
-        newGrid[i] = { id: neededId, count: 1 };
-      }
-    }
-    setCraftGrid(newGrid);
-    sounds.playPop();
-  };
-
-  const handleCraftSlotClick = (gridIdx: number) => {
-    if (selectedSlotIndex !== null) {
-      const newInv = [...inventory];
-      const source = newInv[selectedSlotIndex];
-      if (source) {
-        const newGrid = [...craftGrid];
-        const existing = newGrid[gridIdx];
-
-        if (existing && existing.id === source.id) {
-          existing.count += 1;
-        } else {
-          newGrid[gridIdx] = { ...source, count: 1 };
-        }
-
-        source.count -= 1;
-        if (source.count <= 0) {
-          newInv[selectedSlotIndex] = null;
-          setSelectedSlotIndex(null);
-        }
-
-        setCraftGrid(newGrid);
-        onUpdateInventory(newInv);
-        sounds.playPop();
-      }
-    } else {
-      // Take item back to inventory
-      const existing = craftGrid[gridIdx];
-      if (existing) {
-        const newInv = [...inventory];
-        const emptyIdx = newInv.findIndex((s) => s === null);
-        if (emptyIdx !== -1) {
-          newInv[emptyIdx] = existing;
-          const newGrid = [...craftGrid];
-          newGrid[gridIdx] = null;
-          setCraftGrid(newGrid);
-          onUpdateInventory(newInv);
-          sounds.playPop();
-        }
-      }
-    }
-  };
-
-  const handleCollectCraftResult = () => {
-    if (!craftResult) return;
-
-    const newInv = [...inventory];
-    const emptyIdx = newInv.findIndex((s) => s === null);
-    if (emptyIdx === -1) {
-      const stackIdx = newInv.findIndex((s) => s && s.id === craftResult.id);
-      if (stackIdx !== -1) {
-        newInv[stackIdx]!.count += craftResult.count;
-      } else {
-        return;
-      }
-    } else {
-      newInv[emptyIdx] = { ...craftResult };
-    }
-
-    // Consume 1 item from each craft slot
-    const newGrid = craftGrid.map((slot) => {
-      if (!slot) return null;
-      if (slot.count > 1) return { ...slot, count: slot.count - 1 };
-      return null;
-    });
-
-    setCraftGrid(newGrid);
-    onUpdateInventory(newInv);
-    sounds.playCraft();
-  };
-
-  // Add 64 of any creative item into inventory in ONE CLICK
-  const handleAddCreativeItem = (itemId: ItemId) => {
-    const newInv = [...inventory];
-    const emptyIdx = newInv.findIndex((s) => s === null);
-    if (emptyIdx !== -1) {
-      newInv[emptyIdx] = { id: itemId, count: 64 };
-    } else {
-      // Replace slot 0
-      newInv[0] = { id: itemId, count: 64 };
-    }
-    onUpdateInventory(newInv);
-    sounds.playPop();
-  };
-
-  // Unique placeable block items for creative catalog
-  const allBlockDefs = Object.values(BLOCK_DEFS).filter((d) => d.type !== 0 && d.id !== 'water');
-
-  const filteredCreativeBlocks = allBlockDefs.filter((d) => {
-    const matchesSearch = d.name.toLowerCase().includes(searchQuery.toLowerCase()) || d.id.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
-    if (categoryFilter === 'all') return true;
-    if (categoryFilter === 'wood') return d.id.includes('wood') || d.id.includes('planks') || d.id.includes('log');
-    if (categoryFilter === 'stone') return d.id.includes('stone') || d.id.includes('brick') || d.id.includes('cobble');
-    if (categoryFilter === 'minerals') return d.id.includes('ore') || d.id.includes('block') || d.id.includes('diamond') || d.id.includes('gold') || d.id.includes('iron');
-    if (categoryFilter === 'colors') return d.id.includes('wool') || d.id.includes('concrete') || d.id.includes('terracotta') || d.id.includes('glass');
-    return true;
-  });
 
   return (
-    <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center pointer-events-auto p-2 sm:p-4 select-none">
-      <div className="mc-panel p-3 sm:p-5 rounded text-[#3f3f3f] w-[560px] max-w-[96vw] max-h-[92vh] flex flex-col relative shadow-2xl">
-        {/* Header with Title, Tabs & Close Button */}
-        <div className="flex justify-between items-center mb-2 sm:mb-3 pb-2 border-b-2 border-[#888]">
-          <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
-            <span className="font-bold text-base sm:text-lg text-[#252525]">Minecraft Crafting</span>
-            {/* Tab Switchers */}
-            <div className="flex gap-1 bg-[#888] p-0.5 rounded border border-[#555]">
-              <button
-                onClick={() => {
-                  setActiveTab('crafting');
-                  sounds.playPop();
-                }}
-                className={`px-2 py-0.5 text-xs font-bold rounded cursor-pointer transition-colors ${
-                  activeTab === 'crafting' ? 'bg-[#55ff55] text-black shadow' : 'bg-[#aaa] text-[#333] hover:bg-[#bbb]'
-                }`}
-              >
-                2x2 Crafting
-              </button>
-              <button
-                onClick={() => {
-                  setActiveTab('recipes');
-                  sounds.playPop();
-                }}
-                className={`px-2 py-0.5 text-xs font-bold rounded cursor-pointer transition-colors ${
-                  activeTab === 'recipes' ? 'bg-[#55ff55] text-black shadow' : 'bg-[#aaa] text-[#333] hover:bg-[#bbb]'
-                }`}
-              >
-                📖 Recipe Book
-              </button>
-              <button
-                onClick={() => {
-                  setActiveTab('creative');
-                  sounds.playPop();
-                }}
-                className={`px-2 py-0.5 text-xs font-bold rounded cursor-pointer transition-colors ${
-                  activeTab === 'creative' ? 'bg-[#ffaa00] text-black shadow' : 'bg-[#aaa] text-[#333] hover:bg-[#bbb]'
-                }`}
-              >
-                ⭐ All Blocks
-              </button>
-            </div>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-stone-900 border border-stone-700 rounded-lg shadow-2xl p-5 text-stone-100 flex flex-col max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-stone-800 pb-3 mb-3">
+          <div>
+            <h2 className="text-base font-bold tracking-wide text-white">Inventory & Crafting Workbench</h2>
+            <p className="text-xs text-stone-400 mt-0.5">
+              HP {stats.health}/{stats.maxHealth} · Hunger {stats.hunger}/{stats.maxHunger} · Level {stats.level} · Mode {gameMode.toUpperCase()}
+            </p>
           </div>
-
           <button
+            type="button"
             onClick={onClose}
-            className="w-7 h-7 sm:w-8 sm:h-8 bg-[#a53b3b] text-white border-2 border-[#551111] hover:bg-[#c24646] font-bold text-sm cursor-pointer rounded flex items-center justify-center shrink-0 active:scale-95"
-            title="Close (ESC or E)"
+            className="p-1.5 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+            title="Close Inventory (E or Esc)"
           >
-            ✕
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Tab Content */}
-        <div className="overflow-y-auto max-h-[calc(92vh-160px)] pr-1">
-          {activeTab === 'crafting' && (
-            <div>
-              {/* Top: 2x2 Crafting Area & Player Preview with Armor Slots */}
-              <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 mb-3 bg-[#b5b5b5] p-2.5 rounded border border-[#888]">
-                {/* 4 Armor Slots + Character Profile + Offhand */}
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  {/* Vertical Armor Slots */}
-                  <div className="flex flex-col gap-1">
-                    <div className="mc-slot w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center bg-[#8b8b8b] border border-[#555] rounded text-xs" title="Helmet (Armor Slot)">
-                      <span>🪖</span>
-                    </div>
-                    <div className="mc-slot w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center bg-[#8b8b8b] border border-[#555] rounded text-xs" title="Chestplate (Armor Slot)">
-                      <span>🦺</span>
-                    </div>
-                    <div className="mc-slot w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center bg-[#8b8b8b] border border-[#555] rounded text-xs" title="Leggings (Armor Slot)">
-                      <span>👖</span>
-                    </div>
-                    <div className="mc-slot w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center bg-[#8b8b8b] border border-[#555] rounded text-xs" title="Boots (Armor Slot)">
-                      <span>🥾</span>
+        {/* Navigation Tabs */}
+        <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+          <div className="flex items-center gap-1 bg-stone-950 p-1 rounded border border-stone-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('workbench')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'workbench' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
+              }`}
+            >
+              <Hammer className="w-3.5 h-3.5" />
+              Workbench
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('catalog')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'catalog' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              Item Catalog
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('recipes')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'recipes' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Recipe Book
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setQuickMove((v) => !v)}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded border transition-colors whitespace-nowrap ${
+                quickMove
+                  ? 'bg-emerald-950/70 border-emerald-400 text-emerald-300'
+                  : 'bg-stone-800 border-stone-700 text-stone-300 hover:border-stone-500'
+              }`}
+              title="Toggle Quick-Move (or hold Shift + Click)"
+            >
+              Quick-Move: {quickMove ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={handleAutoStackAndSort}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-stone-200 hover:border-stone-500 flex items-center gap-1 whitespace-nowrap"
+              title="Merge identical stacks and sort storage alphabetically"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5" />
+              Sort
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              disabled={!selectedSlotRef}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-red-300 hover:border-red-500 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap"
+              title="Delete selected item stack"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Trash
+            </button>
+          </div>
+        </div>
+
+        {/* Main Tab Content */}
+        <div className="flex-1 overflow-y-auto pr-1 space-y-4">
+          {activeTab === 'workbench' && (
+            <>
+              {/* 2x2 Crafting Section */}
+              <div className="flex items-center justify-between gap-4 bg-stone-950/70 border border-stone-800 rounded p-3">
+                <div className="flex items-center gap-4">
+                  <div>
+                    <div className="text-xs font-semibold text-stone-300 mb-1.5">2×2 Crafting</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {craftGrid.map((slot, i) => renderSlot(slot, 'craft', i))}
                     </div>
                   </div>
-
-                  {/* Character Avatar Box */}
-                  <div className="w-14 h-32 sm:w-16 sm:h-34 bg-[#999999] border-2 border-[#555] rounded flex flex-col items-center justify-center text-xs text-white/80 p-1 shadow-inner relative">
-                    <span className="text-3xl mb-1">🧑</span>
-                    <span className="font-bold text-[9px] text-center leading-tight">Steve / Raghav</span>
-                    <span className="text-[8px] text-green-300 font-bold mt-1">❤ 20/20</span>
-                  </div>
-
-                  {/* Shield / Offhand Slot */}
-                  <div className="flex flex-col justify-end h-32 sm:h-34 pb-1">
-                    <div className="mc-slot w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center bg-[#8b8b8b] border border-[#555] rounded text-xs" title="Shield / Off-hand Slot (F key)">
-                      <span>🛡️</span>
-                    </div>
-                    <span className="text-[8px] text-[#444] font-bold text-center mt-0.5">Off-hand</span>
-                  </div>
-                </div>
-
-                {/* 2x2 Crafting Grid */}
-                <div className="flex flex-col items-center">
-                  <div className="flex items-center justify-between w-full mb-1">
-                    <span className="text-xs font-bold text-[#222]">Crafting (2x2)</span>
+                  <span className="text-stone-500 text-lg font-bold">→</span>
+                  <div className="flex flex-col items-center gap-1">
                     <button
-                      onClick={handleClearCraftGrid}
-                      className="text-[10px] bg-[#d97706] hover:bg-[#b45309] text-white font-bold px-1.5 py-0.5 rounded cursor-pointer shadow active:scale-95"
-                      title="Clear items in 2x2 grid back to inventory"
+                      type="button"
+                      onClick={() => handleCraft(false)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        handleCraft(true);
+                      }}
+                      disabled={!craftOutput}
+                      className={`w-12 h-12 rounded border-2 flex items-center justify-center relative transition-all ${
+                        craftOutput
+                          ? 'bg-emerald-950/60 border-emerald-400 hover:bg-emerald-900/60 cursor-pointer'
+                          : 'bg-stone-950 border-stone-800 opacity-50'
+                      }`}
+                      title={
+                        craftOutput
+                          ? `Left-click to craft ${craftOutput.count}× ${getItemDisplayName(craftOutput.id)} · Right-click to craft max`
+                          : 'Crafting output'
+                      }
                     >
-                      Clear Grid
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2 sm:gap-3">
-                    {/* 2x2 Grid */}
-                    <div className="grid grid-cols-2 gap-1 bg-[#8b8b8b] p-1.5 border border-[#444] rounded">
-                      {craftGrid.map((slot, idx) => {
-                        const icon = slot ? getItemIcon(slot.id) : null;
-                        return (
-                          <div
-                            key={`craft-${idx}`}
-                            onClick={() => handleCraftSlotClick(idx)}
-                            className="mc-slot cursor-pointer relative hover:border-yellow-300"
-                            title={slot ? `${slot.id} (${slot.count})` : 'Empty Craft Slot'}
-                          >
-                            {icon && <img src={icon} alt="" className="w-7 h-7 sm:w-8 sm:h-8 pixelated pointer-events-none" />}
-                            {slot && slot.count > 1 && (
-                              <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                                {slot.count}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* Arrow */}
-                    <div className="text-xl sm:text-2xl font-bold text-[#333]">➔</div>
-
-                    {/* Craft Result Slot & Craft Max Button */}
-                    <div className="flex flex-col items-center gap-1">
-                      <div
-                        onClick={handleCollectCraftResult}
-                        className={`mc-slot relative border-2 ${
-                          craftResult
-                            ? 'cursor-pointer bg-[#98d88b] border-[#22c55e] animate-pulse hover:scale-105'
-                            : 'opacity-60 border-[#555]'
-                        }`}
-                        title={craftResult ? `Click to Craft: ${craftResult.id} x${craftResult.count}` : 'Craft Result Slot'}
-                      >
-                        {craftResult && (
+                      {craftOutput && (
+                        <>
                           <img
-                            src={getItemIcon(craftResult.id)}
-                            alt=""
-                            className="w-7 h-7 sm:w-8 sm:h-8 pixelated pointer-events-none"
+                            src={TextureManager.getItemIcon(craftOutput.id)}
+                            alt={craftOutput.id}
+                            className="w-8 h-8 object-contain"
                           />
-                        )}
-                        {craftResult && craftResult.count > 1 && (
-                          <span className="absolute bottom-0 right-1 text-xs font-bold text-white drop-shadow">
-                            {craftResult.count}
-                          </span>
-                        )}
-                      </div>
-                      {craftResult && (
-                        <button
-                          onClick={handleCraftMax}
-                          className="text-[9px] bg-[#22c55e] hover:bg-[#16a34a] text-black font-black px-1.5 py-0.5 rounded shadow cursor-pointer uppercase active:scale-95"
-                          title="Craft all possible batches at once"
-                        >
-                          ⚡ Craft Max
-                        </button>
+                          {craftOutput.count > 1 && (
+                            <span className="absolute bottom-0.5 right-1 text-xs font-bold text-emerald-300 tabular-nums">
+                              {craftOutput.count}
+                            </span>
+                          )}
+                        </>
                       )}
-                    </div>
+                    </button>
+                    {craftOutput && (
+                      <button
+                        type="button"
+                        onClick={() => handleCraft(true)}
+                        className="text-[10px] font-semibold text-emerald-400 hover:text-emerald-300"
+                      >
+                        Craft All
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Quick 1-Click Craft Shortcuts Strip */}
-                <div className="flex flex-col gap-1 text-[11px] font-bold">
-                  <span className="text-[#333] text-[10px] uppercase">⚡ 1-Click Quick Craft:</span>
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      onClick={() => handleOneClickCraft('Oak Planks')}
-                      className="mc-btn px-2 py-1 text-[10px] font-bold text-left flex items-center gap-1 cursor-pointer"
-                      title="1 Oak Log -> 4 Oak Planks"
-                    >
-                      <span>🪵</span>
-                      <span>Planks</span>
-                    </button>
-                    <button
-                      onClick={() => handleOneClickCraft('Sticks')}
-                      className="mc-btn px-2 py-1 text-[10px] font-bold text-left flex items-center gap-1 cursor-pointer"
-                      title="2 Planks -> 4 Sticks"
-                    >
-                      <span>🥢</span>
-                      <span>Sticks</span>
-                    </button>
-                    <button
-                      onClick={() => handleOneClickCraft('Crafting Table')}
-                      className="mc-btn px-2 py-1 text-[10px] font-bold text-left flex items-center gap-1 cursor-pointer"
-                      title="4 Planks -> 1 Crafting Table"
-                    >
-                      <span>🪓</span>
-                      <span>Table</span>
-                    </button>
-                    <button
-                      onClick={() => handleOneClickCraft('Torches')}
-                      className="mc-btn px-2 py-1 text-[10px] font-bold text-left flex items-center gap-1 cursor-pointer"
-                      title="1 Coal + 1 Stick -> 4 Torches"
-                    >
-                      <span>🕯️</span>
-                      <span>Torches</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'recipes' && (
-            <div className="mb-3 bg-[#b5b5b5] p-2.5 rounded border border-[#888]">
-              <div className="flex justify-between items-center mb-2">
-                <span className="text-xs font-bold text-[#222]">📖 Real Minecraft Recipe Book (One-Click Instant Craft)</span>
-                <span className="text-[10px] text-[#555]">Click recipe to auto-craft!</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
-                {CRAFTING_RECIPES.map((recipe, idx) => {
-                  const icon = getItemIcon(recipe.result.id);
-                  return (
-                    <div
-                      key={`recipe-${idx}`}
-                      className="bg-[#999999] hover:bg-[#aaaaaa] border border-[#666] p-1.5 rounded flex items-center justify-between gap-2 shadow-xs"
-                    >
-                      <div className="flex items-center gap-2">
-                        <img src={icon} alt="" className="w-6 h-6 pixelated pointer-events-none" />
-                        <div>
-                          <div className="font-bold text-xs text-[#111]">{recipe.name}</div>
-                          <div className="text-[10px] text-[#444] font-mono">
-                            Produces x{recipe.result.count}
-                          </div>
+                {/* Quick Controls & Tooltip Inspector */}
+                <div className="flex-1 flex flex-col items-end justify-between text-right gap-2">
+                  <button
+                    type="button"
+                    onClick={handleClearCraftGrid}
+                    className="px-2.5 py-1 text-xs bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-stone-300"
+                  >
+                    Return Craft Items
+                  </button>
+                  <div className="text-xs text-stone-300 min-h-[2.25rem]">
+                    {hoveredItem ? (
+                      <div>
+                        <div className="font-semibold text-white">
+                          {getItemDisplayName(hoveredItem.id)} × {hoveredItem.count}
+                        </div>
+                        <div className="text-stone-400">
+                          {ITEM_TO_BLOCK[hoveredItem.id] !== undefined
+                            ? 'Placeable Block'
+                            : ITEM_MAX_DURABILITY[hoveredItem.id]
+                            ? `Tool / Gear · Max Durability ${ITEM_MAX_DURABILITY[hoveredItem.id]}`
+                            : 'Crafting / Utility Item'}
                         </div>
                       </div>
-
-                      <div className="flex gap-1">
-                        {recipe.gridSize === 2 && (
-                          <button
-                            onClick={() => handleAutoFill2x2Grid(recipe.name)}
-                            className="bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[9px] font-bold px-1.5 py-1 rounded cursor-pointer active:scale-95"
-                            title="Auto-fill into 2x2 Crafting Grid"
-                          >
-                            Fill Grid
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleOneClickCraft(recipe.name)}
-                          className="bg-[#16a34a] hover:bg-[#15803d] text-white text-[9px] font-bold px-2 py-1 rounded cursor-pointer active:scale-95 shadow"
-                          title="Instant 1-Click Craft"
-                        >
-                          ⚡ Craft
-                        </button>
+                    ) : (
+                      <div className="text-stone-500">
+                        Click to select/swap · Right-click to split · Shift+Click to quick-move
                       </div>
-                    </div>
-                  );
-                })}
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
+            </>
           )}
 
-          {activeTab === 'creative' && (
-            <div className="mb-3 bg-[#b5b5b5] p-2.5 rounded border border-[#888]">
-              {/* Filter and Search Bar */}
-              <div className="flex flex-col sm:flex-row gap-1.5 mb-2">
-                <input
-                  type="text"
-                  placeholder="🔍 Search Minecraft blocks..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="bg-white border-2 border-[#555] px-2 py-1 text-xs rounded font-sans flex-1 text-black outline-none"
-                />
-                <div className="flex gap-1 flex-wrap">
-                  {['all', 'wood', 'stone', 'minerals', 'colors'].map((cat) => (
+          {activeTab === 'catalog' && (
+            <div className="space-y-3 bg-stone-950/70 border border-stone-800 rounded p-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-4 h-4 text-stone-500 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search blocks, tools, lighting..."
+                    className="w-full bg-stone-900 border border-stone-700 rounded pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(['all', 'blocks', 'nature', 'lighting', 'tools', 'food'] as const).map((cat) => (
                     <button
                       key={cat}
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded cursor-pointer ${
-                        categoryFilter === cat ? 'bg-black text-yellow-300' : 'bg-[#888] text-white hover:bg-[#777]'
+                      type="button"
+                      onClick={() => setCatalogCategory(cat)}
+                      className={`px-2.5 py-1 text-xs rounded capitalize transition-colors ${
+                        catalogCategory === cat
+                          ? 'bg-emerald-600 text-white font-semibold'
+                          : 'bg-stone-900 text-stone-400 hover:text-white border border-stone-800'
                       }`}
                     >
                       {cat}
@@ -664,153 +674,131 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 </div>
               </div>
 
-              {/* Grid of 75+ Minecraft Blocks */}
-              <div className="grid grid-cols-6 sm:grid-cols-9 gap-1 max-h-52 overflow-y-auto p-1 bg-[#7f7f7f] border border-[#555] rounded">
-                {filteredCreativeBlocks.map((block) => {
-                  const icon = getItemIcon(block.id as ItemId);
+              <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5 max-h-48 overflow-y-auto p-1">
+                {filteredCatalog.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleGiveCatalogItem(item.id)}
+                    onMouseEnter={() => setHoveredItem({ id: item.id, count: ITEM_MAX_DURABILITY[item.id] ? 1 : 64 })}
+                    onMouseLeave={() => setHoveredItem(null)}
+                    className="h-12 bg-stone-900 hover:bg-stone-800 border border-stone-700 hover:border-emerald-400 rounded flex flex-col items-center justify-center p-1 transition-all"
+                    title={`Add ${getItemDisplayName(item.id)} to Hotbar / Inventory`}
+                  >
+                    <img
+                      src={TextureManager.getItemIcon(item.id)}
+                      alt={getItemDisplayName(item.id)}
+                      className="w-7 h-7 object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Loadout Kits */}
+              <div className="border-t border-stone-800 pt-2.5">
+                <div className="text-xs font-semibold text-stone-300 mb-2 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  1-Click Hotbar Loadout Kits
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {LOADOUT_KITS.map((kit) => (
+                    <button
+                      key={kit.name}
+                      type="button"
+                      onClick={() => handleApplyLoadout(kit.items)}
+                      className="p-2 text-left bg-stone-900 hover:bg-stone-800 border border-stone-700 hover:border-emerald-400 rounded transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-white">{kit.name}</div>
+                      <div className="text-[11px] text-stone-400 line-clamp-2 mt-0.5">{kit.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'recipes' && (
+            <div className="space-y-3 bg-stone-950/70 border border-stone-800 rounded p-3">
+              <div className="text-xs text-stone-400">
+                Click any available recipe to craft immediately into your inventory.
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                {CRAFTING_RECIPES.map((r, idx) => {
+                  const affordable = gameMode === 'creative' || canAffordRecipe(idx);
                   return (
                     <button
-                      key={`creative-${block.id}`}
-                      onClick={() => handleAddCreativeItem(block.id as ItemId)}
-                      className="mc-slot w-10 h-10 flex flex-col items-center justify-center cursor-pointer hover:border-yellow-400 hover:scale-105 transition-transform"
-                      title={`Click to get 64x ${block.name}`}
+                      key={r.name || idx}
+                      type="button"
+                      onClick={() => handleOneClickRecipe(idx)}
+                      disabled={!affordable}
+                      className={`p-2 rounded border flex items-center justify-between text-left transition-colors ${
+                        affordable
+                          ? 'bg-stone-900 border-stone-700 hover:border-emerald-400 cursor-pointer'
+                          : 'bg-stone-950 border-stone-800 opacity-50 cursor-not-allowed'
+                      }`}
                     >
-                      <img src={icon} alt={block.name} className="w-7 h-7 pixelated pointer-events-none" />
-                      <span className="text-[7px] text-white/80 truncate w-full text-center leading-none">
-                        {block.name.split(' ')[0]}
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={TextureManager.getItemIcon(r.result.id)}
+                          alt={r.name || r.result.id}
+                          className="w-7 h-7 object-contain"
+                        />
+                        <div>
+                          <div className="text-xs font-semibold text-white">
+                            {r.name || getItemDisplayName(r.result.id)}
+                          </div>
+                          <div className="text-[11px] text-stone-400">Yields {r.result.count}</div>
+                        </div>
+                      </div>
+                      <span className={`text-xs font-semibold ${affordable ? 'text-emerald-400' : 'text-stone-500'}`}>
+                        {affordable ? 'Craft' : 'Missing'}
                       </span>
                     </button>
                   );
                 })}
               </div>
+
+              <div className="border-t border-stone-800 pt-2">
+                <div className="text-xs font-semibold text-stone-300 mb-1">Furnace Smelting Reference</div>
+                <div className="flex flex-wrap gap-3 text-xs text-stone-400">
+                  {SMELTING_RECIPES.map((sr) => (
+                    <span key={sr.input}>
+                      {getItemDisplayName(sr.input)} → {getItemDisplayName(sr.output)}
+                    </span>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 
-          {/* Main Inventory: 27 slots (rows 0-2) with Action Controls */}
-          <div className="mb-2 sm:mb-3">
-            <div className="flex flex-wrap justify-between items-center mb-1 gap-1">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#333]">Survival Inventory (27 Slots)</span>
-                {selectedSlotIndex !== null && (
-                  <span className="text-[10px] text-emerald-800 font-bold bg-emerald-100 px-1.5 py-0.2 rounded border border-emerald-300">
-                    Slot {selectedSlotIndex + 1} Selected
-                  </span>
-                )}
-              </div>
-
-              {/* Minecraft Inventory Utility Buttons */}
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setQuickMoveActive(!quickMoveActive)}
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded cursor-pointer border transition-colors shadow-xs ${
-                    quickMoveActive
-                      ? 'bg-[#22c55e] text-black border-[#15803d] animate-pulse font-black'
-                      : 'bg-[#9ca3af] hover:bg-[#d1d5db] text-black border-[#4b5563]'
-                  }`}
-                  title="Shift-Click / Quick Move items between Hotbar and 27-slot Inventory"
-                >
-                  ⚡ Quick Move {quickMoveActive ? 'ON' : 'OFF'}
-                </button>
-                <button
-                  onClick={handleAutoStack}
-                  className="text-[10px] bg-[#d97706] hover:bg-[#b45309] text-white font-bold px-2 py-0.5 rounded cursor-pointer border border-[#92400e] shadow-xs active:scale-95"
-                  title="Consolidate and stack identical items together"
-                >
-                  📦 Auto-Stack
-                </button>
-                {selectedSlotIndex !== null && (
-                  <>
-                    <button
-                      onClick={() => handleSplitStack(selectedSlotIndex)}
-                      className="text-[10px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold px-1.5 py-0.5 rounded cursor-pointer border border-[#1e40af] shadow-xs active:scale-95"
-                      title="Split selected stack into half (also Right-Click slot)"
-                    >
-                      ½ Split
-                    </button>
-                    <button
-                      onClick={handleTrashSlot}
-                      className="text-[10px] bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold px-1.5 py-0.5 rounded cursor-pointer border border-[#991b1b] shadow-xs active:scale-95"
-                      title="Discard / Trash selected item"
-                    >
-                      🗑️ Drop
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-9 gap-1 bg-[#8b8b8b] p-1.5 sm:p-2 border border-[#444] rounded">
-              {inventory.slice(9, 36).map((slot, i) => {
-                const actualIdx = i + 9;
-                const isSelected = selectedSlotIndex === actualIdx;
-                const icon = slot ? getItemIcon(slot.id) : null;
-                return (
-                  <div
-                    key={`inv-${actualIdx}`}
-                    onClick={(e) => handleSlotClick(actualIdx, e)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      handleSplitStack(actualIdx);
-                    }}
-                    className={`mc-slot cursor-pointer relative hover:border-white select-none ${
-                      isSelected ? 'border-2 border-yellow-300 bg-[#a6a6a6]' : ''
-                    }`}
-                    title={slot ? `${slot.id} (${slot.count}) - Shift/Click to quick-move, Right-Click to split` : 'Empty Slot'}
-                  >
-                    {icon && <img src={icon} alt="" className="w-6 h-6 sm:w-8 sm:h-8 pixelated pointer-events-none" />}
-                    {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] sm:text-xs font-bold text-white drop-shadow pointer-events-none">
-                        {slot.count}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Hotbar: 9 slots (indices 0-8) */}
+          {/* Persistent 27-Slot Storage Grid */}
           <div>
-            <div className="flex justify-between items-center mb-1">
-              <span className="text-xs font-bold text-[#333]">Hotbar (Keys 1–9)</span>
-              <span className="text-[10px] text-yellow-800 font-bold">Equipped on main screen</span>
+            <div className="flex items-center justify-between text-xs text-stone-400 mb-1.5">
+              <span className="font-semibold text-stone-300 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5" />
+                Storage (27 Slots)
+              </span>
+              {selectedSlotRef && (
+                <span className="text-emerald-400">
+                  Selected slot ready · Click destination slot to place or swap
+                </span>
+              )}
             </div>
-            <div className="grid grid-cols-9 gap-1 bg-[#8b8b8b] p-1.5 sm:p-2 border border-[#444] rounded">
-              {inventory.slice(0, 9).map((slot, i) => {
-                const isSelected = selectedSlotIndex === i;
-                const icon = slot ? getItemIcon(slot.id) : null;
-                return (
-                  <div
-                    key={`hotbar-inv-${i}`}
-                    onClick={(e) => handleSlotClick(i, e)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      handleSplitStack(i);
-                    }}
-                    className={`mc-slot cursor-pointer relative hover:border-white select-none ${
-                      isSelected ? 'border-2 border-yellow-300 bg-[#a6a6a6]' : ''
-                    }`}
-                    title={slot ? `${slot.id} (${slot.count}) - Shift/Click to quick-move, Right-Click to split` : `Hotbar Slot ${i + 1}`}
-                  >
-                    <span className="absolute top-0 left-0.5 text-[8px] text-white/50">{i + 1}</span>
-                    {icon && <img src={icon} alt="" className="w-6 h-6 sm:w-8 sm:h-8 pixelated pointer-events-none" />}
-                    {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] sm:text-xs font-bold text-white drop-shadow pointer-events-none">
-                        {slot.count}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+            <div className="grid grid-cols-9 gap-1.5 bg-stone-950/70 p-2 border border-stone-800 rounded">
+              {inventory.slice(9, 36).map((slot, i) => renderSlot(slot, 'inv', i + 9))}
             </div>
           </div>
-        </div>
 
-        {/* Footer Hint */}
-        <div className="mt-2 text-center text-[10px] sm:text-xs text-[#555] border-t border-[#999] pt-1 flex justify-between items-center px-1">
-          <span>⚡ <strong>Quick-Move:</strong> Shift-Click slot or toggle Quick Move</span>
-          <span>½ <strong>Split Stack:</strong> Right-click slot</span>
-          <span><kbd className="px-1 bg-white border border-[#888] rounded">E</kbd> / <kbd className="px-1 bg-white border border-[#888] rounded">ESC</kbd> Close</span>
+          {/* Persistent 9-Slot Hotbar */}
+          <div>
+            <div className="flex items-center justify-between text-xs text-stone-400 mb-1.5">
+              <span className="font-semibold text-stone-300">Hotbar (Keys 1–9)</span>
+              {onSelectSlot && <span>Active Slot: {selectedSlot + 1}</span>}
+            </div>
+            <div className="grid grid-cols-9 gap-1.5 bg-stone-950/70 p-2 border border-stone-800 rounded">
+              {inventory.slice(0, 9).map((slot, i) => renderSlot(slot, 'inv', i, String(i + 1)))}
+            </div>
+          </div>
         </div>
       </div>
     </div>
