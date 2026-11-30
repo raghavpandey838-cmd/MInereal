@@ -15,6 +15,14 @@ import {
 import { TextureManager } from '../game/textures';
 import { getItemDisplayName } from '../game/constants';
 
+export interface ActiveBossHUD {
+  name: string;
+  current: number;
+  max: number;
+  theme: 'purple' | 'rose' | 'cyan';
+  phase?: string;
+}
+
 interface GameHUDProps {
   stats: PlayerStats;
   inventory: (ItemStack | null)[];
@@ -30,7 +38,12 @@ interface GameHUDProps {
   undoCount: number;
   mountedVehicleType?: string | null;
   toastMessage?: string | null;
-  dragonHealth?: { current: number; max: number } | null;
+  activeBoss?: ActiveBossHUD | null;
+  veinMiner: boolean;
+  onToggleVeinMiner: () => void;
+  dashReady: boolean;
+  onTriggerDash: () => void;
+  overdriveActive?: boolean;
   cameraMode: CameraMode;
   touchEnabled?: boolean;
   onToggleTouch?: () => void;
@@ -43,7 +56,7 @@ interface GameHUDProps {
   onToggleHoverLock: () => void;
 }
 
-export const GameHUD: React.FC<GameHUDProps> = ({
+export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   stats,
   inventory,
   selectedSlot,
@@ -58,7 +71,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   undoCount,
   mountedVehicleType,
   toastMessage,
-  dragonHealth,
+  activeBoss,
+  veinMiner,
+  onToggleVeinMiner,
+  dashReady,
+  onTriggerDash,
+  overdriveActive = false,
   cameraMode,
   touchEnabled = false,
   onToggleTouch,
@@ -82,7 +100,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* Top Header: Clean Telemetry & Quick Actions */}
       <div className="flex flex-col items-center w-full">
         <div className="flex justify-between items-start w-full text-[10px] sm:text-xs font-mono text-white/95 drop-shadow-md gap-1.5 sm:gap-2">
-          <div className="bg-black/45 backdrop-blur-sm px-2 sm:px-3 py-1 sm:py-1.5 rounded border border-white/15 space-y-0.5 max-w-[46vw] sm:max-w-none truncate">
+          <div className="bg-black/65 px-2 sm:px-3 py-1 sm:py-1.5 rounded border border-white/15 space-y-0.5 max-w-[46vw] sm:max-w-none truncate">
             <div>
               XYZ: {coords.x.toFixed(1)} / {coords.y.toFixed(1)} / {coords.z.toFixed(1)}
             </div>
@@ -106,6 +124,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {undoCount > 0 ? ` · Undo (${undoCount})` : ''}
               </div>
             )}
+            {overdriveActive && (
+              <div className="text-amber-300 font-bold">✦ NETHER OVERDRIVE ACTIVE</div>
+            )}
             {mountedVehicleType && (
               <div className="text-amber-300">Driving {mountedVehicleType.toUpperCase()} · Press [E] to Dismount</div>
             )}
@@ -115,6 +136,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             className="flex flex-wrap justify-end gap-1 sm:gap-1.5 pointer-events-auto"
             onTouchStart={(e) => e.stopPropagation()}
           >
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onTriggerDash();
+              }}
+              className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer ${
+                dashReady
+                  ? 'bg-sky-700/90 border-sky-400 text-white hover:bg-sky-600'
+                  : 'bg-black/45 border-white/15 text-stone-400'
+              }`}
+            >
+              DASH [Q]
+            </button>
+
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleVeinMiner();
+              }}
+              className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer ${
+                veinMiner
+                  ? 'bg-amber-600/90 border-amber-300 text-white'
+                  : 'bg-black/55 border-white/20 text-stone-200 hover:bg-black/75'
+              }`}
+            >
+              VEIN [V]
+            </button>
+
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -152,7 +201,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               }}
               className="px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold bg-emerald-900/75 border border-emerald-500/60 text-emerald-100 rounded hover:bg-emerald-800/85 cursor-pointer"
             >
-              BUILD [B]
+              STUDIO [B]
             </button>
 
             <button
@@ -205,24 +254,49 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Transient Action Toast */}
         {toastMessage && (
-          <div className="mt-2 bg-black/75 border border-emerald-500/50 px-3 py-1 rounded text-xs font-bold text-emerald-200 shadow-lg backdrop-blur-sm">
+          <div className="mt-2 bg-black/80 border border-emerald-500/50 px-3 py-1 rounded text-xs font-bold text-emerald-200 shadow-lg">
             {toastMessage}
           </div>
         )}
 
-        {/* Ender Dragon Boss Health Bar */}
-        {dragonHealth && dragonHealth.current > 0 && (
-          <div className="w-80 mt-2 bg-black/70 border-2 border-purple-500 rounded p-1.5 shadow-lg backdrop-blur-sm">
-            <div className="flex justify-between text-[11px] font-bold text-purple-200 mb-1 px-1">
-              <span>Ender Dragon</span>
+        {/* Active Ultra Boss Health Bar (Ender Dragon / Wither / Warden) */}
+        {activeBoss && activeBoss.current > 0 && (
+          <div
+            className={`w-72 sm:w-88 mt-2 bg-black/85 border-2 rounded p-1.5 shadow-lg ${
+              activeBoss.theme === 'rose'
+                ? 'border-rose-500'
+                : activeBoss.theme === 'cyan'
+                ? 'border-cyan-400'
+                : 'border-purple-500'
+            }`}
+          >
+            <div
+              className={`flex justify-between text-[11px] font-bold mb-1 px-1 ${
+                activeBoss.theme === 'rose'
+                  ? 'text-rose-200'
+                  : activeBoss.theme === 'cyan'
+                  ? 'text-cyan-200'
+                  : 'text-purple-200'
+              }`}
+            >
               <span>
-                {Math.max(0, Math.ceil(dragonHealth.current))} / {dragonHealth.max}
+                {activeBoss.name}
+                {activeBoss.phase ? ` · ${activeBoss.phase}` : ''}
+              </span>
+              <span>
+                {Math.max(0, Math.ceil(activeBoss.current))} / {activeBoss.max}
               </span>
             </div>
-            <div className="w-full bg-stone-900 h-3 rounded overflow-hidden border border-purple-900/60">
+            <div className="w-full bg-stone-900 h-3 rounded overflow-hidden border border-white/10">
               <div
-                className="h-full bg-gradient-to-r from-purple-600 via-fuchsia-500 to-purple-400 transition-all duration-150"
-                style={{ width: `${Math.max(0, Math.min(100, (dragonHealth.current / dragonHealth.max) * 100))}%` }}
+                className={`h-full transition-all duration-150 ${
+                  activeBoss.theme === 'rose'
+                    ? 'bg-gradient-to-r from-rose-700 via-red-500 to-amber-400'
+                    : activeBoss.theme === 'cyan'
+                    ? 'bg-gradient-to-r from-teal-700 via-cyan-500 to-sky-300'
+                    : 'bg-gradient-to-r from-purple-600 via-fuchsia-500 to-purple-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, (activeBoss.current / activeBoss.max) * 100))}%` }}
               />
             </div>
           </div>
@@ -288,7 +362,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Hotbar Slots (9 items) */}
         <div
-          className="flex bg-stone-900/85 border-2 border-stone-600 rounded p-0.5 sm:p-1 gap-0.5 sm:gap-1 shadow-2xl backdrop-blur-sm pointer-events-auto"
+          className="flex bg-stone-900/90 border-2 border-stone-600 rounded p-0.5 sm:p-1 gap-0.5 sm:gap-1 shadow-2xl pointer-events-auto"
           onTouchStart={(e) => e.stopPropagation()}
         >
           {inventory.slice(0, 9).map((slot, idx) => {
@@ -341,4 +415,4 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       </div>
     </div>
   );
-};
+});

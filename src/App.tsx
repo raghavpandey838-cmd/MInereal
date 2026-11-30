@@ -6,6 +6,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   BlockType,
   ItemId,
@@ -16,6 +20,8 @@ import {
   FlightConfig,
   BuildConfig,
   BlockChange,
+  MobType,
+  WorldWaypoint,
 } from './game/types';
 import { VoxelWorld } from './game/world';
 import { PhysicsEngine } from './game/physics';
@@ -27,7 +33,7 @@ import { PlayerModel } from './game/playerModel';
 import { EntityManager } from './game/mobs';
 import { VehicleManager } from './game/vehicles';
 import { WorldBuilder, ClipboardBlock } from './game/builder';
-import { placeStructure, StructureTemplate } from './game/blueprints';
+import { placeStructure, STRUCTURES, StructureTemplate } from './game/blueprints';
 import { ADVANCEMENTS, Advancement } from './game/advancements';
 import {
   BLOCK_DEFS,
@@ -37,7 +43,7 @@ import {
   getItemDisplayName,
 } from './game/constants';
 import { TitleScreen } from './components/TitleScreen';
-import { GameHUD } from './components/GameHUD';
+import { GameHUD, ActiveBossHUD } from './components/GameHUD';
 import { InventoryModal } from './components/InventoryModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BuildMenuModal } from './components/BuildMenuModal';
@@ -159,7 +165,11 @@ export default function App() {
   const [playerCoords, setPlayerCoords] = useState<{ x: number; y: number; z: number }>({ x: 0, y: 35, z: 0 });
   const [playerHeading, setPlayerHeading] = useState<string>('N');
   const [fpsDisplay, setFpsDisplay] = useState<number>(60);
-  const [dragonHealth, setDragonHealth] = useState<{ current: number; max: number } | null>(null);
+  const [activeBoss, setActiveBoss] = useState<ActiveBossHUD | null>(null);
+  const [veinMiner, setVeinMiner] = useState<boolean>(false);
+  const [dashReady, setDashReady] = useState<boolean>(true);
+  const [overdriveActive, setOverdriveActive] = useState<boolean>(false);
+  const [waypoints, setWaypoints] = useState<WorldWaypoint[]>([]);
   const [mountedVehicleType, setMountedVehicleType] = useState<string | null>(null);
   const [isUnderwater, setIsUnderwater] = useState<boolean>(false);
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
@@ -172,19 +182,38 @@ export default function App() {
   });
   const [touchSprint, setTouchSprint] = useState<boolean>(false);
 
-  const [gameSettings, setGameSettings] = useState<GameSettings>({
-    fov: 75,
-    renderDistance: 3,
-    graphicsPreset: 'ultra',
-    soundVolume: 0.8,
-    musicVolume: 0.5,
-    weatherVolume: 0.6,
-    weather: 'clear',
-    season: 'summer',
-    isAutoDayNight: true,
-    windSway: false,
-    cameraMode: 'first-person',
-    mouseSensitivity: 0.0022,
+  const [gameSettings, setGameSettings] = useState<GameSettings>(() => {
+    const isTouch =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+        Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
+    return {
+      fov: 75,
+      renderDistance: isTouch ? 2 : 3,
+      graphicsPreset: isTouch ? 'medium' : 'ultra',
+      soundVolume: 0.8,
+      musicVolume: 0.5,
+      weatherVolume: 0.6,
+      weather: 'clear',
+      season: 'summer',
+      isAutoDayNight: true,
+      windSway: false,
+      cameraMode: 'first-person',
+      mouseSensitivity: 0.0022,
+    };
+  });
+
+  const isSoftwareGlRef = useRef<boolean>(false);
+  const shadowConfigRef = useRef<{ enabled: boolean; type: THREE.ShadowMapType }>({
+    enabled: false,
+    type: THREE.PCFShadowMap,
+  });
+  const hudSnapshotRef = useRef<{ x: number; y: number; z: number; heading: string }>({
+    x: 99999,
+    y: 99999,
+    z: 99999,
+    heading: '',
   });
 
   const soundsRef = useRef<SoundManager>(new SoundManager());
@@ -203,6 +232,9 @@ export default function App() {
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     renderer: THREE.WebGLRenderer;
+    composer: EffectComposer | null;
+    bloomPass: UnrealBloomPass | null;
+    useComposer: boolean;
     world: VoxelWorld;
     sky: SkyManager;
     weather: WeatherSystem;
@@ -237,6 +269,10 @@ export default function App() {
     lookDir: new THREE.Vector3(),
     rayPos: new THREE.Vector3(),
     forwardDir: new THREE.Vector3(),
+    actionForward: new THREE.Vector3(),
+    actionOrigin: new THREE.Vector3(),
+    mobPos: new THREE.Vector3(),
+    toMob: new THREE.Vector3(),
     titleTarget: new THREE.Vector3(0, 26, 0),
     fallPeakY: 36,
     coyoteTimer: 0,
@@ -256,6 +292,11 @@ export default function App() {
     sprintDustTimer: 0,
     landingDip: 0,
     cameraShake: 0,
+    dashCooldown: 0,
+    overdriveTimer: 0,
+    overdriveHealAccum: 0,
+    grappleGraceTimer: 0,
+    lightningFlashTimer: 0,
   });
 
   // Refs synced to latest React state for global listeners & zero-teardown gameLoop
@@ -272,6 +313,7 @@ export default function App() {
     playerStats,
     touchControlsEnabled,
     touchSprint,
+    veinMiner,
   });
   stateRefs.current = {
     gameState,
@@ -286,6 +328,7 @@ export default function App() {
     playerStats,
     touchControlsEnabled,
     touchSprint,
+    veinMiner,
   };
 
   const tryLockPointer = useCallback(() => {
@@ -373,7 +416,9 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const { buildConfig: cfg, gameMode: mode, selectedHotbarIndex: slotIdx } = stateRefs.current;
-    const forwardDir = new THREE.Vector3(0, 0, -1).applyQuaternion(engine.camera.quaternion);
+    const forwardDir = scratchRef.current.actionForward
+      .set(0, 0, -1)
+      .applyQuaternion(engine.camera.quaternion);
     const hit = engine.world.raycast(engine.camera.position, forwardDir, cfg.reachDistance);
     if (!hit.hit) return;
 
@@ -402,6 +447,26 @@ export default function App() {
     soundsRef.current.playPop();
   }, [showToast]);
 
+  const triggerDash = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const sc = scratchRef.current;
+    if (sc.dashCooldown > 0) return;
+
+    const forward = sc.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion).normalize();
+    engine.playerVel.x = forward.x * 21;
+    engine.playerVel.z = forward.z * 21;
+    engine.playerVel.y = Math.max(engine.playerVel.y, forward.y * 12 + 3.2);
+    sc.grappleGraceTimer = Math.max(sc.grappleGraceTimer, 1.4);
+    sc.dashCooldown = 2.0;
+    setDashReady(false);
+    soundsRef.current.playDash();
+    engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 0.9, engine.playerPos.z, '#38bdf8', 12);
+  }, []);
+
+  const triggerDashRef = useRef(triggerDash);
+  triggerDashRef.current = triggerDash;
+
   const applyPlayerDamage = useCallback((dmg: number, knockback?: THREE.Vector3) => {
     const { gameMode: mode, inventory: inv, selectedHotbarIndex: slotIdx } = stateRefs.current;
     if (mode === 'creative' || mode === 'spectator') return;
@@ -423,12 +488,35 @@ export default function App() {
       const actualDmg = hasShield ? Math.max(1, Math.floor(dmg * 0.35)) : dmg;
       const newHp = Math.max(0, prev.health - actualDmg);
       if (newHp <= 0) {
+        const totemIdx = inv.findIndex((s, i) => i < 9 && s && s.id === 'totem_of_undying' && s.count > 0);
+        if (totemIdx !== -1) {
+          setInventory((cur) => {
+            const next = [...cur];
+            const slot = next[totemIdx];
+            if (slot) next[totemIdx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+            return next;
+          });
+          soundsRef.current.playTotemSave();
+          showToast('🏆 Totem of Undying saved your life!');
+          unlockAdvancement('postmortal');
+          if (engineRef.current) {
+            const p = engineRef.current.playerPos;
+            engineRef.current.entities.spawnParticleBurst(p.x, p.y + 1.0, p.z, '#facc15', 24);
+            engineRef.current.playerVel.y = Math.max(engineRef.current.playerVel.y, 6);
+            scratchRef.current.fallPeakY = p.y;
+          }
+          return {
+            ...prev,
+            health: Math.min(prev.maxHealth, 12),
+            hunger: Math.min(prev.maxHunger, prev.hunger + 6),
+          };
+        }
         setGameState('dead');
         document.exitPointerLock?.();
       }
       return { ...prev, health: newHp };
     });
-  }, []);
+  }, [showToast, unlockAdvancement]);
 
   const applyDamageRef = useRef(applyPlayerDamage);
   applyDamageRef.current = applyPlayerDamage;
@@ -448,6 +536,7 @@ export default function App() {
         gameSettings,
         modifiedBlocks: Array.from(engine.world.modifiedBlocks.entries()),
         advancements,
+        waypoints,
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
       setHasSavedWorld(true);
@@ -455,7 +544,7 @@ export default function App() {
     } catch {
       showToast('Could not save world (storage limit reached)');
     }
-  }, [inventory, gameSettings, advancements, showToast]);
+  }, [inventory, gameSettings, advancements, waypoints, showToast]);
 
   // Load World from localStorage
   const handleLoadWorld = useCallback(() => {
@@ -468,19 +557,20 @@ export default function App() {
 
       engine.world.setSeed(data.seed || 42817);
       engine.world.resetFluidSimulation();
-      engine.world.modifiedBlocks.clear();
+      engine.world.clearWorldData();
       if (Array.isArray(data.modifiedBlocks)) {
-        for (const [k, v] of data.modifiedBlocks) {
-          engine.world.modifiedBlocks.set(k, v as BlockType);
-        }
+        engine.world.importModifiedBlocks(data.modifiedBlocks);
       }
-      engine.world.chunks.forEach((c) => c.dispose());
-      engine.world.chunks.clear();
+      engine.world.setUnderwaterCulling(false);
 
       const px = data.playerPos?.x ?? 0;
       const py = data.playerPos?.y ?? 36;
       const pz = data.playerPos?.z ?? 0;
-      engine.world.generateInitialWorld(px, pz, data.gameSettings?.renderDistance || 3);
+      engine.world.generateInitialWorld(
+        px,
+        pz,
+        data.gameSettings?.renderDistance || stateRefs.current.gameSettings.renderDistance
+      );
       engine.world.rebuildDirtyChunks();
 
       engine.playerPos.set(px, py, pz);
@@ -502,6 +592,12 @@ export default function App() {
       scratchRef.current.stepDistAccum = 0;
       scratchRef.current.landingDip = 0;
       scratchRef.current.cameraShake = 0;
+      scratchRef.current.dashCooldown = 0;
+      scratchRef.current.overdriveTimer = 0;
+      scratchRef.current.grappleGraceTimer = 0;
+      scratchRef.current.lightningFlashTimer = 0;
+      setDashReady(true);
+      setOverdriveActive(false);
       setIsUnderwater(false);
 
       setGameMode(data.gameMode || 'survival');
@@ -509,6 +605,7 @@ export default function App() {
       if (Array.isArray(data.inventory)) setInventory(data.inventory);
       if (data.gameSettings) setGameSettings((prev) => ({ ...prev, ...data.gameSettings }));
       if (Array.isArray(data.advancements)) setAdvancements(data.advancements);
+      if (Array.isArray(data.waypoints)) setWaypoints(data.waypoints);
       engine.sky.setTimeOfDay(typeof data.timeOfDay === 'number' ? data.timeOfDay : 0.5);
 
       setActiveModal('none');
@@ -540,6 +637,25 @@ export default function App() {
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
+    isSoftwareGlRef.current = isSoftwareGl;
+
+    const initSettings = stateRefs.current.gameSettings;
+    const initPreset = initSettings.graphicsPreset;
+    const dpr = window.devicePixelRatio || 1;
+    const initPixelRatio = isSoftwareGl
+      ? 1
+      : initPreset === 'low'
+      ? 1
+      : initPreset === 'medium'
+      ? Math.min(dpr, 1.15)
+      : initPreset === 'cinematic'
+      ? Math.min(dpr, 2.0)
+      : Math.min(dpr, 1.35);
+    const initShadows = !isSoftwareGl && initPreset !== 'low';
+    const initShadowType = initPreset === 'cinematic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const initShadowSize: 512 | 1024 | 2048 =
+      initPreset === 'medium' ? 512 : initPreset === 'cinematic' ? 2048 : 1024;
+    shadowConfigRef.current = { enabled: initShadows, type: initShadowType };
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -548,19 +664,21 @@ export default function App() {
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.92;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMappingExposure = initPreset === 'cinematic' ? 0.94 : 0.90;
+    renderer.shadowMap.enabled = initShadows;
+    renderer.shadowMap.type = initShadowType;
+    renderer.shadowMap.autoUpdate = initShadows;
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(initPixelRatio);
 
     mountEl.appendChild(renderer.domElement);
 
-    // Procedural Studio/Sky Environment IBL for realistic PBR water, ice, glass, armor & ore reflections
+    // Balanced Sky/Studio Environment IBL for natural PBR shading without glare
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.36;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
@@ -568,28 +686,74 @@ export default function App() {
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     const world = new VoxelWorld(scene, 42817);
-    world.atlasTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    world.generateInitialWorld(0, 0);
+    const maxAniso = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    world.atlasTexture.anisotropy = maxAniso;
+    world.normalTexture.anisotropy = maxAniso;
+    world.roughnessTexture.anisotropy = maxAniso;
+    world.emissiveTexture.anisotropy = maxAniso;
+    world.generateInitialWorld(0, 0, initSettings.renderDistance);
 
-    const sky = new SkyManager(scene, !isSoftwareGl);
+    const sky = new SkyManager(scene, initShadows);
+    sky.setShadowQuality(initShadows, initShadowSize);
     const weather = new WeatherSystem(scene);
     weather.onThunder = () => soundsRef.current.playThunder();
 
     const entities = new EntityManager(scene);
     entities.onDragonDefeated = () => unlockAdvancement('free_end');
+    entities.onBossDefeated = (bossType) => {
+      if (bossType === 'wither') {
+        unlockAdvancement('wither_slayer');
+        setInventory((inv) => addItemToInventoryList(inv, 'nether_star', 1));
+        showToast('☠️ Wither Defeated! Obtained Nether Star!');
+      } else if (bossType === 'warden') {
+        unlockAdvancement('deep_dark_conqueror');
+        setInventory((inv) => addItemToInventoryList(inv, 'totem_of_undying', 1));
+        showToast('🔱 Warden Defeated! Obtained Totem of Undying!');
+      } else if (bossType === 'ender_dragon') {
+        setInventory((inv) => addItemToInventoryList(inv, 'dragon_egg', 1));
+        showToast('🐉 Ender Dragon Slain! Obtained Dragon Egg!');
+      }
+      soundsRef.current.playLevelUp();
+    };
     entities.onExplosion = () => {
       soundsRef.current.playExplosion();
       scratchRef.current.cameraShake = 0.6;
     };
     entities.onSplash = (_x, _y, _z, inten) => soundsRef.current.playSplash(inten);
     entities.onMobSound = (t) => soundsRef.current.playMobSound(t);
+    entities.onSonicBoom = () => soundsRef.current.playSonicBoom();
+    entities.onFireballShoot = () => soundsRef.current.playFireballCast();
 
     const vehicles = new VehicleManager(scene);
     const hand = new HandRenderer(camera);
     const highlighter = new BlockHighlightManager(scene);
     const playerModel = new PlayerModel(scene);
-    const playerLight = new THREE.PointLight(0xffb454, 0, 15, 1.7);
+    const playerLight = new THREE.PointLight(0xffb454, 0, 14, 1.75);
     scene.add(playerLight);
+
+    // Pre-compile all world/mob/sky shaders once on hardware GPU to avoid first-frame stutter
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    // HDR Bloom Post-Processing Pipeline (strict HDR threshold so normal blocks never glare)
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    if (!isSoftwareGl) {
+      composer = new EffectComposer(renderer);
+      composer.setPixelRatio(initPixelRatio);
+      composer.setSize(window.innerWidth, window.innerHeight);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
+        initPreset === 'cinematic' ? 0.26 : 0.18,
+        0.32,
+        1.02
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+    }
+    const useComposer = !isSoftwareGl && (initPreset === 'ultra' || initPreset === 'cinematic');
 
     const playerPos = new THREE.Vector3(0, 36, 0);
     const playerVel = new THREE.Vector3(0, 0, 0);
@@ -598,6 +762,9 @@ export default function App() {
       scene,
       camera,
       renderer,
+      composer,
+      bloomPass,
+      useComposer,
       world,
       sky,
       weather,
@@ -624,10 +791,11 @@ export default function App() {
 
     const handleResize = () => {
       if (!engineRef.current) return;
-      const { camera: cam, renderer: rend } = engineRef.current;
+      const { camera: cam, renderer: rend, composer: comp } = engineRef.current;
       cam.aspect = window.innerWidth / window.innerHeight;
       cam.updateProjectionMatrix();
       rend.setSize(window.innerWidth, window.innerHeight);
+      if (comp) comp.setSize(window.innerWidth, window.innerHeight);
     };
     window.addEventListener('resize', handleResize);
 
@@ -757,6 +925,21 @@ export default function App() {
       // G: Pick Block
       if (e.code === 'KeyG' && !e.repeat) handlePickBlock();
 
+      // V: Toggle Vein Miner
+      if (e.code === 'KeyV' && !e.repeat) {
+        setVeinMiner((prev) => {
+          const next = !prev;
+          showToast(next ? '⛏️ Vein Miner ON (Cluster Harvest)' : 'Vein Miner OFF');
+          soundsRef.current.playPop();
+          return next;
+        });
+      }
+
+      // Q: Kinetic Dash Boost
+      if (e.code === 'KeyQ' && !e.repeat) {
+        triggerDashRef.current();
+      }
+
       // F3: Debug Screen
       if (e.code === 'F3') {
         e.preventDefault();
@@ -790,6 +973,8 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      bloomPass?.dispose();
+      composer?.dispose();
       envTarget.dispose();
       renderer.dispose();
       renderer.domElement.remove();
@@ -805,7 +990,7 @@ export default function App() {
     }
   }, [gameState, activeModal]);
 
-  // Live Settings Synchronization
+  // Live Settings Synchronization (respects Software WebGL budget)
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -815,24 +1000,80 @@ export default function App() {
     soundsRef.current.masterVolume = gameSettings.soundVolume;
     soundsRef.current.weatherVolume = gameSettings.weatherVolume;
 
+    const isSwGl = isSoftwareGlRef.current;
     const preset = gameSettings.graphicsPreset;
-    if (preset === 'low') {
-      engine.renderer.setPixelRatio(1);
-      engine.renderer.shadowMap.enabled = false;
-      engine.renderer.toneMappingExposure = 0.90;
+    const dpr = window.devicePixelRatio || 1;
+
+    let targetPixelRatio = 1;
+    let nextShadows = false;
+    let nextShadowType: THREE.ShadowMapType = THREE.PCFShadowMap;
+    let nextMapSize: 512 | 1024 | 2048 = 512;
+    let nextExposure = 0.90;
+
+    if (isSwGl) {
+      targetPixelRatio = 1;
+      nextShadows = false;
+      nextShadowType = THREE.PCFShadowMap;
+      nextMapSize = 512;
+      nextExposure = 0.88;
+    } else if (preset === 'low') {
+      targetPixelRatio = 1;
+      nextShadows = false;
+      nextShadowType = THREE.PCFShadowMap;
+      nextMapSize = 512;
+      nextExposure = 0.86;
     } else if (preset === 'medium') {
-      engine.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
-      engine.renderer.shadowMap.enabled = true;
-      engine.renderer.toneMappingExposure = 0.92;
+      targetPixelRatio = Math.min(dpr, 1.15);
+      nextShadows = true;
+      nextShadowType = THREE.PCFShadowMap;
+      nextMapSize = 512;
+      nextExposure = 0.88;
+    } else if (preset === 'high') {
+      targetPixelRatio = Math.min(dpr, 1.35);
+      nextShadows = true;
+      nextShadowType = THREE.PCFShadowMap;
+      nextMapSize = 1024;
+      nextExposure = 0.90;
     } else if (preset === 'cinematic') {
-      engine.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      engine.renderer.shadowMap.enabled = true;
-      engine.renderer.toneMappingExposure = 1.00;
+      targetPixelRatio = Math.min(dpr, 2.0);
+      nextShadows = true;
+      nextShadowType = THREE.PCFSoftShadowMap;
+      nextMapSize = 2048;
+      nextExposure = 0.94;
     } else {
-      engine.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-      engine.renderer.shadowMap.enabled = true;
-      engine.renderer.toneMappingExposure = 0.92;
+      targetPixelRatio = Math.min(dpr, 1.5);
+      nextShadows = true;
+      nextShadowType = THREE.PCFShadowMap;
+      nextMapSize = 1024;
+      nextExposure = 0.90;
     }
+
+    if (Math.abs(engine.renderer.getPixelRatio() - targetPixelRatio) > 0.01) {
+      engine.renderer.setPixelRatio(targetPixelRatio);
+      if (engine.composer) engine.composer.setPixelRatio(targetPixelRatio);
+    }
+    engine.renderer.toneMappingExposure = nextExposure;
+    engine.useComposer =
+      !isSwGl && !!engine.composer && (preset === 'ultra' || preset === 'cinematic');
+    if (engine.bloomPass) {
+      engine.bloomPass.strength = preset === 'cinematic' ? 0.26 : 0.18;
+    }
+
+    const prevShadow = shadowConfigRef.current;
+    if (prevShadow.enabled !== nextShadows || prevShadow.type !== nextShadowType) {
+      engine.renderer.shadowMap.enabled = nextShadows;
+      engine.renderer.shadowMap.type = nextShadowType;
+      engine.renderer.shadowMap.autoUpdate = nextShadows;
+      shadowConfigRef.current = { enabled: nextShadows, type: nextShadowType };
+      engine.scene.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mat = (obj as THREE.Mesh).material;
+          if (Array.isArray(mat)) mat.forEach((m) => (m.needsUpdate = true));
+          else if (mat) mat.needsUpdate = true;
+        }
+      });
+    }
+    engine.sky.setShadowQuality(nextShadows, nextMapSize);
   }, [gameSettings, isMuted]);
 
   // Update held item mesh on hand
@@ -865,13 +1106,59 @@ export default function App() {
 
   // Main Render & Physics Game Loop (mounts once — reads stateRefs to prevent React re-render stalls)
   useEffect(() => {
-    let animId: number;
+    let active = true;
+    let animId = 0;
+    let timerId = 0;
     let lastTime = performance.now();
 
+    const waitForDraw = (gl: WebGLRenderingContext): Promise<void> => {
+      if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (sync) {
+          gl.flush();
+          return new Promise<void>((resolve) => {
+            const check = () => {
+              if (!active) {
+                gl.deleteSync(sync);
+                resolve();
+                return;
+              }
+              const res = gl.clientWaitSync(sync, 0, 0);
+              if (res === gl.CONDITION_SATISFIED || res === gl.ALREADY_SIGNALED || res === gl.WAIT_FAILED) {
+                gl.deleteSync(sync);
+                resolve();
+              } else {
+                timerId = window.setTimeout(check, 2);
+              }
+            };
+            timerId = window.setTimeout(check, 2);
+          });
+        }
+      }
+      return new Promise<void>((resolve) => {
+        timerId = window.setTimeout(resolve, 4);
+      });
+    };
+
+    const scheduleNext = () => {
+      if (!active) return;
+      if (isSoftwareGlRef.current && engineRef.current) {
+        const gl = engineRef.current.renderer.getContext();
+        waitForDraw(gl).then(() => {
+          if (active) animId = requestAnimationFrame(gameLoop);
+        });
+      } else {
+        animId = requestAnimationFrame(gameLoop);
+      }
+    };
+
     const gameLoop = (time: number) => {
-      animId = requestAnimationFrame(gameLoop);
+      if (!active) return;
       const engine = engineRef.current;
-      if (!engine) return;
+      if (!engine) {
+        scheduleNext();
+        return;
+      }
 
       const dt = Math.min((time - lastTime) * 0.001, 0.05);
       lastTime = time;
@@ -897,13 +1184,18 @@ export default function App() {
         engine.camera.lookAt(0, 26, 0);
         engine.camera.rotation.z = 0;
         engine.sky.update(dt, sc.titleTarget);
-        engine.renderer.render(engine.scene, engine.camera);
+        engine.world.updateShaders(time * 0.001, engine.sky.sunDir, engine.sky.horizonColor, false);
+        if (engine.useComposer && engine.composer) engine.composer.render();
+        else engine.renderer.render(engine.scene, engine.camera);
+        scheduleNext();
         return;
       }
 
       if (s.gameState === 'paused' || s.gameState === 'dead' || s.activeModal !== 'none') {
         engine.sky.update(dt * 0.2, engine.playerPos, s.gameSettings.weather);
-        engine.renderer.render(engine.scene, engine.camera);
+        if (engine.useComposer && engine.composer) engine.composer.render();
+        else engine.renderer.render(engine.scene, engine.camera);
+        scheduleNext();
         return;
       }
 
@@ -922,18 +1214,39 @@ export default function App() {
         keys,
       } = engine;
 
-      world.updateShaders(time * 0.001);
+      world.updateShaders(time * 0.001, sky.sunDir, sky.horizonColor, s.gameSettings.windSway);
       world.stepFluids(dt, playerPos, (rx, ry, rz) => {
         entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
         soundsRef.current.playFizz();
       });
       weather.setWeather(s.gameSettings.weather);
       weather.update(dt, playerPos, sky.timeOfDay, true);
+
+      if (sc.lightningFlashTimer > 0) sc.lightningFlashTimer = Math.max(0, sc.lightningFlashTimer - dt);
+      if (sc.grappleGraceTimer > 0) {
+        sc.grappleGraceTimer = Math.max(0, sc.grappleGraceTimer - dt);
+        sc.fallPeakY = playerPos.y;
+      }
+      if (sc.dashCooldown > 0) {
+        sc.dashCooldown = Math.max(0, sc.dashCooldown - dt);
+        if (sc.dashCooldown === 0) setDashReady(true);
+      }
+      if (sc.overdriveTimer > 0) {
+        sc.overdriveTimer = Math.max(0, sc.overdriveTimer - dt);
+        sc.overdriveHealAccum += dt;
+        if (sc.overdriveHealAccum >= 2.0) {
+          sc.overdriveHealAccum = 0;
+          setPlayerStats((p) => ({ ...p, health: Math.min(p.maxHealth, p.health + 1) }));
+          entities.spawnParticleBurst(playerPos.x, playerPos.y + 1.1, playerPos.z, '#facc15', 3);
+        }
+        if (sc.overdriveTimer === 0) setOverdriveActive(false);
+      }
+
       sky.update(
         dt,
         playerPos,
         s.gameSettings.weather,
-        weather.isLightningFlashing,
+        weather.isLightningFlashing || sc.lightningFlashTimer > 0,
         weather.windSpeed,
         weather.windAngle,
         sc.wasHeadInWater
@@ -945,18 +1258,20 @@ export default function App() {
         heldIdNow === 'torch' ||
         heldIdNow === 'lantern' ||
         heldIdNow === 'glowstone' ||
-        heldIdNow === 'lava_bucket';
-      const isSoulHeld = heldIdNow === 'soul_lantern' || heldIdNow === 'sea_lantern';
+        heldIdNow === 'lava_bucket' ||
+        heldIdNow === 'fire_staff';
+      const isSoulHeld =
+        heldIdNow === 'soul_lantern' || heldIdNow === 'sea_lantern' || heldIdNow === 'lightning_trident';
       if (isWarmHeld || isSoulHeld) {
         engine.playerLight.position.set(playerPos.x, playerPos.y + 1.35, playerPos.z);
         engine.playerLight.color.setHex(isSoulHeld ? 0x38bdf8 : 0xffaa44);
-        const flicker = isWarmHeld ? 1.85 + Math.sin(time * 0.011) * 0.16 : 1.75;
+        const flicker = isWarmHeld ? 1.48 + Math.sin(time * 0.011) * 0.13 : 1.38;
         engine.playerLight.intensity = flicker;
       } else {
         engine.playerLight.intensity = 0;
       }
 
-      if (time - engine.lastChunkCheck > 160) {
+      if (time - engine.lastChunkCheck > 100) {
         engine.lastChunkCheck = time;
         world.updateChunksAroundPlayer(playerPos.x, playerPos.z, s.gameSettings.renderDistance);
       }
@@ -1009,6 +1324,9 @@ export default function App() {
           ? PhysicsEngine.SNEAK_SPEED
           : PhysicsEngine.WALK_SPEED;
 
+        if (sc.overdriveTimer > 0) {
+          baseSpeed *= 1.38;
+        }
         if (!s.isFlying && sc.wasInWater) {
           baseSpeed *= isSprinting ? 0.85 : 0.78;
         }
@@ -1104,9 +1422,10 @@ export default function App() {
           }
         }
 
-        // Update underwater HUD tint state only when eye submersion crosses water surface
+        // Update underwater HUD tint & face culling only when eye submersion crosses water surface
         if (moveRes.headInWater !== sc.wasHeadInWater) {
           sc.wasHeadInWater = moveRes.headInWater;
+          world.setUnderwaterCulling(moveRes.headInWater);
           setIsUnderwater(moveRes.headInWater);
         }
 
@@ -1404,7 +1723,7 @@ export default function App() {
         hostilesAllowed
       );
 
-      hand.update(dt, isMovingHoriz);
+      hand.update(dt, isMovingHoriz, time);
       playerModel.update(
         playerPos,
         engine.cameraYaw,
@@ -1418,28 +1737,63 @@ export default function App() {
         s.gameSettings.cameraMode !== 'first-person'
       );
 
-      // Throttled HUD updates (8Hz) + Dragon HP change-check (no needless React diffs)
-      if (time - engine.lastUiUpdate > 120) {
+      // Throttled HUD updates (6Hz) + change-checks so standing still causes zero React re-renders
+      if (time - engine.lastUiUpdate > 160) {
         engine.lastUiUpdate = time;
 
-        let dragonFound: { current: number; max: number } | null = null;
+        let bossFound: ActiveBossHUD | null = null;
         for (const { entity } of entities.mobs.values()) {
+          if (entity.type === 'wither') {
+            bossFound = {
+              name: 'Wither Boss',
+              current: entity.health,
+              max: entity.maxHealth,
+              theme: 'rose',
+              phase: entity.health < entity.maxHealth * 0.5 ? 'ENRAGED P2' : undefined,
+            };
+            break;
+          }
+          if (entity.type === 'warden') {
+            bossFound = {
+              name: 'Deep-Dark Warden',
+              current: entity.health,
+              max: entity.maxHealth,
+              theme: 'cyan',
+            };
+            break;
+          }
           if (entity.type === 'ender_dragon') {
-            dragonFound = { current: entity.health, max: entity.maxHealth };
+            bossFound = {
+              name: 'Ender Dragon',
+              current: entity.health,
+              max: entity.maxHealth,
+              theme: 'purple',
+            };
             break;
           }
         }
-        const dragonKey = dragonFound ? `${dragonFound.current}/${dragonFound.max}` : '';
-        if (dragonKey !== sc.lastDragonKey) {
-          sc.lastDragonKey = dragonKey;
-          setDragonHealth(dragonFound);
+        const bossKey = bossFound ? `${bossFound.name}:${bossFound.current}/${bossFound.max}` : '';
+        if (bossKey !== sc.lastDragonKey) {
+          sc.lastDragonKey = bossKey;
+          setActiveBoss(bossFound);
         }
 
         if (s.buildConfig.symmetry !== 'none' && s.buildConfig.symmetryAnchor) {
           highlighter.updateSymmetryMarker(s.buildConfig.symmetryAnchor, playerPos.y);
         }
 
-        setPlayerCoords({ x: playerPos.x, y: playerPos.y, z: playerPos.z });
+        const snap = hudSnapshotRef.current;
+        if (
+          Math.abs(playerPos.x - snap.x) >= 0.08 ||
+          Math.abs(playerPos.y - snap.y) >= 0.08 ||
+          Math.abs(playerPos.z - snap.z) >= 0.08
+        ) {
+          snap.x = playerPos.x;
+          snap.y = playerPos.y;
+          snap.z = playerPos.z;
+          setPlayerCoords({ x: playerPos.x, y: playerPos.y, z: playerPos.z });
+        }
+
         const deg = ((-engine.cameraYaw * 180) / Math.PI + 360) % 360;
         let heading = 'N';
         if (deg >= 337.5 || deg < 22.5) heading = 'N';
@@ -1450,14 +1804,26 @@ export default function App() {
         else if (deg >= 202.5 && deg < 247.5) heading = 'SW';
         else if (deg >= 247.5 && deg < 292.5) heading = 'W';
         else heading = 'NW';
-        setPlayerHeading(heading);
+        if (heading !== snap.heading) {
+          snap.heading = heading;
+          setPlayerHeading(heading);
+        }
       }
 
-      engine.renderer.render(engine.scene, engine.camera);
+      if (engine.useComposer && engine.composer) {
+        engine.composer.render();
+      } else {
+        engine.renderer.render(engine.scene, engine.camera);
+      }
+      scheduleNext();
     };
 
     animId = requestAnimationFrame(gameLoop);
-    return () => cancelAnimationFrame(animId);
+    return () => {
+      active = false;
+      window.clearTimeout(timerId);
+      cancelAnimationFrame(animId);
+    };
   }, []);
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -1485,31 +1851,45 @@ export default function App() {
     engine.hand.swing();
     soundsRef.current.playSwing();
 
-    const forwardDir = new THREE.Vector3(0, 0, -1).applyQuaternion(engine.camera.quaternion);
+    const sc = scratchRef.current;
+    const forwardDir = sc.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion);
     const held = inventory[selectedHotbarIndex];
 
-    // Melee mob combat first
+    // Melee mob combat first (supports Mythic weapons + Air-Drop Critical Hits!)
     let hitMob = false;
-    const meleeDmg = held?.id.includes('diamond_sword')
-      ? 10
-      : held?.id.includes('iron_sword')
-      ? 8
-      : held?.id.includes('stone_sword')
-      ? 6
-      : held?.id.includes('axe')
-      ? 7
-      : 5;
+    const baseMeleeDmg =
+      held?.id === 'lightning_trident'
+        ? 12
+        : held?.id.includes('diamond_sword')
+        ? 10
+        : held?.id.includes('iron_sword')
+        ? 8
+        : held?.id.includes('stone_sword')
+        ? 6
+        : held?.id.includes('axe')
+        ? 7
+        : 5;
+    const isAirCrit = !isFlying && engine.playerVel.y < -1.1;
+    const meleeDmg = isAirCrit ? Math.round(baseMeleeDmg * 1.6) : baseMeleeDmg;
 
     engine.entities.mobs.forEach(({ entity }, id) => {
       if (hitMob) return;
-      const mobPos = new THREE.Vector3(entity.x, entity.y + 0.8, entity.z);
-      const toMob = mobPos.clone().sub(engine.camera.position);
-      const dist = toMob.length();
-      if (dist < 4.5 && forwardDir.dot(toMob.normalize()) > 0.85) {
+      sc.mobPos.set(entity.x, entity.y + 0.8, entity.z);
+      sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
+      const dist = sc.toMob.length();
+      if (dist < 4.7 && forwardDir.dot(sc.toMob.normalize()) > 0.84) {
         const died = engine.entities.damageMob(id, meleeDmg, forwardDir);
-        soundsRef.current.playArrowHit();
+        if (isAirCrit) {
+          soundsRef.current.playCritHit();
+          engine.entities.spawnParticleBurst(entity.x, entity.y + 1.4, entity.z, '#facc15', 14);
+          showToast(`⚡ CRIT HIT! (${meleeDmg} DMG)`);
+        } else {
+          soundsRef.current.playArrowHit();
+        }
         if (died) {
           if (entity.type === 'ender_dragon') unlockAdvancement('free_end');
+          else if (entity.type === 'wither') unlockAdvancement('wither_slayer');
+          else if (entity.type === 'warden') unlockAdvancement('deep_dark_conqueror');
           else if (entity.isHostile) unlockAdvancement('monster_hunter');
         }
         hitMob = true;
@@ -1555,9 +1935,67 @@ export default function App() {
       return;
     }
 
-    // Standard single block break with drop + undo + falling sand/gravel trigger
+    // Vein Miner Cluster Harvest for Ores and Wood Logs
     const oldType = hit.block;
     const def = BLOCK_DEFS[oldType];
+    const isVeinTarget =
+      oldType === BlockType.COAL_ORE ||
+      oldType === BlockType.IRON_ORE ||
+      oldType === BlockType.GOLD_ORE ||
+      oldType === BlockType.DIAMOND_ORE ||
+      oldType === BlockType.REDSTONE_ORE ||
+      oldType === BlockType.OAK_WOOD ||
+      oldType === BlockType.OAK_LOG;
+
+    if (veinMiner && isVeinTarget) {
+      const queue: [number, number, number][] = [[hit.x, hit.y, hit.z]];
+      const visited = new Set<string>([`${hit.x},${hit.y},${hit.z}`]);
+      const changes: BlockChange[] = [];
+      const maxVein = 18;
+      while (queue.length > 0 && changes.length < maxVein) {
+        const [bx, by, bz] = queue.shift()!;
+        engine.world.setBlock(bx, by, bz, BlockType.AIR);
+        changes.push({ x: bx, y: by, z: bz, oldType, newType: BlockType.AIR });
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              if (dx === 0 && dy === 0 && dz === 0) continue;
+              const nx = bx + dx;
+              const ny = by + dy;
+              const nz = bz + dz;
+              const k = `${nx},${ny},${nz}`;
+              if (!visited.has(k) && engine.world.getBlock(nx, ny, nz) === oldType) {
+                visited.add(k);
+                queue.push([nx, ny, nz]);
+              }
+            }
+          }
+        }
+      }
+      engine.world.rebuildDirtyChunks();
+      pushUndo(changes);
+      soundsRef.current.playDig(def?.soundType || 'stone');
+      soundsRef.current.playCritHit();
+      engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, '#facc15', 14);
+      showToast(`⛏️ Vein Mined ${changes.length}x ${def?.name || 'Blocks'}`);
+      if (gameMode !== 'creative' && def) {
+        const dropId = def.dropItem || (def.dropsSelf ? def.itemId : undefined);
+        setInventory((prev) => {
+          let updated = dropId
+            ? addItemToInventoryList(prev, dropId, changes.length)
+            : prev.map((s) => (s ? { ...s } : null));
+          const curSlot = updated[selectedHotbarIndex];
+          if (curSlot && curSlot.durability !== undefined) {
+            curSlot.durability -= changes.length;
+            if (curSlot.durability <= 0) updated[selectedHotbarIndex] = null;
+          }
+          return updated;
+        });
+      }
+      return;
+    }
+
+    // Standard single block break with drop + undo + falling sand/gravel trigger
     engine.world.setBlock(hit.x, hit.y, hit.z, BlockType.AIR);
     engine.world.rebuildDirtyChunks();
     pushUndo([{ x: hit.x, y: hit.y, z: hit.z, oldType, newType: BlockType.AIR }]);
@@ -1597,7 +2035,8 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
 
-    const forwardDir = new THREE.Vector3(0, 0, -1).applyQuaternion(engine.camera.quaternion);
+    const sc = scratchRef.current;
+    const forwardDir = sc.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion);
     const held = inventory[selectedHotbarIndex];
 
     const hit = engine.world.raycast(engine.camera.position, forwardDir, buildConfig.reachDistance);
@@ -1638,12 +2077,79 @@ export default function App() {
       }
     }
 
+    // Storm Trident: Summon real 3D Sky Lightning Bolt at aimed point
+    if (held && held.id === 'lightning_trident') {
+      const farHit = engine.world.raycast(engine.camera.position, forwardDir, 42);
+      const tx = farHit.hit ? farHit.x + 0.5 : engine.camera.position.x + forwardDir.x * 16;
+      const tz = farHit.hit ? farHit.z + 0.5 : engine.camera.position.z + forwardDir.z * 16;
+      const ty = farHit.hit
+        ? farHit.y + 1
+        : engine.world.findHighestSolidY(Math.floor(tx), Math.floor(tz)) + 1;
+      engine.hand.swing();
+      engine.entities.spawnLightningBolt(engine.world, tx, ty, tz, engine.playerPos, (dmg, kb) =>
+        applyDamageRef.current(dmg, kb)
+      );
+      soundsRef.current.playLightningStrike();
+      sc.lightningFlashTimer = 0.25;
+      sc.cameraShake = Math.max(sc.cameraShake, 0.42);
+      unlockAdvancement('storm_bringer');
+      return;
+    }
+
+    // Hellfire Staff: Shoot explosive blazing fireball
+    if (held && held.id === 'fire_staff') {
+      engine.hand.swing();
+      soundsRef.current.playFireballCast();
+      const shootOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.7);
+      engine.entities.spawnFireball('player_fireball', shootOrigin, forwardDir, true);
+      return;
+    }
+
+    // Kinetic Grappling Hook: Pull player smoothly up to 38m with zero fall damage grace
+    if (held && held.id === 'grappling_hook') {
+      const gHit = engine.world.raycast(engine.camera.position, forwardDir, 38);
+      if (gHit.hit) {
+        engine.hand.swing();
+        const startPt = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
+        const targetPt = new THREE.Vector3(gHit.x + 0.5, gHit.y + 0.8, gHit.z + 0.5);
+        engine.entities.spawnGrappleBeam(startPt, targetPt);
+        const pullDir = targetPt.sub(engine.playerPos).normalize();
+        engine.playerVel.set(pullDir.x * 23, Math.max(8.5, pullDir.y * 22 + 5.5), pullDir.z * 23);
+        sc.grappleGraceTimer = 3.2;
+        soundsRef.current.playGrapple();
+        return;
+      }
+    }
+
+    // Nether Star: Activate 15s Nether Overdrive Aura
+    if (held && held.id === 'nether_star') {
+      soundsRef.current.playTotemSave();
+      sc.overdriveTimer = 15.0;
+      setOverdriveActive(true);
+      setPlayerStats((prev) => ({
+        ...prev,
+        health: Math.min(prev.maxHealth, prev.health + 10),
+        hunger: prev.maxHunger,
+      }));
+      engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 1.1, engine.playerPos.z, '#facc15', 22);
+      showToast('✦ NETHER OVERDRIVE ACTIVATED (15s Speed + Regen)');
+      if (gameMode !== 'creative') {
+        setInventory((prev) => {
+          const next = [...prev];
+          const slot = next[selectedHotbarIndex];
+          if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+          return next;
+        });
+      }
+      return;
+    }
+
     // Bow & Arrow
     if (held && held.id === 'bow') {
       const arrowSlotIdx = inventory.findIndex((s) => s && s.id === 'arrow' && s.count > 0);
       if (gameMode === 'creative' || arrowSlotIdx !== -1) {
         soundsRef.current.playArrowShoot();
-        const shootOrigin = engine.camera.position.clone().addScaledVector(forwardDir, 0.5);
+        const shootOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
         engine.entities.spawnPlayerArrow(shootOrigin, forwardDir);
         if (gameMode !== 'creative' && arrowSlotIdx !== -1) {
           setInventory((prev) => {
@@ -1660,7 +2166,7 @@ export default function App() {
     // Ender Pearl Teleport
     if (held && held.id === 'ender_pearl') {
       soundsRef.current.playSwing();
-      const throwOrigin = engine.camera.position.clone().addScaledVector(forwardDir, 0.5);
+      const throwOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
       engine.entities.throwEnderPearl(throwOrigin, forwardDir, (landPos) => {
         engine.playerPos.copy(landPos);
         engine.playerVel.set(0, 0, 0);
@@ -1958,9 +2464,8 @@ export default function App() {
 
     engine.world.setSeed(seed);
     engine.world.resetFluidSimulation();
-    engine.world.modifiedBlocks.clear();
-    engine.world.chunks.forEach((c) => c.dispose());
-    engine.world.chunks.clear();
+    engine.world.clearWorldData();
+    engine.world.setUnderwaterCulling(false);
     engine.world.generateInitialWorld(0, 0, gameSettings.renderDistance);
 
     const safeSpawn = engine.world.findSafeDryLandSpawn(0, 0);
@@ -2111,7 +2616,18 @@ export default function App() {
             undoCount={undoStack.length}
             mountedVehicleType={mountedVehicleType}
             toastMessage={toastMessage}
-            dragonHealth={dragonHealth}
+            activeBoss={activeBoss}
+            veinMiner={veinMiner}
+            onToggleVeinMiner={() => {
+              setVeinMiner((prev) => {
+                const next = !prev;
+                showToast(next ? '⛏️ Vein Miner ON' : 'Vein Miner OFF');
+                return next;
+              });
+            }}
+            dashReady={dashReady}
+            onTriggerDash={triggerDash}
+            overdriveActive={overdriveActive}
             cameraMode={gameSettings.cameraMode}
             touchEnabled={touchControlsEnabled}
             onToggleTouch={() => {
@@ -2160,23 +2676,27 @@ export default function App() {
             isFlying={isFlying}
             isUnderwater={isUnderwater}
             isSprinting={touchSprint}
+            dashReady={dashReady}
             onToggleSprint={() => setTouchSprint((prev) => !prev)}
+            onDashAction={triggerDash}
             onMoveInput={handleTouchMoveInput}
             onSetVirtualKey={handleTouchVirtualKey}
             onMineAction={() => handleMineRef.current()}
             onPlaceAction={() => handleInteractRef.current()}
           />
 
-          <F3DebugScreen
-            visible={showF3}
-            playerPos={engineRef.current?.playerPos || new THREE.Vector3(playerCoords.x, playerCoords.y, playerCoords.z)}
-            yaw={engineRef.current?.cameraYaw || 0}
-            pitch={engineRef.current?.cameraPitch || 0}
-            fps={fpsDisplay}
-            entitiesCount={engineRef.current?.entities.mobs.size || 0}
-            timeOfDay={engineRef.current?.sky.timeOfDay || 0.5}
-            biome={playerCoords.y > 50 ? 'Snowy Peaks' : playerCoords.y <= 26 ? 'Ocean / Coast' : 'Temperate Plains'}
-          />
+          {showF3 && (
+            <F3DebugScreen
+              visible={showF3}
+              playerPos={engineRef.current?.playerPos || scratchRef.current.titleTarget}
+              yaw={engineRef.current?.cameraYaw || 0}
+              pitch={engineRef.current?.cameraPitch || 0}
+              fps={fpsDisplay}
+              entitiesCount={engineRef.current?.entities.mobs.size || 0}
+              timeOfDay={engineRef.current?.sky.timeOfDay || 0.5}
+              biome={playerCoords.y > 50 ? 'Snowy Peaks' : playerCoords.y <= 26 ? 'Ocean / Coast' : 'Temperate Plains'}
+            />
+          )}
         </>
       )}
 
@@ -2194,83 +2714,150 @@ export default function App() {
       )}
 
       {/* Ultra-Advanced Build & Flight Studio Modal */}
-      <BuildMenuModal
-        isOpen={activeModal === 'build'}
-        onClose={closeModalToGame}
-        isFlying={isFlying}
-        onToggleFly={() => setIsFlying((prev) => !prev)}
-        flightConfig={flightConfig}
-        onUpdateFlightConfig={(patch) => setFlightConfig((prev) => ({ ...prev, ...patch }))}
-        buildConfig={buildConfig}
-        onUpdateBuildConfig={(patch) => setBuildConfig((prev) => ({ ...prev, ...patch }))}
-        onSetSymmetryAnchorHere={() => {
-          const eng = engineRef.current;
-          if (!eng) return;
-          const ax = Math.floor(eng.playerPos.x);
-          const az = Math.floor(eng.playerPos.z);
-          setBuildConfig((prev) => ({
-            ...prev,
-            symmetryAnchor: { x: ax, z: az },
-            symmetry: prev.symmetry === 'none' ? 'x' : prev.symmetry,
-          }));
-          showToast(`Symmetry Anchor set at X=${ax}, Z=${az}`);
-        }}
-        onSetWandCorner={(corner) => {
-          const eng = engineRef.current;
-          if (!eng) return;
-          const pt = {
-            x: Math.floor(eng.playerPos.x),
-            y: Math.floor(eng.playerPos.y),
-            z: Math.floor(eng.playerPos.z),
-          };
-          setBuildConfig((prev) => ({ ...prev, [corner]: pt }));
-          showToast(`${corner.toUpperCase()} set at ${pt.x}, ${pt.y}, ${pt.z}`);
-        }}
-        onRegionAction={handleRegionAction}
-        clipboardCount={clipboard.length}
-        onSelectStructure={handlePlaceBlueprint}
-        onSelectCreativeItem={(itemId) => {
-          setInventory((prev) => {
-            const next = [...prev];
-            next[selectedHotbarIndex] = { id: itemId, count: ITEM_MAX_DURABILITY[itemId] ? 1 : 64 };
-            return next;
-          });
-          showToast(`Equipped ${getItemDisplayName(itemId)}`);
-        }}
-        onSpawnDriveableVehicle={(type) => {
-          const eng = engineRef.current;
-          if (!eng) return;
-          const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 3;
-          const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 3;
-          const sy = Math.floor(eng.playerPos.y);
-          eng.vehicles.spawnVehicle(type, sx, sy, sz, eng.cameraYaw);
-          showToast(`Spawned ${type} ahead — Press [E] near it to drive`);
-        }}
-        onSpawnMob={(type) => {
-          const eng = engineRef.current;
-          if (!eng) return;
-          const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 4;
-          const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 4;
-          const sy = Math.max(eng.playerPos.y, eng.world.findHighestSolidY(Math.floor(sx), Math.floor(sz)) + 1);
-          eng.entities.spawnMob(type, sx, sy, sz);
-          unlockAdvancement('life_creator');
-          showToast(`Spawned ${type}`);
-        }}
-        undoCount={undoStack.length}
-        redoCount={redoStack.length}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-      />
+      {activeModal === 'build' && (
+        <BuildMenuModal
+          isOpen={true}
+          onClose={closeModalToGame}
+          isFlying={isFlying}
+          onToggleFly={() => setIsFlying((prev) => !prev)}
+          flightConfig={flightConfig}
+          onUpdateFlightConfig={(patch) => setFlightConfig((prev) => ({ ...prev, ...patch }))}
+          buildConfig={buildConfig}
+          onUpdateBuildConfig={(patch) => setBuildConfig((prev) => ({ ...prev, ...patch }))}
+          onSetSymmetryAnchorHere={() => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const ax = Math.floor(eng.playerPos.x);
+            const az = Math.floor(eng.playerPos.z);
+            setBuildConfig((prev) => ({
+              ...prev,
+              symmetryAnchor: { x: ax, z: az },
+              symmetry: prev.symmetry === 'none' ? 'x' : prev.symmetry,
+            }));
+            showToast(`Symmetry Anchor set at X=${ax}, Z=${az}`);
+          }}
+          onSetWandCorner={(corner) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const pt = {
+              x: Math.floor(eng.playerPos.x),
+              y: Math.floor(eng.playerPos.y),
+              z: Math.floor(eng.playerPos.z),
+            };
+            setBuildConfig((prev) => ({ ...prev, [corner]: pt }));
+            showToast(`${corner.toUpperCase()} set at ${pt.x}, ${pt.y}, ${pt.z}`);
+          }}
+          onRegionAction={handleRegionAction}
+          clipboardCount={clipboard.length}
+          onSelectStructure={handlePlaceBlueprint}
+          onSelectCreativeItem={(itemId) => {
+            setInventory((prev) => {
+              const next = [...prev];
+              next[selectedHotbarIndex] = { id: itemId, count: ITEM_MAX_DURABILITY[itemId] ? 1 : 64 };
+              return next;
+            });
+            showToast(`Equipped ${getItemDisplayName(itemId)}`);
+          }}
+          onSpawnDriveableVehicle={(type) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 3;
+            const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 3;
+            const sy = Math.floor(eng.playerPos.y);
+            eng.vehicles.spawnVehicle(type, sx, sy, sz, eng.cameraYaw);
+            showToast(`Spawned ${type} ahead — Press [E] near it to drive`);
+          }}
+          onSpawnMob={(type) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 4;
+            const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 4;
+            const sy = Math.max(eng.playerPos.y, eng.world.findHighestSolidY(Math.floor(sx), Math.floor(sz)) + 1);
+            eng.entities.spawnMob(type, sx, sy, sz);
+            unlockAdvancement('life_creator');
+            showToast(`Spawned ${type.replace('_', ' ')}`);
+          }}
+          onLaunchBossChallenge={(boss) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const arena = STRUCTURES.find((s) => s.id === 'boss_arena');
+            const ox = Math.floor(eng.playerPos.x) - 8;
+            const oz = Math.floor(eng.playerPos.z) - 8;
+            const oy = Math.max(20, Math.floor(eng.playerPos.y) - 1);
+            if (arena) {
+              placeStructure(eng.world, ox, oy, oz, arena, pushUndo);
+            }
+            eng.playerPos.set(ox + 8.5, oy + 1.2, oz + 2.5);
+            eng.playerVel.set(0, 0, 0);
+            scratchRef.current.fallPeakY = oy + 1.2;
+            const bossY = boss === 'ender_dragon' ? oy + 12 : boss === 'wither' ? oy + 7 : oy + 1.5;
+            eng.entities.spawnMob(boss, ox + 8.5, bossY, oz + 12.5);
+            soundsRef.current.playMobSound(boss);
+            showToast(`⚔️ ${boss.replace('_', ' ').toUpperCase()} ARENA ENGAGED!`);
+          }}
+          onEquipMythicKit={() => {
+            setInventory((prev) => {
+              const next = [...prev];
+              next[0] = { id: 'lightning_trident', count: 1, durability: ITEM_MAX_DURABILITY.lightning_trident, maxDurability: ITEM_MAX_DURABILITY.lightning_trident };
+              next[1] = { id: 'fire_staff', count: 1, durability: ITEM_MAX_DURABILITY.fire_staff, maxDurability: ITEM_MAX_DURABILITY.fire_staff };
+              next[2] = { id: 'grappling_hook', count: 1, durability: ITEM_MAX_DURABILITY.grappling_hook, maxDurability: ITEM_MAX_DURABILITY.grappling_hook };
+              next[3] = { id: 'diamond_sword', count: 1, durability: ITEM_MAX_DURABILITY.diamond_sword, maxDurability: ITEM_MAX_DURABILITY.diamond_sword };
+              next[4] = { id: 'diamond_pickaxe', count: 1, durability: ITEM_MAX_DURABILITY.diamond_pickaxe, maxDurability: ITEM_MAX_DURABILITY.diamond_pickaxe };
+              next[5] = { id: 'bow', count: 1, durability: ITEM_MAX_DURABILITY.bow, maxDurability: ITEM_MAX_DURABILITY.bow };
+              next[6] = { id: 'arrow', count: 64 };
+              next[7] = { id: 'golden_apple', count: 8 };
+              next[8] = { id: 'totem_of_undying', count: 1 };
+              return next;
+            });
+            showToast('⚡ Equipped Mythic Boss Hunter Kit!');
+          }}
+          waypoints={waypoints}
+          onSaveWaypoint={(name) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const wp: WorldWaypoint = {
+              id: Math.random().toString(36).slice(2, 9),
+              name,
+              x: eng.playerPos.x,
+              y: eng.playerPos.y,
+              z: eng.playerPos.z,
+            };
+            setWaypoints((prev) => [...prev.slice(0, 5), wp]);
+            soundsRef.current.playPop();
+            showToast(`Saved Waypoint "${name}"`);
+          }}
+          onTeleportWaypoint={(wp) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            eng.world.updateChunksAroundPlayer(wp.x, wp.z, gameSettings.renderDistance);
+            eng.playerPos.set(wp.x, wp.y + 0.2, wp.z);
+            eng.playerVel.set(0, 0, 0);
+            scratchRef.current.fallPeakY = wp.y + 0.2;
+            soundsRef.current.playWarp();
+            eng.entities.spawnParticleBurst(wp.x, wp.y + 1, wp.z, '#a855f7', 18);
+            showToast(`✨ Warped to "${wp.name}"`);
+          }}
+          onDeleteWaypoint={(id) => {
+            setWaypoints((prev) => prev.filter((w) => w.id !== id));
+          }}
+          undoCount={undoStack.length}
+          redoCount={redoStack.length}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+        />
+      )}
 
       {/* 3x3 Crafting Table Modal */}
-      <CraftingTableModal
-        isOpen={activeModal === 'crafting_table'}
-        onClose={closeModalToGame}
-        inventory={inventory}
-        onUpdateInventory={setInventory}
-      />
+      {activeModal === 'crafting_table' && (
+        <CraftingTableModal
+          isOpen={true}
+          onClose={closeModalToGame}
+          inventory={inventory}
+          onUpdateInventory={setInventory}
+        />
+      )}
 
-      {/* Furnace Modal */}
+      {/* Furnace Modal (kept mounted with React.memo to preserve smelting state at zero closed-state cost) */}
       <FurnaceModal
         isOpen={activeModal === 'furnace'}
         onClose={closeModalToGame}
@@ -2279,45 +2866,51 @@ export default function App() {
       />
 
       {/* Chest Modal */}
-      <ChestModal
-        isOpen={activeModal === 'chest'}
-        onClose={closeModalToGame}
-        inventory={inventory}
-        onUpdateInventory={setInventory}
-        chestSlots={chestMap[activeChestKey] || new Array(27).fill(null)}
-        onUpdateChestSlots={(slots) => setChestMap((prev) => ({ ...prev, [activeChestKey]: slots }))}
-      />
+      {activeModal === 'chest' && (
+        <ChestModal
+          isOpen={true}
+          onClose={closeModalToGame}
+          inventory={inventory}
+          onUpdateInventory={setInventory}
+          chestSlots={chestMap[activeChestKey] || new Array(27).fill(null)}
+          onUpdateChestSlots={(slots) => setChestMap((prev) => ({ ...prev, [activeChestKey]: slots }))}
+        />
+      )}
 
       {/* Pause Menu */}
-      <PauseMenu
-        isOpen={activeModal === 'pause'}
-        onResume={closeModalToGame}
-        isMuted={isMuted}
-        onToggleMute={() => setIsMuted((m) => !m)}
-        onSaveWorld={handleSaveWorld}
-        onLoadWorld={handleLoadWorld}
-        hasSavedWorld={hasSavedWorld}
-        onOpenAdvancements={() => setActiveModal('advancements')}
-        onOpenSettings={() => setActiveModal('settings')}
-        onQuitToTitle={() => {
-          handleSaveWorld();
-          setActiveModal('none');
-          setGameState('title');
-        }}
-        gameMode={gameMode}
-        onChangeGameMode={(m) => {
-          setGameMode(m);
-          setIsFlying(m === 'creative' || m === 'spectator');
-          showToast(`Switched to ${m.toUpperCase()} mode`);
-        }}
-      />
+      {activeModal === 'pause' && (
+        <PauseMenu
+          isOpen={true}
+          onResume={closeModalToGame}
+          isMuted={isMuted}
+          onToggleMute={() => setIsMuted((m) => !m)}
+          onSaveWorld={handleSaveWorld}
+          onLoadWorld={handleLoadWorld}
+          hasSavedWorld={hasSavedWorld}
+          onOpenAdvancements={() => setActiveModal('advancements')}
+          onOpenSettings={() => setActiveModal('settings')}
+          onQuitToTitle={() => {
+            handleSaveWorld();
+            setActiveModal('none');
+            setGameState('title');
+          }}
+          gameMode={gameMode}
+          onChangeGameMode={(m) => {
+            setGameMode(m);
+            setIsFlying(m === 'creative' || m === 'spectator');
+            showToast(`Switched to ${m.toUpperCase()} mode`);
+          }}
+        />
+      )}
 
       {/* Advancements Modal */}
-      <AdvancementsModal
-        isOpen={activeModal === 'advancements'}
-        onClose={() => setActiveModal('pause')}
-        advancements={advancements}
-      />
+      {activeModal === 'advancements' && (
+        <AdvancementsModal
+          isOpen={true}
+          onClose={() => setActiveModal('pause')}
+          advancements={advancements}
+        />
+      )}
 
       {/* Settings Modal */}
       {activeModal === 'settings' && (

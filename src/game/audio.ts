@@ -371,6 +371,17 @@ export class SoundManager {
       case 'ender_dragon':
         this.playTone('sawtooth', 90, 42, 0.65, 0.22);
         break;
+      case 'wither':
+        this.playTone('sawtooth', 75, 36, 0.72, 0.24);
+        this.playTone('square', 148, 92, 0.35, 0.12, 0.06);
+        break;
+      case 'warden':
+        this.playTone('sine', 58, 28, 0.75, 0.26);
+        this.playTone('triangle', 120, 62, 0.45, 0.16);
+        break;
+      case 'iron_golem':
+        this.playTone('square', 110, 68, 0.22, 0.16);
+        break;
     }
   }
 
@@ -416,6 +427,65 @@ export class SoundManager {
 
   public playCraft() {
     this.playPop();
+  }
+
+  public playLightningStrike() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playFilteredNoise(0.32, 'highpass', 2800, 900, 0.38, 1.0);
+    this.playFilteredNoise(1.4, 'lowpass', 420, 45, 0.45, 0.85, 0.04);
+    this.playTone('sawtooth', 980, 75, 0.26, 0.24);
+  }
+
+  public playFireballCast() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playFilteredNoise(0.28, 'bandpass', 950, 280, 0.28, 1.2);
+    this.playTone('sawtooth', 320, 110, 0.2, 0.18);
+  }
+
+  public playSonicBoom() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playTone('sine', 680, 90, 0.45, 0.34);
+    this.playFilteredNoise(0.4, 'bandpass', 1800, 320, 0.26, 1.6);
+  }
+
+  public playGrapple() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playTone('triangle', 520, 1280, 0.12, 0.22);
+    this.playFilteredNoise(0.14, 'highpass', 2000, 1200, 0.14);
+  }
+
+  public playDash() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playFilteredNoise(0.22, 'bandpass', 780, 1650, 0.22, 1.4);
+    this.playTone('sine', 240, 520, 0.14, 0.14);
+  }
+
+  public playCritHit() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playTone('triangle', 680, 260, 0.11, 0.26);
+    this.playTone('sine', 1240, 1620, 0.1, 0.18, 0.03);
+  }
+
+  public playTotemSave() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    const chord = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    chord.forEach((f, idx) => {
+      this.playTone('triangle', f, f * 1.02, 0.36, 0.22, idx * 0.055);
+    });
+  }
+
+  public playWarp() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playTone('sine', 260, 1180, 0.24, 0.24);
+    this.playTone('triangle', 520, 210, 0.28, 0.14, 0.08);
   }
 }
 

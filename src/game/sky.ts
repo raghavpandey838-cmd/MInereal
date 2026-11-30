@@ -24,31 +24,80 @@ export class SkyManager {
   private cloudMaterial: THREE.MeshLambertMaterial;
   private cloudPositions: { x: number; y: number; z: number; sx: number; sz: number; speed: number }[] = [];
   private dummyObj = new THREE.Object3D();
-  private sunDir = new THREE.Vector3(0, 1, 0);
+  public sunDir = new THREE.Vector3(0, 1, 0);
   private targetColorA = new THREE.Color();
   private targetColorB = new THREE.Color();
-  private horizonColor = new THREE.Color(0x7fb4f2);
+  public horizonColor = new THREE.Color(0x7fb4f2);
   private underwaterFogColor = new THREE.Color(0x031830);
   private elapsed = 0;
+
+  private makeCelestialTexture(isSun: boolean): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const cx = 64;
+    const cy = 64;
+
+    if (isSun) {
+      const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 64);
+      grad.addColorStop(0.0, 'rgba(255, 255, 240, 1.0)');
+      grad.addColorStop(0.28, 'rgba(255, 244, 185, 0.95)');
+      grad.addColorStop(0.55, 'rgba(255, 198, 92, 0.42)');
+      grad.addColorStop(1.0, 'rgba(255, 160, 40, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+      // Crisp bright solar disc core
+      ctx.fillStyle = '#fffef0';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const grad = ctx.createRadialGradient(cx, cy, 12, cx, cy, 62);
+      grad.addColorStop(0.0, 'rgba(240, 248, 255, 1.0)');
+      grad.addColorStop(0.38, 'rgba(203, 213, 225, 0.55)');
+      grad.addColorStop(1.0, 'rgba(148, 163, 184, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Lunar craters for realistic moon disc
+      ctx.fillStyle = 'rgba(100, 116, 139, 0.35)';
+      ctx.beginPath();
+      ctx.arc(54, 56, 6, 0, Math.PI * 2);
+      ctx.arc(72, 68, 8, 0, Math.PI * 2);
+      ctx.arc(62, 76, 4, 0, Math.PI * 2);
+      ctx.arc(74, 52, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
 
   constructor(scene: THREE.Scene, highQualityShadows: boolean = true) {
     this.scene = scene;
 
     // Atmospheric Horizon Fog
-    this.fog = new THREE.FogExp2(0x9ec5ff, 0.009);
+    this.fog = new THREE.FogExp2(0x9ec5ff, 0.0082);
     this.scene.fog = this.fog;
 
-    // Procedural Atmospheric Scattering Sky Dome (Zenith + Horizon + Sun Corona + Twinkling Stars)
+    // Procedural Atmospheric Scattering Sky Dome (Rayleigh + Mie Corona + Milky Way + Stars)
     const domeGeom = new THREE.SphereGeometry(420, 32, 20);
     this.skyMaterial = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
       uniforms: {
-        uZenithColor: { value: new THREE.Color(0x2563eb) },
-        uHorizonColor: { value: new THREE.Color(0x93c5fd) },
+        uZenithColor: { value: new THREE.Color(0x1644a6) },
+        uHorizonColor: { value: new THREE.Color(0x67a1e0) },
         uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-        uSunGlowColor: { value: new THREE.Color(0xfff0c2) },
+        uSunGlowColor: { value: new THREE.Color(0xffe6ad) },
         uNightFactor: { value: 0.0 },
         uTime: { value: 0.0 },
       },
@@ -77,21 +126,29 @@ export class SkyManager {
         void main() {
           vec3 dir = normalize(vLocalPos);
           float h = clamp(dir.y, 0.0, 1.0);
-          vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
+          vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.48));
 
-          // Solar atmospheric scattering & warm aureole
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 12.0) * 0.42 + pow(sunDot, 96.0) * 0.75;
-          sky += uSunGlowColor * halo * (1.0 - uNightFactor * 0.85);
+          // Subtle Rayleigh horizon warm scatter & Mie solar corona
+          vec3 sDir = normalize(uSunDir);
+          float sunDot = max(dot(dir, sDir), 0.0);
+          float mieWide = pow(sunDot, 5.0) * 0.24 * (1.0 - h * 0.55);
+          float halo = pow(sunDot, 16.0) * 0.45 + pow(sunDot, 110.0) * 0.85;
+          sky += uSunGlowColor * (mieWide + halo) * (1.0 - uNightFactor * 0.88);
 
-          // Procedural twinkling starfield at night
-          if (uNightFactor > 0.05 && dir.y > 0.04) {
-            vec3 cell = floor(dir * 220.0);
+          // Milky Way galactic nebula band & dual-scale twinkling starfield at night
+          if (uNightFactor > 0.05 && dir.y > 0.02) {
+            float fade = smoothstep(0.02, 0.28, dir.y);
+            float mwAxis = abs(dir.x * 0.62 + dir.z * 0.54 - dir.y * 0.56);
+            float milkyWay = exp(-mwAxis * mwAxis * 16.0);
+            float dust = sin(dir.x * 14.0 + dir.z * 11.0) * cos(dir.y * 16.0 - dir.x * 9.0) * 0.5 + 0.5;
+            sky += vec3(0.09, 0.13, 0.26) * milkyWay * (0.45 + dust * 0.55) * uNightFactor * fade;
+
+            vec3 cell = floor(dir * 230.0);
             float n = starHash(cell);
-            if (n > 0.992) {
-              float twinkle = 0.65 + 0.35 * sin(uTime * 2.6 + n * 120.0);
-              float fade = smoothstep(0.04, 0.25, dir.y);
-              sky += vec3(0.85, 0.92, 1.0) * uNightFactor * twinkle * fade * 1.1;
+            if (n > 0.991) {
+              float twinkle = 0.60 + 0.40 * sin(uTime * 2.8 + n * 140.0);
+              vec3 starTint = mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.92, 0.78), fract(n * 37.0));
+              sky += starTint * uNightFactor * twinkle * fade * 1.25;
             }
           }
 
@@ -104,7 +161,7 @@ export class SkyManager {
     this.scene.add(this.skyDome);
 
     // Directional Sun / Moon Light with tight tracking orthographic shadow frustum
-    this.dirLight = new THREE.DirectionalLight(0xfff4e0, 1.12);
+    this.dirLight = new THREE.DirectionalLight(0xfff1d6, 1.0);
     this.dirLight.castShadow = true;
     const shadowRes = highQualityShadows ? 2048 : 1024;
     this.dirLight.shadow.mapSize.width = shadowRes;
@@ -115,26 +172,43 @@ export class SkyManager {
     this.dirLight.shadow.camera.right = 32;
     this.dirLight.shadow.camera.top = 32;
     this.dirLight.shadow.camera.bottom = -32;
-    this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.025;
+    this.dirLight.shadow.bias = -0.00045;
+    this.dirLight.shadow.normalBias = 0.022;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    // Warm/cool hemisphere fill light
-    this.hemiLight = new THREE.HemisphereLight(0xbcd6fa, 0x2f3b26, 0.40);
+    // Balanced sky/ground hemisphere fill light for readable shadows without washout
+    this.hemiLight = new THREE.HemisphereLight(0x9bbef2, 0x252f20, 0.30);
     this.scene.add(this.hemiLight);
 
-    // 3D Celestial Sun & Moon Discs
+    // 3D Celestial Sun & Moon Corona Discs
+    const sunTex = this.makeCelestialTexture(true);
     this.sunMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(24, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfff8d6, side: THREE.DoubleSide, fog: false })
+      new THREE.PlaneGeometry(46, 46),
+      new THREE.MeshBasicMaterial({
+        map: sunTex,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        fog: false,
+      })
     );
+    this.sunMesh.renderOrder = -1;
     this.scene.add(this.sunMesh);
 
+    const moonTex = this.makeCelestialTexture(false);
     this.moonMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(17, 17),
-      new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide, fog: false })
+      new THREE.PlaneGeometry(34, 34),
+      new THREE.MeshBasicMaterial({
+        map: moonTex,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+      })
     );
+    this.moonMesh.renderOrder = -1;
     this.scene.add(this.moonMesh);
 
     // Instanced High-Altitude Volumetric Voxel Cloud Layer (single draw call)
@@ -142,7 +216,7 @@ export class SkyManager {
     this.cloudMaterial = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.80,
     });
     const cloudCount = 44;
     this.clouds = new THREE.InstancedMesh(cloudGeom, this.cloudMaterial, cloudCount);
@@ -161,6 +235,18 @@ export class SkyManager {
     this.scene.add(this.clouds);
 
     this.setTimeOfDay(0.5);
+  }
+
+  public setShadowQuality(enabled: boolean, mapSize: 512 | 1024 | 2048) {
+    this.dirLight.castShadow = enabled;
+    if (this.dirLight.shadow.mapSize.width !== mapSize) {
+      this.dirLight.shadow.mapSize.width = mapSize;
+      this.dirLight.shadow.mapSize.height = mapSize;
+      if (this.dirLight.shadow.map) {
+        this.dirLight.shadow.map.dispose();
+        this.dirLight.shadow.map = null;
+      }
+    }
   }
 
   public setTimeOfDay(time: number) {
@@ -220,13 +306,13 @@ export class SkyManager {
     const sunAltitude = this.sunDir.y;
 
     if (isLightning) {
-      this.skyMaterial.uniforms.uZenithColor.value.setHex(0xcbd5e1);
-      this.skyMaterial.uniforms.uHorizonColor.value.setHex(0xf8fafc);
+      this.skyMaterial.uniforms.uZenithColor.value.setHex(0x94a3b8);
+      this.skyMaterial.uniforms.uHorizonColor.value.setHex(0xcbd5e1);
       this.skyMaterial.uniforms.uNightFactor.value = 0.0;
-      this.dirLight.intensity = 2.8;
-      this.dirLight.color.setHex(0xe0f2fe);
-      this.hemiLight.intensity = 1.6;
-      this.fog.color.setHex(0xe2e8f0);
+      this.dirLight.intensity = 1.72;
+      this.dirLight.color.setHex(0xbae6fd);
+      this.hemiLight.intensity = 0.62;
+      this.fog.color.setHex(0x94a3b8);
       this.fog.density = isUnderwater ? 0.075 : 0.014;
       if (isUnderwater) this.fog.color.copy(this.underwaterFogColor);
       return;
@@ -234,17 +320,17 @@ export class SkyManager {
 
     if (sunAltitude > 0.12) {
       const t = Math.min(1.0, (sunAltitude - 0.12) / 0.45);
-      // Zenith: dusk slate -> rich azure blue
-      this.targetColorA.setHex(0x4b5c96);
-      this.targetColorB.setHex(0x1b4eb8);
+      // Zenith: dusk slate -> balanced azure blue
+      this.targetColorA.setHex(0x415285);
+      this.targetColorB.setHex(0x1644a6);
       this.skyMaterial.uniforms.uZenithColor.value.copy(this.targetColorA).lerp(this.targetColorB, t);
 
-      // Horizon: golden apricot -> crisp atmospheric sky blue
-      this.targetColorA.setHex(0xe89c58);
-      this.targetColorB.setHex(0x78b2ed);
+      // Horizon: warm apricot -> clear sky blue
+      this.targetColorA.setHex(0xdf8f4f);
+      this.targetColorB.setHex(0x67a1e0);
       this.horizonColor.copy(this.targetColorA).lerp(this.targetColorB, t);
       this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
-      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(t < 0.4 ? 0xff8f3a : 0xffe8b8);
+      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(t < 0.4 ? 0xfb8634 : 0xffe6ad);
       this.skyMaterial.uniforms.uNightFactor.value = 0.0;
 
       // Shadow-casting Sun close enough to player so shadows stay razor-sharp
@@ -255,23 +341,23 @@ export class SkyManager {
       );
       this.dirLight.target.position.copy(centerPos);
       this.dirLight.target.updateMatrixWorld();
-      this.dirLight.intensity = 1.12 * Math.max(0.45, sunAltitude);
-      this.dirLight.color.setHex(t < 0.35 ? 0xffb878 : 0xfff3d9);
-      this.hemiLight.intensity = 0.40;
-      this.hemiLight.color.setHex(0xbcd6fa);
-      this.hemiLight.groundColor.setHex(0x2f3b26);
-      this.cloudMaterial.color.setHex(t < 0.3 ? 0xf5cca8 : 0xeff4fa);
+      this.dirLight.intensity = 0.98 * Math.max(0.45, sunAltitude);
+      this.dirLight.color.setHex(t < 0.35 ? 0xffb36e : 0xfff1d6);
+      this.hemiLight.intensity = 0.30;
+      this.hemiLight.color.setHex(0x9bbef2);
+      this.hemiLight.groundColor.setHex(0x252f20);
+      this.cloudMaterial.color.setHex(t < 0.3 ? 0xebbd94 : 0xe3ebf4);
     } else if (sunAltitude > -0.12) {
       const t = (sunAltitude + 0.12) / 0.24;
-      this.targetColorA.setHex(0x0b1026);
-      this.targetColorB.setHex(0x4b3f72);
+      this.targetColorA.setHex(0x0a0f22);
+      this.targetColorB.setHex(0x423668);
       this.skyMaterial.uniforms.uZenithColor.value.copy(this.targetColorA).lerp(this.targetColorB, t);
 
-      this.targetColorA.setHex(0x1f193d);
-      this.targetColorB.setHex(0xf97316);
+      this.targetColorA.setHex(0x1b1636);
+      this.targetColorB.setHex(0xe86b25);
       this.horizonColor.copy(this.targetColorA).lerp(this.targetColorB, t);
       this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
-      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(0xff7733);
+      this.skyMaterial.uniforms.uSunGlowColor.value.setHex(0xf97316);
       this.skyMaterial.uniforms.uNightFactor.value = (1.0 - t) * 0.7;
 
       this.dirLight.position.set(
@@ -281,15 +367,16 @@ export class SkyManager {
       );
       this.dirLight.target.position.copy(centerPos);
       this.dirLight.target.updateMatrixWorld();
-      this.dirLight.intensity = 0.55;
+      this.dirLight.intensity = 0.50;
       this.dirLight.color.setHex(0xff8c42);
-      this.hemiLight.intensity = 0.36;
-      this.hemiLight.color.setHex(0x93a8d4);
-      this.cloudMaterial.color.setHex(0xfca572);
+      this.hemiLight.intensity = 0.26;
+      this.hemiLight.color.setHex(0x7c90bf);
+      this.hemiLight.groundColor.setHex(0x1a1526);
+      this.cloudMaterial.color.setHex(0xeb956a);
     } else {
       // Starry Night with crisp moonlight
       this.skyMaterial.uniforms.uZenithColor.value.setHex(0x040714);
-      this.horizonColor.setHex(0x0f172a);
+      this.horizonColor.setHex(0x0d1526);
       this.skyMaterial.uniforms.uHorizonColor.value.copy(this.horizonColor);
       this.skyMaterial.uniforms.uNightFactor.value = 1.0;
 
@@ -300,12 +387,12 @@ export class SkyManager {
       );
       this.dirLight.target.position.copy(centerPos);
       this.dirLight.target.updateMatrixWorld();
-      this.dirLight.intensity = 0.35;
-      this.dirLight.color.setHex(0x93b4f5);
-      this.hemiLight.intensity = 0.22;
-      this.hemiLight.color.setHex(0x334155);
-      this.hemiLight.groundColor.setHex(0x111827);
-      this.cloudMaterial.color.setHex(0x334155);
+      this.dirLight.intensity = 0.32;
+      this.dirLight.color.setHex(0x88abef);
+      this.hemiLight.intensity = 0.18;
+      this.hemiLight.color.setHex(0x303e52);
+      this.hemiLight.groundColor.setHex(0x101722);
+      this.cloudMaterial.color.setHex(0x2d3b4f);
     }
 
     // Weather atmospheric attenuation & horizon fog

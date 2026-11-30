@@ -18,8 +18,10 @@ import {
   Trash2,
   Maximize2,
   Search,
+  Swords,
+  MapPin,
 } from 'lucide-react';
-import { BuildBrushMode, BuildConfig, FlightConfig, ItemId, SymmetryMode } from '../game/types';
+import { BuildBrushMode, BuildConfig, FlightConfig, ItemId, MobType, SymmetryMode, WorldWaypoint } from '../game/types';
 import { getItemIcon } from '../game/textures';
 import { CREATIVE_CATALOG_ITEMS, getItemDisplayName } from '../game/constants';
 import { STRUCTURES, StructureTemplate } from '../game/blueprints';
@@ -41,9 +43,13 @@ interface BuildMenuModalProps {
   onSelectStructure: (template: StructureTemplate) => void;
   onSelectCreativeItem: (itemId: ItemId) => void;
   onSpawnDriveableVehicle: (type: 'car' | 'bike' | 'boat') => void;
-  onSpawnMob: (
-    type: 'pig' | 'cow' | 'sheep' | 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman' | 'ender_dragon' | 'chicken'
-  ) => void;
+  onSpawnMob: (type: MobType) => void;
+  onLaunchBossChallenge: (boss: 'ender_dragon' | 'wither' | 'warden') => void;
+  onEquipMythicKit: () => void;
+  waypoints: WorldWaypoint[];
+  onSaveWaypoint: (name: string) => void;
+  onTeleportWaypoint: (wp: WorldWaypoint) => void;
+  onDeleteWaypoint: (id: string) => void;
   undoCount: number;
   redoCount: number;
   onUndo: () => void;
@@ -73,7 +79,7 @@ const SYMMETRIES: { id: SymmetryMode; label: string; desc: string }[] = [
 ];
 
 const MOBS_DATA: {
-  type: 'pig' | 'cow' | 'sheep' | 'chicken' | 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman' | 'ender_dragon';
+  type: MobType;
   name: string;
   desc: string;
   icon: string;
@@ -82,12 +88,15 @@ const MOBS_DATA: {
   { type: 'cow', name: 'Cow', desc: 'Drops leather and beef', icon: '🐮' },
   { type: 'sheep', name: 'Sheep', desc: 'Fluffy wool grazer', icon: '🐑' },
   { type: 'chicken', name: 'Chicken', desc: 'Feathered bird', icon: '🐔' },
+  { type: 'iron_golem', name: 'Iron Golem', desc: '120 HP guardian ally', icon: '🤖' },
   { type: 'zombie', name: 'Zombie', desc: 'Hostile melee undead', icon: '🧟' },
   { type: 'skeleton', name: 'Skeleton', desc: 'Ranged bone archer', icon: '💀' },
   { type: 'creeper', name: 'Creeper', desc: 'Explosive ambusher', icon: '💥' },
   { type: 'spider', name: 'Spider', desc: 'Fast nocturnal climber', icon: '🕷️' },
   { type: 'enderman', name: 'Enderman', desc: 'Teleporting void walker', icon: '👾' },
-  { type: 'ender_dragon', name: 'Ender Dragon', desc: '200 HP aerial boss', icon: '🐉' },
+  { type: 'ender_dragon', name: 'Ender Dragon', desc: '200 HP fireball boss', icon: '🐉' },
+  { type: 'wither', name: 'Wither Boss', desc: '300 HP 3-headed titan', icon: '☠️' },
+  { type: 'warden', name: 'Warden', desc: '260 HP sonic boom boss', icon: '🔱' },
 ];
 
 export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
@@ -107,13 +116,20 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
   onSelectCreativeItem,
   onSpawnDriveableVehicle,
   onSpawnMob,
+  onLaunchBossChallenge,
+  onEquipMythicKit,
+  waypoints,
+  onSaveWaypoint,
+  onTeleportWaypoint,
+  onDeleteWaypoint,
   undoCount,
   redoCount,
   onUndo,
   onRedo,
 }) => {
-  const [activeTab, setActiveTab] = useState<'worldedit' | 'flight' | 'blueprints' | 'entities' | 'palette'>('worldedit');
+  const [activeTab, setActiveTab] = useState<'worldedit' | 'flight' | 'blueprints' | 'entities' | 'boss_warps' | 'palette'>('worldedit');
   const [searchQuery, setSearchQuery] = useState('');
+  const [waypointName, setWaypointName] = useState('');
 
   const filteredStructures = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -193,6 +209,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
             { id: 'flight', label: 'Flight Lab', icon: Wind },
             { id: 'blueprints', label: 'Blueprints', icon: Building2 },
             { id: 'entities', label: 'Vehicles & Mobs', icon: Sparkles },
+            { id: 'boss_warps', label: 'Bosses & Warps', icon: Swords },
             { id: 'palette', label: 'Block Palette', icon: Box },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -572,8 +589,8 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
               </div>
 
               <div>
-                <h3 className="text-xs font-bold uppercase text-emerald-300 mb-2">Mob & Boss Spawner</h3>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <h3 className="text-xs font-bold uppercase text-emerald-300 mb-2">Mob, Guardian & Boss Spawner</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {MOBS_DATA.map((mob) => (
                     <button
                       key={mob.type}
@@ -589,6 +606,146 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'boss_warps' && (
+            <div className="space-y-4">
+              {/* Mythic Loadout + Boss Rush Arena */}
+              <div className="bg-stone-950/85 border border-purple-500/40 rounded-lg p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase text-purple-300 flex items-center gap-1.5">
+                      <Swords className="w-4 h-4" /> Ultra Boss Rush & Mythic Arsenal
+                    </h3>
+                    <p className="text-[11px] text-stone-400 mt-0.5">
+                      Equip Storm Trident, Hellfire Staff, Grapple Hook & Totem, or summon an Obsidian Colosseum + Boss
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      sounds.playLevelUp();
+                      onEquipMythicKit();
+                      onClose();
+                    }}
+                    className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white cursor-pointer"
+                  >
+                    ⚡ Equip Mythic Hunter Kit
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      id: 'ender_dragon' as const,
+                      title: 'Dragon Colosseum',
+                      sub: '200 HP Aerial Fireball Boss',
+                      icon: '🐉',
+                      cls: 'bg-purple-800/80 hover:bg-purple-700 border-purple-400/50',
+                    },
+                    {
+                      id: 'wither' as const,
+                      title: 'Wither Citadel',
+                      sub: '300 HP 3-Headed Skull Titan',
+                      icon: '☠️',
+                      cls: 'bg-rose-800/80 hover:bg-rose-700 border-rose-400/50',
+                    },
+                    {
+                      id: 'warden' as const,
+                      title: 'Warden Sanctum',
+                      sub: '260 HP Sonic Boom Boss',
+                      icon: '🔱',
+                      cls: 'bg-cyan-800/80 hover:bg-cyan-700 border-cyan-400/50',
+                    },
+                  ].map((b) => (
+                    <button
+                      key={b.id}
+                      onClick={() => {
+                        onLaunchBossChallenge(b.id);
+                        onClose();
+                      }}
+                      className={`p-3 rounded border text-left transition-colors cursor-pointer ${b.cls}`}
+                    >
+                      <div className="text-xl mb-1">{b.icon}</div>
+                      <div className="text-xs font-bold text-white">Arena + {b.title}</div>
+                      <div className="text-[10px] text-white/75 mt-0.5">{b.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* World Waypoints Teleport System */}
+              <div className="bg-stone-950/85 border border-sky-500/35 rounded-lg p-3.5 space-y-3">
+                <div>
+                  <h3 className="text-xs font-bold uppercase text-sky-300 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4" /> World Waypoints & Instant Warp ({waypoints.length}/6)
+                  </h3>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Save your current coordinates to teleport back anytime
+                  </p>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={24}
+                    placeholder="Waypoint name (e.g. Base, Arena, Mine)..."
+                    value={waypointName}
+                    onChange={(e) => setWaypointName(e.target.value)}
+                    className="flex-1 bg-stone-900 border border-stone-700 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    onClick={() => {
+                      onSaveWaypoint(waypointName.trim() || `Waypoint #${waypoints.length + 1}`);
+                      setWaypointName('');
+                    }}
+                    disabled={waypoints.length >= 6}
+                    className="px-3 py-1.5 rounded bg-sky-700 hover:bg-sky-600 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
+                  >
+                    + Save Here
+                  </button>
+                </div>
+
+                {waypoints.length === 0 ? (
+                  <div className="text-[11px] text-stone-500 italic py-2">
+                    No saved waypoints yet. Stand somewhere memorable and click Save Here.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {waypoints.map((wp) => (
+                      <div
+                        key={wp.id}
+                        className="bg-stone-900 border border-stone-800 rounded p-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{wp.name}</div>
+                          <div className="text-[10px] font-mono text-stone-400">
+                            {Math.round(wp.x)}, {Math.round(wp.y)}, {Math.round(wp.z)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => {
+                              onTeleportWaypoint(wp);
+                              onClose();
+                            }}
+                            className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-[11px] font-bold text-white cursor-pointer"
+                          >
+                            Warp
+                          </button>
+                          <button
+                            onClick={() => onDeleteWaypoint(wp.id)}
+                            className="p-1 rounded bg-stone-800 hover:bg-red-800 text-stone-400 hover:text-white cursor-pointer"
+                            title="Delete waypoint"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

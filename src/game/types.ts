@@ -111,6 +111,11 @@ export type ItemId =
   | 'ender_pearl'
   | 'eye_of_ender'
   | 'dragon_egg'
+  | 'nether_star'
+  | 'totem_of_undying'
+  | 'lightning_trident'
+  | 'fire_staff'
+  | 'grappling_hook'
   | 'golden_apple'
   | 'bucket'
   | 'water_bucket'
@@ -168,9 +173,24 @@ export interface PlayerStats {
   armor: number;
 }
 
+export type MobType =
+  | 'pig'
+  | 'cow'
+  | 'sheep'
+  | 'chicken'
+  | 'zombie'
+  | 'skeleton'
+  | 'creeper'
+  | 'spider'
+  | 'enderman'
+  | 'ender_dragon'
+  | 'wither'
+  | 'warden'
+  | 'iron_golem';
+
 export interface MobEntity {
   id: string;
-  type: 'pig' | 'cow' | 'sheep' | 'chicken' | 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman' | 'ender_dragon';
+  type: MobType;
   x: number;
   y: number;
   z: number;
@@ -216,13 +236,25 @@ export interface EnderPearlEntity {
 
 export interface DragonFireballEntity {
   id: string;
+  kind: 'dragon_fireball' | 'wither_skull' | 'player_fireball' | 'sonic_boom';
+  fromPlayer: boolean;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
+  radius: number;
+  damage: number;
   lifetime: number;
+}
+
+export interface WorldWaypoint {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface BlockDef {

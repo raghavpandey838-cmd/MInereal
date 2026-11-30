@@ -18,7 +18,7 @@ interface FurnaceModalProps {
   onUpdateInventory: (newInv: (ItemStack | null)[]) => void;
 }
 
-export const FurnaceModal: React.FC<FurnaceModalProps> = ({
+const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
   isOpen,
   onClose,
   inventory,
@@ -283,3 +283,8 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
     </div>
   );
 };
+
+export const FurnaceModal = React.memo(
+  FurnaceModalInner,
+  (prev, next) => !prev.isOpen && !next.isOpen
+);

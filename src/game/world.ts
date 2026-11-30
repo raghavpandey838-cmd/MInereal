@@ -10,90 +10,176 @@ import { SimplexNoise } from './noise';
 import { CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_HEIGHT, SEA_LEVEL } from './constants';
 import { TextureManager } from './textures';
 
+function chunkHash(cx: number, cz: number): number {
+  return (cx + 524288) * 1048576 + (cz + 524288);
+}
+
+function blockHash(x: number, y: number, z: number): number {
+  return ((x + 524288) * 1048576 + (z + 524288)) * 128 + y;
+}
+
 export class VoxelWorld {
   public scene: THREE.Scene;
   public seed: number;
   public chunks: Map<string, Chunk> = new Map();
   public modifiedBlocks: Map<string, BlockType> = new Map();
+  private chunkHashMap: Map<number, Chunk> = new Map();
+  private modHashMap: Map<number, BlockType> = new Map();
+  private modEntriesByChunk: Map<number, { lx: number; y: number; lz: number; type: BlockType }[]> = new Map();
+
   public noise: SimplexNoise;
   public atlasTexture: THREE.CanvasTexture;
+  public normalTexture: THREE.CanvasTexture;
+  public roughnessTexture: THREE.CanvasTexture;
+  public emissiveTexture: THREE.CanvasTexture;
   public solidMaterial: THREE.MeshStandardMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
   public timeUniform = { value: 0 };
   public windUniform = { value: 0 };
+  public sunDirUniform = { value: new THREE.Vector3(0.35, 0.85, 0.25) };
+  public skyReflectUniform = { value: new THREE.Color(0x6ba6eb) };
   private rayDir = new THREE.Vector3();
   private rayCur = new THREE.Vector3();
   private fluidQueue: { x: number; y: number; z: number; type: BlockType.WATER | BlockType.LAVA; spread: number }[] = [];
-  private fluidQueuedKeys: Set<string> = new Set();
+  private fluidHead = 0;
+  private fluidQueuedKeys: Set<number> = new Set();
   private fluidAccum = 0;
   private fluidTickCount = 0;
+  private lastStreamCx = 999999;
+  private lastStreamCz = 999999;
+  private lastStreamRadius = -1;
+  private missingChunksCache: { cx: number; cz: number; distSq: number }[] = [];
+  private hasPendingMissing = true;
 
   constructor(scene: THREE.Scene, seed: number = 42817) {
     this.scene = scene;
     this.seed = seed;
     this.noise = new SimplexNoise(seed);
     this.atlasTexture = TextureManager.getAtlasTexture();
+    this.normalTexture = TextureManager.getNormalTexture();
+    this.roughnessTexture = TextureManager.getRoughnessTexture();
+    this.emissiveTexture = TextureManager.getEmissiveTexture();
 
     this.solidMaterial = new THREE.MeshStandardMaterial({
       map: this.atlasTexture,
-      vertexColors: true,
-      roughness: 0.90,
+      normalMap: this.normalTexture,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: this.roughnessTexture,
+      roughness: 1.0,
       metalness: 0.03,
+      emissive: 0xffffff,
+      emissiveMap: this.emissiveTexture,
+      emissiveIntensity: 1.05,
+      vertexColors: true,
       envMapIntensity: 0.18,
     });
 
+    this.solidMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uWind = this.windUniform;
+      shader.vertexShader =
+        `uniform float uTime;\nuniform float uWind;\nvarying vec3 vWorldPos;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 solidWp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = solidWp.xyz;
+          if (uWind > 0.5 && normal.y > 0.2 && solidWp.y > 26.0) {
+            float sway = sin(uTime * 2.1 + solidWp.x * 0.65 + solidWp.z * 0.55) * 0.032;
+            transformed.x += sway;
+          }`
+        );
+
+      shader.fragmentShader =
+        `uniform float uTime;\nvarying vec3 vWorldPos;\n` +
+        shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          float pulse = 0.88 + 0.16 * sin(uTime * 2.6 + vWorldPos.x * 1.1 + vWorldPos.z * 1.1);
+          totalEmissiveRadiance *= pulse;`
+        );
+    };
+
     this.waterMaterial = new THREE.MeshStandardMaterial({
-      color: 0x072352,
-      roughness: 0.12,
-      metalness: 0.14,
-      envMapIntensity: 0.78,
+      color: 0x051a3d,
+      roughness: 0.14,
+      metalness: 0.10,
+      envMapIntensity: 0.42,
       transparent: true,
-      opacity: 0.86,
-      side: THREE.DoubleSide,
+      opacity: 0.88,
+      side: THREE.FrontSide,
       depthWrite: false,
     });
 
     this.waterMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uSunDir = this.sunDirUniform;
+      shader.uniforms.uSkyReflect = this.skyReflectUniform;
+
       shader.vertexShader =
-        `uniform float uTime;\nvarying vec3 vWaterWorldPos;\n` +
-        shader.vertexShader
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-            vec4 wpTmp = modelMatrix * vec4(position, 1.0);
-            float waveA = sin(wpTmp.x * 1.4 + uTime * 2.1) * cos(wpTmp.z * 1.2 + uTime * 1.7);
-            float waveB = sin((wpTmp.x + wpTmp.z) * 2.3 - uTime * 2.8);
-            if (normal.y > 0.5) {
-              transformed.y += waveA * 0.045 + waveB * 0.02;
-            }
-            vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
-          );
+        `uniform float uTime;\nvarying vec3 vWaterWorldPos;\nvarying vec3 vWaterBaseNormal;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 wpTmp = modelMatrix * vec4(position, 1.0);
+          vWaterBaseNormal = normalize(mat3(modelMatrix) * normal);
+          float w1 = sin(wpTmp.x * 1.35 + uTime * 2.15) * cos(wpTmp.z * 1.15 + uTime * 1.75);
+          float w2 = sin((wpTmp.x - wpTmp.z) * 2.25 - uTime * 2.65);
+          if (normal.y > 0.5) {
+            transformed.y += w1 * 0.045 + w2 * 0.022;
+          }
+          vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
 
       shader.fragmentShader =
-        `uniform float uTime;\nvarying vec3 vWaterWorldPos;\n` +
-        shader.fragmentShader.replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          float c1 = sin(vWaterWorldPos.x * 2.8 + uTime * 2.4 + cos(vWaterWorldPos.z * 2.4 - uTime * 1.9));
-          float c2 = cos(vWaterWorldPos.z * 3.1 - uTime * 2.1 + sin(vWaterWorldPos.x * 2.1 + uTime * 1.5));
-          float caustic = smoothstep(0.55, 1.0, (c1 + c2) * 0.5 + 0.35);
-          vec3 deepBlue = vec3(0.012, 0.075, 0.25);
-          vec3 crestCyan = vec3(0.045, 0.22, 0.48);
-          diffuseColor.rgb = mix(deepBlue, crestCyan, caustic * 0.42);`
-        ).replace(
-          '#include <dithering_fragment>',
-          `vec3 viewVec = normalize(cameraPosition - vWaterWorldPos);
-          float fresnel = pow(1.0 - max(abs(viewVec.y), 0.0), 3.0);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.22, 0.42, 0.68), fresnel * 0.26);
-          gl_FragColor.a = clamp(0.80 + fresnel * 0.15, 0.78, 0.96);
-          #include <dithering_fragment>`
-        );
+        `uniform float uTime;\nuniform vec3 uSunDir;\nuniform vec3 uSkyReflect;\nvarying vec3 vWaterWorldPos;\nvarying vec3 vWaterBaseNormal;\n` +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            float c1 = sin(vWaterWorldPos.x * 2.6 + uTime * 2.3 + cos(vWaterWorldPos.z * 2.3 - uTime * 1.8));
+            float c2 = cos(vWaterWorldPos.z * 3.1 - uTime * 2.1 + sin(vWaterWorldPos.x * 2.0 + uTime * 1.5));
+            float caustic = smoothstep(0.52, 1.0, (c1 + c2) * 0.5 + 0.36);
+            vec3 deepOcean = vec3(0.012, 0.075, 0.24);
+            vec3 sunlitShallow = vec3(0.035, 0.22, 0.48);
+            diffuseColor.rgb = mix(deepOcean, sunlitShallow, caustic * 0.46);`
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+            // Analytical multi-wave ripple normal for realistic shader-pack water sparkles
+            float rx = cos(vWaterWorldPos.x * 3.4 + uTime * 2.7) * 0.09 + sin(vWaterWorldPos.z * 5.1 - uTime * 3.2) * 0.06;
+            float rz = sin(vWaterWorldPos.z * 3.8 + uTime * 2.4) * 0.09 + cos(vWaterWorldPos.x * 4.7 + uTime * 2.9) * 0.06;
+            vec3 waveNormal = normalize(vWaterBaseNormal + vec3(rx, 0.0, rz));
+            float ndv = max(dot(viewDirW, waveNormal), 0.0);
+            float fresnel = pow(1.0 - ndv, 3.5);
+            vec3 reflDir = reflect(-viewDirW, waveNormal);
+            float sunSpec = pow(max(dot(reflDir, normalize(uSunDir)), 0.0), 90.0) * max(uSunDir.y * 1.25, 0.14);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflect, fresnel * 0.48);
+            gl_FragColor.rgb += vec3(1.0, 0.93, 0.78) * sunSpec * 0.75;
+            gl_FragColor.a = clamp(0.78 + fresnel * 0.18 + sunSpec * 0.14, 0.78, 0.98);
+            #include <dithering_fragment>`
+          );
     };
   }
 
-  public updateShaders(elapsedSec: number) {
+  public setUnderwaterCulling(isUnderwater: boolean) {
+    const targetSide = isUnderwater ? THREE.DoubleSide : THREE.FrontSide;
+    if (this.waterMaterial.side !== targetSide) {
+      this.waterMaterial.side = targetSide;
+    }
+  }
+
+  public updateShaders(
+    elapsedSec: number,
+    sunDir?: THREE.Vector3,
+    skyHorizonColor?: THREE.Color,
+    windSway: boolean = false
+  ) {
     this.timeUniform.value = elapsedSec;
+    this.windUniform.value = windSway ? 1.0 : 0.0;
+    if (sunDir) this.sunDirUniform.value.copy(sunDir);
+    if (skyHorizonColor) this.skyReflectUniform.value.copy(skyHorizonColor);
   }
 
   public setSeed(seed: number) {
@@ -109,26 +195,76 @@ export class VoxelWorld {
     return `${x},${y},${z}`;
   }
 
+  public clearWorldData() {
+    this.chunks.forEach((c) => c.dispose());
+    this.chunks.clear();
+    this.chunkHashMap.clear();
+    this.modifiedBlocks.clear();
+    this.modHashMap.clear();
+    this.modEntriesByChunk.clear();
+    this.resetFluidSimulation();
+    this.lastStreamCx = 999999;
+    this.lastStreamCz = 999999;
+    this.lastStreamRadius = -1;
+    this.missingChunksCache.length = 0;
+    this.hasPendingMissing = true;
+  }
+
+  public importModifiedBlocks(entries: [string, BlockType][]) {
+    this.modifiedBlocks.clear();
+    this.modHashMap.clear();
+    this.modEntriesByChunk.clear();
+    for (let i = 0; i < entries.length; i++) {
+      const [k, v] = entries[i];
+      this.modifiedBlocks.set(k, v);
+      const parts = k.split(',');
+      if (parts.length === 3) {
+        const bx = Number(parts[0]);
+        const by = Number(parts[1]);
+        const bz = Number(parts[2]);
+        if (by >= 0 && by < CHUNK_HEIGHT) {
+          this.modHashMap.set(blockHash(bx, by, bz), v);
+          this.addChunkModEntry(bx, by, bz, v);
+        }
+      }
+    }
+  }
+
+  private addChunkModEntry(x: number, y: number, z: number, type: BlockType) {
+    const cx = Math.floor(x / CHUNK_SIZE_X);
+    const cz = Math.floor(z / CHUNK_SIZE_Z);
+    const cHash = chunkHash(cx, cz);
+    const lx = ((x % CHUNK_SIZE_X) + CHUNK_SIZE_X) % CHUNK_SIZE_X;
+    const lz = ((z % CHUNK_SIZE_Z) + CHUNK_SIZE_Z) % CHUNK_SIZE_Z;
+    let list = this.modEntriesByChunk.get(cHash);
+    if (!list) {
+      list = [];
+      this.modEntriesByChunk.set(cHash, list);
+    }
+    list.push({ lx, y, lz, type });
+  }
+
   public getBlock(x: number, y: number, z: number): BlockType {
     if (y < 0 || y >= CHUNK_HEIGHT) return BlockType.AIR;
 
-    if (this.modifiedBlocks.size > 0) {
-      const mod = this.modifiedBlocks.get(`${x},${y},${z}`);
+    if (this.modHashMap.size > 0) {
+      const mod = this.modHashMap.get(blockHash(x, y, z));
       if (mod !== undefined) return mod;
     }
 
     const cx = Math.floor(x / CHUNK_SIZE_X);
     const cz = Math.floor(z / CHUNK_SIZE_Z);
-    const chunk = this.chunks.get(`${cx},${cz}`);
+    const chunk = this.chunkHashMap.get(chunkHash(cx, cz));
     if (!chunk) return BlockType.AIR;
 
     const lx = ((x % CHUNK_SIZE_X) + CHUNK_SIZE_X) % CHUNK_SIZE_X;
     const lz = ((z % CHUNK_SIZE_Z) + CHUNK_SIZE_Z) % CHUNK_SIZE_Z;
-    return chunk.getBlock(lx, y, lz);
+    return chunk.blocks[lx + lz * 16 + y * 256] as BlockType;
   }
 
   public resetFluidSimulation() {
     this.fluidQueue.length = 0;
+    this.fluidHead = 0;
     this.fluidQueuedKeys.clear();
     this.fluidAccum = 0;
   }
@@ -141,9 +277,9 @@ export class VoxelWorld {
     spread: number
   ) {
     if (y <= 0 || y >= CHUNK_HEIGHT) return;
-    const key = `${x},${y},${z}`;
+    const key = blockHash(x, y, z);
     if (this.fluidQueuedKeys.has(key)) return;
-    if (this.fluidQueue.length >= 1600) return;
+    if (this.fluidQueue.length - this.fluidHead >= 1600) return;
     this.fluidQueuedKeys.add(key);
     this.fluidQueue.push({ x, y, z, type, spread });
   }
@@ -153,28 +289,29 @@ export class VoxelWorld {
     if (y === 0 && type !== BlockType.BEDROCK) return;
 
     this.modifiedBlocks.set(`${x},${y},${z}`, type);
+    this.modHashMap.set(blockHash(x, y, z), type);
+    this.addChunkModEntry(x, y, z, type);
 
     const cx = Math.floor(x / CHUNK_SIZE_X);
     const cz = Math.floor(z / CHUNK_SIZE_Z);
-    const chunk = this.chunks.get(`${cx},${cz}`);
+    const chunk = this.chunkHashMap.get(chunkHash(cx, cz));
     if (chunk) {
       const lx = ((x % CHUNK_SIZE_X) + CHUNK_SIZE_X) % CHUNK_SIZE_X;
       const lz = ((z % CHUNK_SIZE_Z) + CHUNK_SIZE_Z) % CHUNK_SIZE_Z;
       chunk.setBlock(lx, y, lz, type);
 
-      // Mark adjacent chunk dirty when modifying boundary faces
       if (lx === 0) {
-        const n = this.chunks.get(`${cx - 1},${cz}`);
+        const n = this.chunkHashMap.get(chunkHash(cx - 1, cz));
         if (n) n.isDirty = true;
       } else if (lx === CHUNK_SIZE_X - 1) {
-        const n = this.chunks.get(`${cx + 1},${cz}`);
+        const n = this.chunkHashMap.get(chunkHash(cx + 1, cz));
         if (n) n.isDirty = true;
       }
       if (lz === 0) {
-        const n = this.chunks.get(`${cx},${cz - 1}`);
+        const n = this.chunkHashMap.get(chunkHash(cx, cz - 1));
         if (n) n.isDirty = true;
       } else if (lz === CHUNK_SIZE_Z - 1) {
-        const n = this.chunks.get(`${cx},${cz + 1}`);
+        const n = this.chunkHashMap.get(chunkHash(cx, cz + 1));
         if (n) n.isDirty = true;
       }
     }
@@ -184,7 +321,6 @@ export class VoxelWorld {
     if (y < 0 || y >= CHUNK_HEIGHT) return;
     this.writeBlockOnly(x, y, z, type);
 
-    // Wake up fluid simulation on placed liquid OR any adjacent water/lava when a block is mined/modified
     if (type === BlockType.WATER || type === BlockType.LAVA) {
       this.enqueueFluidCell(x, y, z, type, 0);
     }
@@ -209,21 +345,21 @@ export class VoxelWorld {
   }
 
   /**
-   * Cellular-automata fluid flow: processes a bounded budget per tick so mined blocks
-   * adjacent to rivers/oceans or beneath waterfalls automatically fill smoothly at 60 FPS.
+   * Cellular-automata fluid flow with O(1) ring-head dequeuing and bounded budget.
    */
   public stepFluids(
     dt: number,
     playerPos: THREE.Vector3,
     onLiquidReaction?: (x: number, y: number, z: number, resultBlock: BlockType) => void
   ): boolean {
-    if (this.fluidQueue.length === 0) return false;
+    const pending = this.fluidQueue.length - this.fluidHead;
+    if (pending <= 0) return false;
     this.fluidAccum += dt;
     if (this.fluidAccum < 0.14) return false;
     this.fluidAccum = 0;
     this.fluidTickCount++;
 
-    const budget = Math.min(48, this.fluidQueue.length);
+    const budget = Math.min(48, pending);
     let anyChanged = false;
     const horizDirs: readonly [number, number][] = [
       [1, 0],
@@ -233,8 +369,8 @@ export class VoxelWorld {
     ];
 
     for (let i = 0; i < budget; i++) {
-      const cell = this.fluidQueue.shift()!;
-      const key = `${cell.x},${cell.y},${cell.z}`;
+      const cell = this.fluidQueue[this.fluidHead++];
+      const key = blockHash(cell.x, cell.y, cell.z);
       this.fluidQueuedKeys.delete(key);
 
       if (Math.abs(cell.x - playerPos.x) > 40 || Math.abs(cell.z - playerPos.z) > 40) {
@@ -249,15 +385,13 @@ export class VoxelWorld {
         continue;
       }
 
-      // 1. Flow straight downward into air (or react with opposite fluid below)
-      let belowBlock: BlockType = BlockType.BEDROCK;
       if (cell.y > 1) {
-        belowBlock = this.getBlock(cell.x, cell.y - 1, cell.z);
+        const belowBlock = this.getBlock(cell.x, cell.y - 1, cell.z);
         if (belowBlock === BlockType.AIR) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, cell.type);
           this.enqueueFluidCell(cell.x, cell.y - 1, cell.z, cell.type, 0);
           anyChanged = true;
-          continue; // Falls vertically first before fanning out over empty air
+          continue;
         } else if (cell.type === BlockType.WATER && belowBlock === BlockType.LAVA) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
           onLiquidReaction?.(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
@@ -269,7 +403,6 @@ export class VoxelWorld {
         }
       }
 
-      // 2. Spread horizontally onto supported blocks or across ocean/lake surfaces
       const maxSpread = cell.type === BlockType.LAVA ? 3 : cell.y <= SEA_LEVEL ? 12 : 7;
       if (cell.spread < maxSpread) {
         for (let d = 0; d < 4; d++) {
@@ -292,23 +425,45 @@ export class VoxelWorld {
       }
     }
 
+    // Compact processed prefix cleanly without O(n) Array.shift per item
+    if (this.fluidHead >= this.fluidQueue.length) {
+      this.fluidQueue.length = 0;
+      this.fluidHead = 0;
+    } else if (this.fluidHead > 256) {
+      this.fluidQueue.splice(0, this.fluidHead);
+      this.fluidHead = 0;
+    }
+
     if (anyChanged) {
-      this.rebuildDirtyChunks(4);
+      this.rebuildDirtyChunks(3, 5.0);
     }
     return anyChanged;
   }
 
-  public rebuildDirtyChunks(maxChunks: number = Infinity) {
+  public rebuildDirtyChunks(maxChunks: number = Infinity, timeBudgetMs: number = Infinity) {
     let built = 0;
-    for (const chunk of this.chunks.values()) {
+    const startMs = timeBudgetMs < Infinity ? performance.now() : 0;
+    const getBlockBound = (nx: number, ny: number, nz: number) => this.getBlock(nx, ny, nz);
+
+    for (const chunk of this.chunkHashMap.values()) {
       if (chunk.isDirty) {
+        const nxChunk = this.chunkHashMap.get(chunkHash(chunk.cx - 1, chunk.cz));
+        const pxChunk = this.chunkHashMap.get(chunkHash(chunk.cx + 1, chunk.cz));
+        const nzChunk = this.chunkHashMap.get(chunkHash(chunk.cx, chunk.cz - 1));
+        const pzChunk = this.chunkHashMap.get(chunkHash(chunk.cx, chunk.cz + 1));
+
         chunk.buildMesh(
-          (nx, ny, nz) => this.getBlock(nx, ny, nz),
+          getBlockBound,
           this.solidMaterial,
-          this.waterMaterial
+          this.waterMaterial,
+          nxChunk,
+          pxChunk,
+          nzChunk,
+          pzChunk
         );
         built++;
         if (built >= maxChunks) break;
+        if (timeBudgetMs < Infinity && performance.now() - startMs >= timeBudgetMs) break;
       }
     }
   }
@@ -317,7 +472,6 @@ export class VoxelWorld {
     const chunk = new Chunk(this.scene, cx, cz);
     const wx0 = cx * CHUNK_SIZE_X;
     const wz0 = cz * CHUNK_SIZE_Z;
-    const hasMods = this.modifiedBlocks.size > 0;
 
     for (let lz = 0; lz < CHUNK_SIZE_Z; lz++) {
       for (let lx = 0; lx < CHUNK_SIZE_X; lx++) {
@@ -332,10 +486,14 @@ export class VoxelWorld {
 
         const maxColumnY = Math.max(height, SEA_LEVEL);
         for (let y = 1; y <= maxColumnY && y < CHUNK_HEIGHT; y++) {
-          const bedrockHash = Math.abs(Math.sin(wx * 12.9898 + y * 78.233 + wz * 37.719 + this.seed * 0.01));
-          if (y <= 4 && bedrockHash > y * 0.21) {
-            chunk.setBlock(lx, y, lz, BlockType.BEDROCK);
-          } else if (y < height - 4) {
+          if (y <= 4) {
+            const bedrockHash = Math.abs(Math.sin(wx * 12.9898 + y * 78.233 + wz * 37.719 + this.seed * 0.01));
+            if (bedrockHash > y * 0.21) {
+              chunk.setBlock(lx, y, lz, BlockType.BEDROCK);
+              continue;
+            }
+          }
+          if (y < height - 4) {
             const oreRoll = Math.sin(wx * 11 + y * 7 + wz * 13);
             if (y < 16 && oreRoll > 0.88) {
               chunk.setBlock(lx, y, lz, BlockType.DIAMOND_ORE);
@@ -390,16 +548,15 @@ export class VoxelWorld {
             }
           }
         }
+      }
+    }
 
-        // Re-apply persisted modifications inside newly generated chunk
-        if (hasMods) {
-          for (let y = 1; y < CHUNK_HEIGHT; y++) {
-            const mod = this.modifiedBlocks.get(`${wx},${y},${wz}`);
-            if (mod !== undefined) {
-              chunk.setBlock(lx, y, lz, mod);
-            }
-          }
-        }
+    // Re-apply persisted modifications inside this chunk in O(mods in chunk) instead of 32k lookups
+    const chunkMods = this.modEntriesByChunk.get(chunkHash(cx, cz));
+    if (chunkMods) {
+      for (let i = 0; i < chunkMods.length; i++) {
+        const m = chunkMods[i];
+        chunk.setBlock(m.lx, m.y, m.lz, m.type);
       }
     }
 
@@ -414,10 +571,11 @@ export class VoxelWorld {
       for (let dz = -radius; dz <= radius; dz++) {
         const cx = centerCx + dx;
         const cz = centerCz + dz;
-        const key = `${cx},${cz}`;
-        if (!this.chunks.has(key)) {
+        const cHash = chunkHash(cx, cz);
+        if (!this.chunkHashMap.has(cHash)) {
           const chunk = this.generateChunkData(cx, cz);
-          this.chunks.set(key, chunk);
+          this.chunkHashMap.set(cHash, chunk);
+          this.chunks.set(`${cx},${cz}`, chunk);
         }
       }
     }
@@ -426,45 +584,62 @@ export class VoxelWorld {
   }
 
   /**
-   * Streams up to 2 nearest missing chunks per frame and disposes far chunks
-   * so movement across terrain stays smooth without main-thread frame hitches.
+   * Streams missing chunks within strict per-frame time budgets and unloads far chunks
+   * so exploration stays hitch-free on both desktop and mobile devices.
    */
   public updateChunksAroundPlayer(playerX: number, playerZ: number, radius: number = 3) {
     const centerCx = Math.floor(playerX / CHUNK_SIZE_X);
     const centerCz = Math.floor(playerZ / CHUNK_SIZE_Z);
 
-    // Collect missing chunks within radius sorted nearest-first
-    const missing: { cx: number; cz: number; distSq: number }[] = [];
-    for (let dx = -radius; dx <= radius; dx++) {
-      for (let dz = -radius; dz <= radius; dz++) {
-        const cx = centerCx + dx;
-        const cz = centerCz + dz;
-        const key = `${cx},${cz}`;
-        if (!this.chunks.has(key)) {
-          missing.push({ cx, cz, distSq: dx * dx + dz * dz });
+    const movedChunk =
+      centerCx !== this.lastStreamCx || centerCz !== this.lastStreamCz || radius !== this.lastStreamRadius;
+
+    if (movedChunk || this.hasPendingMissing) {
+      this.lastStreamCx = centerCx;
+      this.lastStreamCz = centerCz;
+      this.lastStreamRadius = radius;
+
+      const missing = this.missingChunksCache;
+      missing.length = 0;
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          const cx = centerCx + dx;
+          const cz = centerCz + dz;
+          if (!this.chunkHashMap.has(chunkHash(cx, cz))) {
+            missing.push({ cx, cz, distSq: dx * dx + dz * dz });
+          }
+        }
+      }
+
+      if (missing.length > 0) {
+        missing.sort((a, b) => a.distSq - b.distSq);
+        const startMs = performance.now();
+        const batch = Math.min(2, missing.length);
+        for (let i = 0; i < batch; i++) {
+          if (i > 0 && performance.now() - startMs > 4.5) break;
+          const { cx, cz } = missing[i];
+          const chunk = this.generateChunkData(cx, cz);
+          this.chunkHashMap.set(chunkHash(cx, cz), chunk);
+          this.chunks.set(`${cx},${cz}`, chunk);
+        }
+        this.hasPendingMissing = true;
+      } else {
+        this.hasPendingMissing = false;
+      }
+
+      if (movedChunk) {
+        const unloadDist = radius + 3;
+        for (const [key, chunk] of this.chunks.entries()) {
+          if (Math.abs(chunk.cx - centerCx) > unloadDist || Math.abs(chunk.cz - centerCz) > unloadDist) {
+            chunk.dispose();
+            this.chunks.delete(key);
+            this.chunkHashMap.delete(chunkHash(chunk.cx, chunk.cz));
+          }
         }
       }
     }
 
-    if (missing.length > 0) {
-      missing.sort((a, b) => a.distSq - b.distSq);
-      const batch = Math.min(2, missing.length);
-      for (let i = 0; i < batch; i++) {
-        const { cx, cz } = missing[i];
-        const chunk = this.generateChunkData(cx, cz);
-        this.chunks.set(`${cx},${cz}`, chunk);
-      }
-      this.rebuildDirtyChunks(3);
-    }
-
-    // Unload distant chunks beyond radius + 3
-    const unloadDist = radius + 3;
-    for (const [key, chunk] of this.chunks.entries()) {
-      if (Math.abs(chunk.cx - centerCx) > unloadDist || Math.abs(chunk.cz - centerCz) > unloadDist) {
-        chunk.dispose();
-        this.chunks.delete(key);
-      }
-    }
+    this.rebuildDirtyChunks(2, 5.5);
   }
 
   public findHighestSolidY(x: number, z: number): number {

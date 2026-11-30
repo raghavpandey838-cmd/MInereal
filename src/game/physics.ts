@@ -37,6 +37,20 @@ export interface MoveResult {
 
 const EPS = 0.0005;
 
+const BLOCK_SOLID_LUT = new Uint8Array(256);
+for (const key of Object.keys(BLOCK_DEFS)) {
+  const id = Number(key);
+  const def = BLOCK_DEFS[id as BlockType];
+  if (def && def.isSolid && id >= 0 && id < 256) {
+    BLOCK_SOLID_LUT[id] = 1;
+  }
+}
+
+const SCRATCH_GROUND_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+const SCRATCH_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+const SCRATCH_STEP_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+const SCRATCH_PROBE_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+
 export function getBlockMaterialName(block: BlockType): string {
   switch (block) {
     case BlockType.WATER:
@@ -107,9 +121,7 @@ export class PhysicsEngine {
   public static SWIM_SPEED = 3.6;
 
   public static isSolidBlock(world: VoxelWorld, x: number, y: number, z: number): boolean {
-    const block = world.getBlock(x, y, z);
-    const def = BLOCK_DEFS[block];
-    return !!(def && def.isSolid);
+    return BLOCK_SOLID_LUT[world.getBlock(x, y, z)] === 1;
   }
 
   public static isWaterBlock(world: VoxelWorld, x: number, y: number, z: number): boolean {
@@ -127,7 +139,7 @@ export class PhysicsEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (this.isSolidBlock(world, x, y, z)) {
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] === 1) {
             return true;
           }
         }
@@ -137,15 +149,13 @@ export class PhysicsEngine {
   }
 
   private static hasSupportAt(world: VoxelWorld, px: number, py: number, pz: number, halfWidth: number): boolean {
-    const probe: AABB = {
-      minX: px - halfWidth + 0.05,
-      maxX: px + halfWidth - 0.05,
-      minY: py - 0.85,
-      maxY: py - 0.02,
-      minZ: pz - halfWidth + 0.05,
-      maxZ: pz + halfWidth - 0.05,
-    };
-    return this.checkCollision(world, probe);
+    SCRATCH_PROBE_BOX.minX = px - halfWidth + 0.05;
+    SCRATCH_PROBE_BOX.maxX = px + halfWidth - 0.05;
+    SCRATCH_PROBE_BOX.minY = py - 0.85;
+    SCRATCH_PROBE_BOX.maxY = py - 0.02;
+    SCRATCH_PROBE_BOX.minZ = pz - halfWidth + 0.05;
+    SCRATCH_PROBE_BOX.maxZ = pz + halfWidth - 0.05;
+    return this.checkCollision(world, SCRATCH_PROBE_BOX);
   }
 
   private static findHighestFloorY(world: VoxelWorld, box: AABB): number {
@@ -278,15 +288,16 @@ export class PhysicsEngine {
     let impactVy = 0;
 
     // Initial ground probe before horizontal moves (used by sneakEdgeGuard)
-    const startGroundBox: AABB = {
-      minX: pos.x - halfWidth + 0.04,
-      maxX: pos.x + halfWidth - 0.04,
-      minY: pos.y - 0.06,
-      maxY: pos.y,
-      minZ: pos.z - halfWidth + 0.04,
-      maxZ: pos.z + halfWidth - 0.04,
-    };
-    const wasGrounded = this.checkCollision(world, startGroundBox);
+    let wasGrounded = false;
+    if (sneakEdgeGuard) {
+      SCRATCH_GROUND_BOX.minX = pos.x - halfWidth + 0.04;
+      SCRATCH_GROUND_BOX.maxX = pos.x + halfWidth - 0.04;
+      SCRATCH_GROUND_BOX.minY = pos.y - 0.06;
+      SCRATCH_GROUND_BOX.maxY = pos.y;
+      SCRATCH_GROUND_BOX.minZ = pos.z - halfWidth + 0.04;
+      SCRATCH_GROUND_BOX.maxZ = pos.z + halfWidth - 0.04;
+      wasGrounded = this.checkCollision(world, SCRATCH_GROUND_BOX);
+    }
 
     const totalDx = vel.x * dt;
     const totalDy = vel.y * dt;
@@ -299,7 +310,7 @@ export class PhysicsEngine {
     const stepDz = totalDz / subSteps;
     const stepHeight = canStep ? 0.55 : 0.0;
 
-    const box: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+    const box = SCRATCH_BOX;
 
     for (let s = 0; s < subSteps; s++) {
       // --- 1. Y AXIS ---
@@ -343,15 +354,13 @@ export class PhysicsEngine {
           if (this.checkCollision(world, box)) {
             let stepped = false;
             if (canStep && isGrounded && stepHeight > 0) {
-              const stepBoxX: AABB = {
-                minX: box.minX,
-                maxX: box.maxX,
-                minY: pos.y + stepHeight,
-                maxY: pos.y + height + stepHeight,
-                minZ: box.minZ,
-                maxZ: box.maxZ,
-              };
-              if (!this.checkCollision(world, stepBoxX)) {
+              SCRATCH_STEP_BOX.minX = box.minX;
+              SCRATCH_STEP_BOX.maxX = box.maxX;
+              SCRATCH_STEP_BOX.minY = pos.y + stepHeight;
+              SCRATCH_STEP_BOX.maxY = pos.y + height + stepHeight;
+              SCRATCH_STEP_BOX.minZ = box.minZ;
+              SCRATCH_STEP_BOX.maxZ = box.maxZ;
+              if (!this.checkCollision(world, SCRATCH_STEP_BOX)) {
                 pos.y += stepHeight;
                 pos.x += stepDx;
                 stepped = true;
@@ -386,15 +395,13 @@ export class PhysicsEngine {
           if (this.checkCollision(world, box)) {
             let stepped = false;
             if (canStep && isGrounded && stepHeight > 0) {
-              const stepBoxZ: AABB = {
-                minX: box.minX,
-                maxX: box.maxX,
-                minY: pos.y + stepHeight,
-                maxY: pos.y + height + stepHeight,
-                minZ: box.minZ,
-                maxZ: box.maxZ,
-              };
-              if (!this.checkCollision(world, stepBoxZ)) {
+              SCRATCH_STEP_BOX.minX = box.minX;
+              SCRATCH_STEP_BOX.maxX = box.maxX;
+              SCRATCH_STEP_BOX.minY = pos.y + stepHeight;
+              SCRATCH_STEP_BOX.maxY = pos.y + height + stepHeight;
+              SCRATCH_STEP_BOX.minZ = box.minZ;
+              SCRATCH_STEP_BOX.maxZ = box.maxZ;
+              if (!this.checkCollision(world, SCRATCH_STEP_BOX)) {
                 pos.y += stepHeight;
                 pos.z += stepDz;
                 stepped = true;

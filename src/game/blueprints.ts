@@ -1003,6 +1003,63 @@ export const STRUCTURES: StructureTemplate[] = [
       return blocks;
     },
   },
+  {
+    id: 'boss_arena',
+    name: 'Obsidian Boss Colosseum',
+    description: '17x17 dark obsidian combat arena with 4 glowing crystal pillars, soul lanterns & central dais.',
+    icon: '🏟️',
+    width: 17,
+    height: 11,
+    depth: 17,
+    generate: () => {
+      const blocks: StructureBlock[] = [];
+      const r = 8;
+      const cx = 8;
+      const cz = 8;
+
+      for (let x = 0; x < 17; x++) {
+        for (let z = 0; z < 17; z++) {
+          const dist = Math.hypot(x - cx, z - cz);
+          if (dist <= r + 0.4) {
+            const isRim = dist >= r - 0.9;
+            const isCenter = dist <= 2.4;
+            blocks.push({
+              dx: x,
+              dy: 0,
+              dz: z,
+              type: isCenter ? BlockType.GOLD_BLOCK : isRim ? BlockType.OBSIDIAN : BlockType.STONE_BRICKS,
+            });
+            for (let clearY = 1; clearY <= 7; clearY++) {
+              blocks.push({ dx: x, dy: clearY, dz: z, type: BlockType.AIR });
+            }
+            if (isRim) {
+              blocks.push({ dx: x, dy: 1, dz: z, type: BlockType.OBSIDIAN });
+              if ((x + z) % 2 === 0) {
+                blocks.push({ dx: x, dy: 2, dz: z, type: BlockType.SOUL_LANTERN });
+              }
+            }
+          }
+        }
+      }
+
+      // 4 Obsidian & Sea Lantern Dragon Crystal Towers
+      const towers = [
+        [3, 3],
+        [13, 3],
+        [3, 13],
+        [13, 13],
+      ];
+      for (const [tx, tz] of towers) {
+        for (let y = 1; y <= 8; y++) {
+          blocks.push({ dx: tx, dy: y, dz: tz, type: BlockType.OBSIDIAN });
+        }
+        blocks.push({ dx: tx, dy: 9, dz: tz, type: BlockType.SEA_LANTERN });
+        blocks.push({ dx: tx, dy: 10, dz: tz, type: BlockType.GLOWSTONE });
+      }
+
+      return blocks;
+    },
+  },
 ];
 
 // Spawns a structure into the world with history recorded for undo

@@ -4,16 +4,19 @@
  */
 
 import * as THREE from 'three';
-import { MobEntity, ArrowEntity, EnderPearlEntity, DragonFireballEntity, GameMode, BlockType } from './types';
+import { MobEntity, MobType, ArrowEntity, EnderPearlEntity, DragonFireballEntity, GameMode, BlockType } from './types';
 import { VoxelWorld } from './world';
 import { PhysicsEngine } from './physics';
 
 interface ParticleItem {
-  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
   vx: number;
   vy: number;
   vz: number;
   life: number;
+  color: THREE.Color;
 }
 
 interface PrimedTNT {
@@ -38,45 +41,122 @@ interface FallingBlock {
   mesh: THREE.Mesh;
 }
 
+interface TransientFX {
+  obj: THREE.Object3D;
+  life: number;
+  maxLife: number;
+}
+
+const MAX_PARTICLES = 128;
 const PARTICLE_GEOM = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+const PARTICLE_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff });
 const ARROW_GEOM = new THREE.CylinderGeometry(0.032, 0.032, 0.7);
+const ARROW_PLAYER_MAT = new THREE.MeshStandardMaterial({ color: 0xa16207, roughness: 0.6, metalness: 0.2 });
+const ARROW_MOB_MAT = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.6, metalness: 0.2 });
 const PEARL_GEOM = new THREE.SphereGeometry(0.18, 8, 8);
+const PEARL_MAT = new THREE.MeshStandardMaterial({
+  color: 0x059669,
+  emissive: 0x064e3b,
+  roughness: 0.2,
+  metalness: 0.3,
+});
+const FIREBALL_GEOM = new THREE.SphereGeometry(0.32, 8, 8);
+const DRAGON_FIREBALL_MAT = new THREE.MeshStandardMaterial({
+  color: 0xd946ef,
+  emissive: 0xa21caf,
+  emissiveIntensity: 2.0,
+  roughness: 0.2,
+});
+const WITHER_SKULL_MAT = new THREE.MeshStandardMaterial({
+  color: 0x1e293b,
+  emissive: 0x38bdf8,
+  emissiveIntensity: 1.5,
+  roughness: 0.35,
+});
+const PLAYER_FIREBALL_MAT = new THREE.MeshStandardMaterial({
+  color: 0xf97316,
+  emissive: 0xea580c,
+  emissiveIntensity: 2.2,
+  roughness: 0.2,
+});
+const SONIC_BOOM_GEOM = new THREE.TorusGeometry(0.55, 0.11, 6, 14);
+const SONIC_BOOM_MAT = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.9 });
 const TNT_GEOM = new THREE.BoxGeometry(0.98, 0.98, 0.98);
+const TNT_MAT_RED = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.7 });
+const TNT_MAT_FLASH = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x991b1b, roughness: 0.7 });
 const FALL_BLOCK_GEOM = new THREE.BoxGeometry(0.98, 0.98, 0.98);
+const SAND_FALL_MAT = new THREE.MeshStandardMaterial({ color: 0xe3d6a3, roughness: 0.92 });
+const GRAVEL_FALL_MAT = new THREE.MeshStandardMaterial({ color: 0x777271, roughness: 0.92 });
+const LIGHTNING_MAT = new THREE.MeshBasicMaterial({ color: 0x99f6e4 });
+const GRAPPLE_MAT = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 export class EntityManager {
   public scene: THREE.Scene;
   public mobs: Map<
     string,
-    { entity: MobEntity; mesh: THREE.Group; hurtTimer: number; walkPhase: number; wasInWater: boolean }
+    {
+      entity: MobEntity;
+      mesh: THREE.Group;
+      hurtTimer: number;
+      walkPhase: number;
+      wasInWater: boolean;
+      legL: THREE.Object3D | null;
+      legR: THREE.Object3D | null;
+      wingL: THREE.Object3D | null;
+      wingR: THREE.Object3D | null;
+      armL: THREE.Object3D | null;
+      armR: THREE.Object3D | null;
+      halo: THREE.Object3D | null;
+    }
   > = new Map();
   public arrows: Map<string, { entity: ArrowEntity; mesh: THREE.Mesh }> = new Map();
   public enderPearls: Map<string, { entity: EnderPearlEntity; mesh: THREE.Mesh }> = new Map();
   public fireballs: Map<string, { entity: DragonFireballEntity; mesh: THREE.Mesh }> = new Map();
   public primedTNTs: Map<string, PrimedTNT> = new Map();
   public fallingBlocks: Map<string, FallingBlock> = new Map();
-  public particles: THREE.Group;
+  private transientFX: TransientFX[] = [];
+  public particlePoolMesh: THREE.InstancedMesh;
   private activeParticles: ParticleItem[] = [];
-  private particleMaterials: Map<string, THREE.MeshBasicMaterial> = new Map();
+  private particleColors: Map<string, THREE.Color> = new Map();
+  private particleDummy = new THREE.Object3D();
   private scratchPos = new THREE.Vector3();
   private scratchVel = new THREE.Vector3();
   private scratchDir = new THREE.Vector3();
+  private scratchKb = new THREE.Vector3();
+  private scratchAim = new THREE.Vector3();
   public onDragonDefeated?: () => void;
+  public onBossDefeated?: (type: MobType, x: number, y: number, z: number) => void;
   public onExplosion?: (x: number, y: number, z: number) => void;
   public onSplash?: (x: number, y: number, z: number, intensity: number) => void;
   public onMobSound?: (type: MobEntity['type']) => void;
+  public onSonicBoom?: () => void;
+  public onFireballShoot?: () => void;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-    this.particles = new THREE.Group();
-    this.scene.add(this.particles);
+    this.particlePoolMesh = new THREE.InstancedMesh(PARTICLE_GEOM, PARTICLE_MAT, MAX_PARTICLES);
+    this.particlePoolMesh.count = 0;
+    this.particlePoolMesh.frustumCulled = false;
+    this.particlePoolMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.particlePoolMesh);
   }
 
   public spawnMob(type: MobEntity['type'], x: number, y: number, z: number): MobEntity {
     const id = Math.random().toString(36).substring(2, 9);
-    const isHostile = ['zombie', 'skeleton', 'creeper', 'spider', 'enderman', 'ender_dragon'].includes(type);
-    const maxHealth = type === 'ender_dragon' ? 200 : type === 'enderman' ? 40 : 20;
+    const isHostile = ['zombie', 'skeleton', 'creeper', 'spider', 'enderman', 'ender_dragon', 'wither', 'warden'].includes(type);
+    const maxHealth =
+      type === 'wither'
+        ? 300
+        : type === 'warden'
+        ? 260
+        : type === 'ender_dragon'
+        ? 200
+        : type === 'iron_golem'
+        ? 120
+        : type === 'enderman'
+        ? 40
+        : 20;
 
     const entity: MobEntity = {
       id,
@@ -100,7 +180,20 @@ export class EntityManager {
     mesh.position.set(x, y, z);
     this.scene.add(mesh);
 
-    this.mobs.set(id, { entity, mesh, hurtTimer: 0, walkPhase: Math.random() * 6, wasInWater: false });
+    this.mobs.set(id, {
+      entity,
+      mesh,
+      hurtTimer: 0,
+      walkPhase: Math.random() * 6,
+      wasInWater: false,
+      legL: mesh.getObjectByName('legL') || null,
+      legR: mesh.getObjectByName('legR') || null,
+      wingL: mesh.getObjectByName('wingL') || null,
+      wingR: mesh.getObjectByName('wingR') || null,
+      armL: mesh.getObjectByName('armL') || null,
+      armR: mesh.getObjectByName('armR') || null,
+      halo: mesh.getObjectByName('halo') || null,
+    });
     return entity;
   }
 
@@ -131,6 +224,101 @@ export class EntityManager {
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 3.2), darkMat);
       tail.position.set(0, 0, -3.2);
       group.add(head, snout, eyeL, eyeR, body, crest, wingL, wingR, tail);
+    } else if (type === 'wither') {
+      const darkBone = new THREE.MeshStandardMaterial({ color: 0x18181f, roughness: 0.45, metalness: 0.35 });
+      const ribMat = new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.5, metalness: 0.4 });
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 1.8 });
+      const spine = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.1, 0.45), darkBone);
+      spine.position.set(0, 1.1, 0);
+      const shoulders = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.38, 0.48), ribMat);
+      shoulders.position.set(0, 2.0, 0);
+      for (let r = 0; r < 3; r++) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.18, 0.4), ribMat);
+        rib.position.set(0, 0.8 + r * 0.4, 0);
+        group.add(rib);
+      }
+      const centerHead = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 0.85), darkBone);
+      centerHead.position.set(0, 2.55, 0.12);
+      const leftHead = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), darkBone);
+      leftHead.position.set(-0.98, 2.35, 0.08);
+      const rightHead = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), darkBone);
+      rightHead.position.set(0.98, 2.35, 0.08);
+      const eyeC = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 0.06), eyeMat);
+      eyeC.position.set(0, 2.6, 0.56);
+      const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.06), eyeMat);
+      eyeL.position.set(-0.98, 2.4, 0.4);
+      const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.06), eyeMat);
+      eyeR.position.set(0.98, 2.4, 0.4);
+      const halo = new THREE.Group();
+      halo.name = 'halo';
+      halo.position.set(0, 1.4, 0);
+      for (let s = 0; s < 4; s++) {
+        const shard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.75, 0.22), eyeMat);
+        const ang = (s / 4) * Math.PI * 2;
+        shard.position.set(Math.cos(ang) * 1.65, 0, Math.sin(ang) * 1.65);
+        halo.add(shard);
+      }
+      group.add(spine, shoulders, centerHead, leftHead, rightHead, eyeC, eyeL, eyeR, halo);
+    } else if (type === 'warden') {
+      const sculkMat = new THREE.MeshStandardMaterial({ color: 0x0b1f29, roughness: 0.72, metalness: 0.18 });
+      const boneMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.45 });
+      const glowMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x0891b2, emissiveIntensity: 1.7 });
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.86, 0.78), sculkMat);
+      head.position.set(0, 2.45, 0);
+      const hornL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.65, 0.18), glowMat);
+      hornL.position.set(-0.62, 2.85, 0);
+      hornL.rotation.z = 0.28;
+      const hornR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.65, 0.18), glowMat);
+      hornR.position.set(0.62, 2.85, 0);
+      hornR.rotation.z = -0.28;
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.18, 0.72), sculkMat);
+      torso.position.set(0, 1.48, 0);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.54, 0.76), glowMat);
+      core.position.set(0, 1.52, 0.02);
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.14, 0.75), boneMat);
+      rib.position.set(0, 1.85, 0);
+      const armL = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.25, 0.36), sculkMat);
+      armL.position.set(-0.82, 1.4, 0.1);
+      armL.name = 'armL';
+      const armR = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.25, 0.36), sculkMat);
+      armR.position.set(0.82, 1.4, 0.1);
+      armR.name = 'armR';
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.88, 0.45), sculkMat);
+      legL.position.set(-0.32, 0.44, 0);
+      legL.name = 'legL';
+      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.88, 0.45), sculkMat);
+      legR.position.set(0.32, 0.44, 0);
+      legR.name = 'legR';
+      group.add(head, hornL, hornR, torso, core, rib, armL, armR, legL, legR);
+    } else if (type === 'iron_golem') {
+      const ironMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.45, metalness: 0.42 });
+      const vineMat = new THREE.MeshStandardMaterial({ color: 0x3f7a24, roughness: 0.85 });
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xb91c1c, emissiveIntensity: 1.0 });
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.55), ironMat);
+      head.position.set(0, 2.38, 0.06);
+      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), ironMat);
+      nose.position.set(0, 2.24, 0.38);
+      const eyes = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.09, 0.05), eyeMat);
+      eyes.position.set(0, 2.42, 0.34);
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.96, 0.66), ironMat);
+      torso.position.set(0, 1.62, 0);
+      const waist = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.36, 0.48), ironMat);
+      waist.position.set(0, 1.02, 0);
+      const vine = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.22, 0.68), vineMat);
+      vine.position.set(0, 1.72, 0);
+      const armL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.32, 0.32), ironMat);
+      armL.position.set(-0.74, 1.36, 0);
+      armL.name = 'armL';
+      const armR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.32, 0.32), ironMat);
+      armR.position.set(0.74, 1.36, 0);
+      armR.name = 'armR';
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.88, 0.38), ironMat);
+      legL.position.set(-0.28, 0.44, 0);
+      legL.name = 'legL';
+      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.88, 0.38), ironMat);
+      legR.position.set(0.28, 0.44, 0);
+      legR.name = 'legR';
+      group.add(head, nose, eyes, torso, waist, vine, armL, armR, legL, legR);
     } else if (type === 'enderman') {
       const darkMat = new THREE.MeshStandardMaterial({ color: 0x15151a, roughness: 0.78 });
       const eyeMat = new THREE.MeshStandardMaterial({ color: 0xe879f9, emissive: 0xc026d3, emissiveIntensity: 1.5 });
@@ -270,6 +458,8 @@ export class EntityManager {
     this.mobs.clear();
     this.arrows.forEach(({ mesh }) => this.scene.remove(mesh));
     this.arrows.clear();
+    this.fireballs.forEach(({ mesh }) => this.scene.remove(mesh));
+    this.fireballs.clear();
     this.primedTNTs.forEach((t) => this.scene.remove(t.mesh));
     this.primedTNTs.clear();
     this.fallingBlocks.forEach((f) => this.scene.remove(f.mesh));
@@ -294,6 +484,10 @@ export class EntityManager {
       const safe = world.findSafeDryLandSpawn(sx, sz);
       this.spawnMob(type, safe.x + 0.5, safe.y + 0.1, safe.z + 0.5);
     });
+
+    // Spawn a friendly Iron Golem guardian near spawn village area
+    const golemSpot = world.findSafeDryLandSpawn(px + 6, pz + 6);
+    this.spawnMob('iron_golem', golemSpot.x + 0.5, golemSpot.y + 0.1, golemSpot.z + 0.5);
   }
 
   public spawnFallingBlock(world: VoxelWorld, bx: number, by: number, bz: number, blockType: BlockType) {
@@ -305,10 +499,7 @@ export class EntityManager {
     world.rebuildDirtyChunks();
 
     const id = Math.random().toString(36).substring(2, 9);
-    const mat = new THREE.MeshStandardMaterial({
-      color: blockType === BlockType.SAND ? 0xe3d6a3 : 0x777271,
-      roughness: 0.92,
-    });
+    const mat = blockType === BlockType.SAND ? SAND_FALL_MAT : GRAVEL_FALL_MAT;
     const mesh = new THREE.Mesh(FALL_BLOCK_GEOM, mat);
     mesh.position.set(bx + 0.5, by + 0.5, bz + 0.5);
     mesh.castShadow = true;
@@ -327,9 +518,10 @@ export class EntityManager {
     entry.hurtTimer = 0.2;
 
     if (knockDir) {
-      entity.vx += knockDir.x * 7.5;
-      entity.vz += knockDir.z * 7.5;
-      entity.vy = Math.max(entity.vy, 4.6);
+      const kbScale = entity.type === 'iron_golem' || entity.type === 'warden' || entity.type === 'wither' ? 3.5 : 7.5;
+      entity.vx += knockDir.x * kbScale;
+      entity.vz += knockDir.z * kbScale;
+      entity.vy = Math.max(entity.vy, entity.type === 'wither' || entity.type === 'ender_dragon' ? 1.5 : 4.6);
     }
 
     this.spawnParticleBurst(entity.x, entity.y + 0.9, entity.z, '#ef4444', 10);
@@ -338,6 +530,10 @@ export class EntityManager {
       if (entity.type === 'ender_dragon' && this.onDragonDefeated) {
         this.onDragonDefeated();
       }
+      if ((entity.type === 'ender_dragon' || entity.type === 'wither' || entity.type === 'warden') && this.onBossDefeated) {
+        this.onBossDefeated(entity.type, entity.x, entity.y, entity.z);
+      }
+      this.spawnParticleBurst(entity.x, entity.y + 1.2, entity.z, '#facc15', 18);
       this.scene.remove(mesh);
       this.mobs.delete(id);
       return true;
@@ -350,8 +546,7 @@ export class EntityManager {
     world.rebuildDirtyChunks();
 
     const id = Math.random().toString(36).substring(2, 9);
-    const mat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7 });
-    const mesh = new THREE.Mesh(TNT_GEOM, mat);
+    const mesh = new THREE.Mesh(TNT_GEOM, TNT_MAT_RED);
     mesh.position.set(bx + 0.5, by + 0.5, bz + 0.5);
     mesh.castShadow = true;
     this.scene.add(mesh);
@@ -384,12 +579,7 @@ export class EntityManager {
       lifetime: 6.0,
     };
 
-    const mat = new THREE.MeshStandardMaterial({
-      color: fromPlayer ? 0xa16207 : 0xe5e5e5,
-      roughness: 0.6,
-      metalness: 0.2,
-    });
-    const mesh = new THREE.Mesh(ARROW_GEOM, mat);
+    const mesh = new THREE.Mesh(ARROW_GEOM, fromPlayer ? ARROW_PLAYER_MAT : ARROW_MOB_MAT);
     mesh.position.copy(origin);
     this.scratchDir.set(arrow.vx, arrow.vy, arrow.vz).normalize();
     mesh.quaternion.setFromUnitVectors(UP_AXIS, this.scratchDir);
@@ -413,16 +603,126 @@ export class EntityManager {
       onLand,
     };
 
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x059669,
-      emissive: 0x064e3b,
-      roughness: 0.2,
-      metalness: 0.3,
-    });
-    const mesh = new THREE.Mesh(PEARL_GEOM, mat);
+    const mesh = new THREE.Mesh(PEARL_GEOM, PEARL_MAT);
     mesh.position.copy(origin);
     this.scene.add(mesh);
     this.enderPearls.set(id, { entity: pearl, mesh });
+  }
+
+  public spawnFireball(
+    kind: DragonFireballEntity['kind'],
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    fromPlayer: boolean = false
+  ) {
+    const id = Math.random().toString(36).substring(2, 9);
+    const speed =
+      kind === 'sonic_boom' ? 32.0 : kind === 'player_fireball' ? 28.0 : kind === 'wither_skull' ? 22.0 : 18.0;
+    const fb: DragonFireballEntity = {
+      id,
+      kind,
+      fromPlayer,
+      x: origin.x,
+      y: origin.y,
+      z: origin.z,
+      vx: dir.x * speed,
+      vy: dir.y * speed,
+      vz: dir.z * speed,
+      radius: kind === 'sonic_boom' ? 0 : kind === 'player_fireball' ? 2.6 : kind === 'wither_skull' ? 2.4 : 2.8,
+      damage: kind === 'player_fireball' ? 22 : kind === 'sonic_boom' ? 10 : 8,
+      lifetime: 5.0,
+    };
+
+    const geom = kind === 'sonic_boom' ? SONIC_BOOM_GEOM : FIREBALL_GEOM;
+    const mat =
+      kind === 'sonic_boom'
+        ? SONIC_BOOM_MAT
+        : kind === 'player_fireball'
+        ? PLAYER_FIREBALL_MAT
+        : kind === 'wither_skull'
+        ? WITHER_SKULL_MAT
+        : DRAGON_FIREBALL_MAT;
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.copy(origin);
+    if (kind === 'sonic_boom') {
+      mesh.lookAt(origin.x + dir.x, origin.y + dir.y, origin.z + dir.z);
+    }
+    this.scene.add(mesh);
+    this.fireballs.set(id, { entity: fb, mesh });
+    if (kind === 'sonic_boom') this.onSonicBoom?.();
+    else this.onFireballShoot?.();
+  }
+
+  public spawnLightningBolt(
+    world: VoxelWorld,
+    tx: number,
+    ty: number,
+    tz: number,
+    playerPos: THREE.Vector3,
+    onPlayerDamage: (dmg: number, kb?: THREE.Vector3) => void
+  ) {
+    const boltGroup = new THREE.Group();
+    const topY = ty + 28;
+    const segments = 7;
+    let curX = tx;
+    let curZ = tz;
+    for (let i = 0; i < segments; i++) {
+      const y0 = topY - (i / segments) * 28;
+      const y1 = topY - ((i + 1) / segments) * 28;
+      const nextX = i === segments - 1 ? tx : tx + (Math.random() - 0.5) * 2.4;
+      const nextZ = i === segments - 1 ? tz : tz + (Math.random() - 0.5) * 2.4;
+      const midX = (curX + nextX) * 0.5;
+      const midY = (y0 + y1) * 0.5;
+      const midZ = (curZ + nextZ) * 0.5;
+      const segLen = Math.hypot(nextX - curX, y1 - y0, nextZ - curZ);
+      const segGeom = new THREE.BoxGeometry(0.24, segLen, 0.24);
+      const segMesh = new THREE.Mesh(segGeom, LIGHTNING_MAT);
+      segMesh.position.set(midX, midY, midZ);
+      this.scratchDir.set(nextX - curX, y1 - y0, nextZ - curZ).normalize();
+      segMesh.quaternion.setFromUnitVectors(UP_AXIS, this.scratchDir);
+      boltGroup.add(segMesh);
+      curX = nextX;
+      curZ = nextZ;
+    }
+    this.scene.add(boltGroup);
+    this.transientFX.push({ obj: boltGroup, life: 0.26, maxLife: 0.26 });
+
+    this.spawnParticleBurst(tx, ty + 0.5, tz, '#67e8f9', 22);
+
+    // Shock nearby hostile/target mobs without hurting friendly Iron Golems
+    const hitTargets: { id: string; dir: THREE.Vector3 }[] = [];
+    this.mobs.forEach(({ entity }, id) => {
+      if (entity.type === 'iron_golem') return;
+      const d = Math.hypot(entity.x - tx, entity.y - ty, entity.z - tz);
+      if (d < 5.2) {
+        hitTargets.push({
+          id,
+          dir: new THREE.Vector3(entity.x - tx, 1, entity.z - tz).normalize(),
+        });
+      }
+    });
+    for (const h of hitTargets) {
+      this.damageMob(h.id, 22, h.dir);
+    }
+
+    // Small surface scorch blast only if non-bedrock and far enough from player
+    const distP = Math.hypot(playerPos.x - tx, playerPos.y - ty, playerPos.z - tz);
+    if (distP > 3.0) {
+      const hitBlock = world.getBlock(Math.floor(tx), Math.floor(ty), Math.floor(tz));
+      if (hitBlock === BlockType.TNT) {
+        this.igniteTNT(world, Math.floor(tx), Math.floor(ty), Math.floor(tz));
+      }
+    } else if (distP < 2.2) {
+      onPlayerDamage(4);
+    }
+  }
+
+  public spawnGrappleBeam(start: THREE.Vector3, end: THREE.Vector3) {
+    const geom = new THREE.BufferGeometry().setFromPoints([start.clone(), end.clone()]);
+    const line = new THREE.Line(geom, GRAPPLE_MAT);
+    this.scene.add(line);
+    this.transientFX.push({ obj: line, life: 0.3, maxLife: 0.3 });
+    this.spawnParticleBurst(end.x, end.y, end.z, '#38bdf8', 10);
   }
 
   public updateMobs(
@@ -433,6 +733,20 @@ export class EntityManager {
     isHostileAllowed: boolean = true
   ) {
     this.updateParticles(dt);
+
+    // Update short-lived 3D beam FX (lightning bolts, grapple lines)
+    for (let i = this.transientFX.length - 1; i >= 0; i--) {
+      const fx = this.transientFX[i];
+      fx.life -= dt;
+      if (fx.life <= 0) {
+        this.scene.remove(fx.obj);
+        fx.obj.traverse((c) => {
+          const m = c as THREE.Mesh | THREE.Line;
+          if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose();
+        });
+        this.transientFX.splice(i, 1);
+      }
+    }
 
     // Update Falling Sand & Gravel blocks under real gravity
     this.fallingBlocks.forEach((fb, id) => {
@@ -445,7 +759,6 @@ export class EntityManager {
         world.rebuildDirtyChunks();
         this.spawnParticleBurst(fb.x, settleY + 0.2, fb.z, '#d6cbb0', 5);
         this.scene.remove(fb.mesh);
-        (fb.mesh.material as THREE.Material).dispose();
         this.fallingBlocks.delete(id);
       } else {
         fb.mesh.position.set(fb.x, fb.y + 0.5, fb.z);
@@ -468,14 +781,11 @@ export class EntityManager {
 
       tnt.mesh.position.set(tnt.x, tnt.y + 0.49, tnt.z);
       const flash = Math.floor(tnt.fuse * 10) % 2 === 0;
-      const m = tnt.mesh.material as THREE.MeshStandardMaterial;
-      m.color.setHex(flash ? 0xffffff : 0xdc2626);
-      m.emissive.setHex(flash ? 0x991b1b : 0x000000);
+      tnt.mesh.material = flash ? TNT_MAT_FLASH : TNT_MAT_RED;
 
       if (tnt.fuse <= 0) {
         this.explodeAt(world, tnt.x, tnt.y + 0.5, tnt.z, 4.2, playerPos, onPlayerDamage);
         this.scene.remove(tnt.mesh);
-        (tnt.mesh.material as THREE.Material).dispose();
         this.primedTNTs.delete(id);
       }
     });
@@ -487,7 +797,7 @@ export class EntityManager {
       if (entry.hurtTimer > 0) {
         entry.hurtTimer = Math.max(0, entry.hurtTimer - dt);
         mesh.scale.setScalar(1 + entry.hurtTimer * 0.35);
-      } else {
+      } else if (mesh.scale.x !== 1) {
         mesh.scale.setScalar(1);
       }
 
@@ -496,10 +806,12 @@ export class EntityManager {
         const dx = playerPos.x - entity.x;
         const dz = playerPos.z - entity.z;
         const dist = Math.sqrt(dx * dx + dz * dz);
+        // Swoop / circle around player and fire dragon fireballs
+        const orbitYaw = Math.atan2(dx, dz) + (dist < 14 ? 0.85 : 0);
         entity.yaw = Math.atan2(dx, dz);
-        entity.vx = Math.sin(entity.yaw) * 8.0;
-        entity.vz = Math.cos(entity.yaw) * 8.0;
-        entity.vy = (playerPos.y + 11 - entity.y) * 0.6;
+        entity.vx = Math.sin(orbitYaw) * 9.0;
+        entity.vz = Math.cos(orbitYaw) * 9.0;
+        entity.vy = (playerPos.y + 10.5 - entity.y) * 0.75;
 
         entity.x += entity.vx * dt;
         entity.y += entity.vy * dt;
@@ -507,28 +819,104 @@ export class EntityManager {
         mesh.position.set(entity.x, entity.y, entity.z);
         mesh.rotation.y = entity.yaw;
 
-        const wL = mesh.getObjectByName('wingL');
-        const wR = mesh.getObjectByName('wingR');
-        if (wL) wL.rotation.z = Math.sin(entry.walkPhase) * 0.35;
-        if (wR) wR.rotation.z = -Math.sin(entry.walkPhase) * 0.35;
+        if (entry.wingL) entry.wingL.rotation.z = Math.sin(entry.walkPhase) * 0.38;
+        if (entry.wingR) entry.wingR.rotation.z = -Math.sin(entry.walkPhase) * 0.38;
 
-        if (isHostileAllowed && dist < 4.5 && entity.attackCooldown <= 0) {
-          onPlayerDamage(8, new THREE.Vector3(dx, 2, dz).normalize().multiplyScalar(8));
-          entity.attackCooldown = 2.0;
-        }
         if (entity.attackCooldown > 0) entity.attackCooldown -= dt;
+        if (isHostileAllowed && dist < 4.5 && entity.attackCooldown <= 0) {
+          this.scratchKb.set(dx, 2, dz).normalize().multiplyScalar(8);
+          onPlayerDamage(8, this.scratchKb);
+          entity.attackCooldown = 2.0;
+        } else if (isHostileAllowed && dist < 38 && dist >= 6 && entity.attackCooldown <= 0) {
+          this.scratchAim.set(dx, playerPos.y + 1.0 - entity.y, dz).normalize();
+          this.scratchPos.set(entity.x, entity.y - 0.3, entity.z);
+          this.spawnFireball('dragon_fireball', this.scratchPos, this.scratchAim, false);
+          entity.attackCooldown = 3.1;
+        }
+        return;
+      }
+
+      if (entity.type === 'wither') {
+        entry.walkPhase += dt * 4.2;
+        if (entry.halo) entry.halo.rotation.y += dt * (entity.health < entity.maxHealth * 0.5 ? 5.2 : 2.6);
+        const dx = playerPos.x - entity.x;
+        const dz = playerPos.z - entity.z;
+        const dist = Math.sqrt(dx * dx + dz * dz);
+        entity.yaw = Math.atan2(dx, dz);
+
+        const enraged = entity.health < entity.maxHealth * 0.5;
+        const hoverY = playerPos.y + (enraged ? 4.2 : 6.0) + Math.sin(entry.walkPhase * 0.6) * 0.8;
+        const moveAng = entity.yaw + (dist < 10 ? 1.15 : 0.25);
+        entity.vx = Math.sin(moveAng) * (enraged ? 7.5 : 5.2);
+        entity.vz = Math.cos(moveAng) * (enraged ? 7.5 : 5.2);
+        entity.vy = (hoverY - entity.y) * 1.6;
+
+        entity.x += entity.vx * dt;
+        entity.y += entity.vy * dt;
+        entity.z += entity.vz * dt;
+        mesh.position.set(entity.x, entity.y, entity.z);
+        mesh.rotation.y = entity.yaw;
+
+        if (entity.attackCooldown > 0) entity.attackCooldown -= dt;
+        if (isHostileAllowed && dist < 36 && entity.attackCooldown <= 0) {
+          this.scratchAim.set(dx, playerPos.y + 1.1 - (entity.y + 2.0), dz).normalize();
+          this.scratchPos.set(entity.x, entity.y + 2.0, entity.z);
+          this.spawnFireball('wither_skull', this.scratchPos, this.scratchAim, false);
+          entity.attackCooldown = enraged ? 1.45 : 2.35;
+        }
         return;
       }
 
       const dx = playerPos.x - entity.x;
       const dz = playerPos.z - entity.z;
-      const dist = Math.sqrt(dx * dx + dz * dz);
+      const distSq = dx * dx + dz * dz;
+      // Pause distant mob physics beyond 46 blocks so render thread stays silky smooth
+      if (distSq > 46 * 46) return;
+      const dist = Math.sqrt(distSq);
 
       if (dist < 18 && Math.random() < 0.004 && this.onMobSound) {
         this.onMobSound(entity.type);
       }
 
-      if (entity.isHostile && isHostileAllowed && dist < 24.0 && (entity.type !== 'enderman' || entity.provoked || dist < 6)) {
+      if (entity.type === 'iron_golem') {
+        // Friendly protector: hunts nearest hostile mob!
+        let nearestHostile: { id: string; mob: MobEntity; d: number } | null = null;
+        this.mobs.forEach((other, otherId) => {
+          if (!other.entity.isHostile || other.entity.health <= 0) return;
+          const od = Math.hypot(other.entity.x - entity.x, other.entity.y - entity.y, other.entity.z - entity.z);
+          if (od < 22 && (!nearestHostile || od < nearestHostile.d)) {
+            nearestHostile = { id: otherId, mob: other.entity, d: od };
+          }
+        });
+
+        if (nearestHostile) {
+          const target = (nearestHostile as { id: string; mob: MobEntity; d: number });
+          const tx = target.mob.x - entity.x;
+          const tz = target.mob.z - entity.z;
+          entity.yaw = Math.atan2(tx, tz);
+          entity.vx += (Math.sin(entity.yaw) * 4.4 - entity.vx) * Math.min(1, 7 * dt);
+          entity.vz += (Math.cos(entity.yaw) * 4.4 - entity.vz) * Math.min(1, 7 * dt);
+          if (target.d < 2.4 && entity.attackCooldown <= 0) {
+            this.scratchKb.set(tx, 0, tz).normalize();
+            this.damageMob(target.id, 14, this.scratchKb);
+            const victim = this.mobs.get(target.id);
+            if (victim) victim.entity.vy = 11.5;
+            this.spawnParticleBurst(target.mob.x, target.mob.y + 1, target.mob.z, '#e2e8f0', 8);
+            entity.attackCooldown = 1.25;
+            if (this.onMobSound) this.onMobSound('iron_golem');
+          }
+        } else {
+          entity.stateTimer -= dt;
+          if (entity.stateTimer <= 0) {
+            entity.stateTimer = 2.5 + Math.random() * 3.0;
+            entity.yaw += (Math.random() - 0.5) * Math.PI;
+            entity.targetX = Math.sin(entity.yaw) * 1.4;
+            entity.targetZ = Math.cos(entity.yaw) * 1.4;
+          }
+          entity.vx += ((entity.targetX || 0) - entity.vx) * Math.min(1, 5 * dt);
+          entity.vz += ((entity.targetZ || 0) - entity.vz) * Math.min(1, 5 * dt);
+        }
+      } else if (entity.isHostile && isHostileAllowed && dist < 26.0 && (entity.type !== 'enderman' || entity.provoked || dist < 6)) {
         entity.targetPlayer = true;
         entity.yaw = Math.atan2(dx, dz);
 
@@ -537,9 +925,24 @@ export class EntityManager {
           entity.vx += (Math.cos(entity.yaw) * strafe - entity.vx) * 4 * dt;
           entity.vz += (-Math.sin(entity.yaw) * strafe - entity.vz) * 4 * dt;
           if (entity.attackCooldown <= 0) {
-            const aim = new THREE.Vector3(dx, playerPos.y + 1.2 - (entity.y + 1.4), dz).normalize();
-            this.spawnPlayerArrow(new THREE.Vector3(entity.x, entity.y + 1.4, entity.z), aim, false);
+            this.scratchAim.set(dx, playerPos.y + 1.2 - (entity.y + 1.4), dz).normalize();
+            this.scratchPos.set(entity.x, entity.y + 1.4, entity.z);
+            this.spawnPlayerArrow(this.scratchPos, this.scratchAim, false);
             entity.attackCooldown = 2.0;
+          }
+        } else if (entity.type === 'warden') {
+          const speed = 4.5;
+          entity.vx += (Math.sin(entity.yaw) * speed - entity.vx) * Math.min(1, 7 * dt);
+          entity.vz += (Math.cos(entity.yaw) * speed - entity.vz) * Math.min(1, 7 * dt);
+          if (dist < 2.6 && Math.abs(playerPos.y - entity.y) < 2.8 && entity.attackCooldown <= 0) {
+            this.scratchKb.set(dx, 0.7, dz).normalize().multiplyScalar(10.0);
+            onPlayerDamage(10, this.scratchKb);
+            entity.attackCooldown = 1.45;
+          } else if (dist >= 5.0 && dist < 24.0 && entity.attackCooldown <= 0) {
+            this.scratchAim.set(dx, playerPos.y + 1.0 - (entity.y + 1.6), dz).normalize();
+            this.scratchPos.set(entity.x, entity.y + 1.6, entity.z);
+            this.spawnFireball('sonic_boom', this.scratchPos, this.scratchAim, false);
+            entity.attackCooldown = 3.6;
           }
         } else {
           const speed = entity.type === 'spider' ? 5.2 : entity.type === 'enderman' ? 6.2 : 3.9;
@@ -550,8 +953,8 @@ export class EntityManager {
 
           if (dist < 1.9 && Math.abs(playerPos.y - entity.y) < 2.2 && entity.attackCooldown <= 0) {
             const dmg = entity.type === 'creeper' ? 14 : entity.type === 'enderman' ? 7 : 4;
-            const kb = new THREE.Vector3(dx, 0.5, dz).normalize().multiplyScalar(6.5);
-            onPlayerDamage(dmg, kb);
+            this.scratchKb.set(dx, 0.5, dz).normalize().multiplyScalar(6.5);
+            onPlayerDamage(dmg, this.scratchKb);
             entity.attackCooldown = 1.1;
             if (entity.type === 'creeper') {
               this.explodeAt(world, entity.x, entity.y + 0.5, entity.z, 3.8, playerPos, onPlayerDamage);
@@ -583,13 +986,14 @@ export class EntityManager {
 
       this.scratchPos.set(entity.x, entity.y, entity.z);
       this.scratchVel.set(entity.vx, Math.max(-35, entity.vy - PhysicsEngine.GRAVITY * dt), entity.vz);
-      const res = PhysicsEngine.moveEntity(world, this.scratchPos, this.scratchVel, 0.35, 1.8, dt, false);
+      const mobHalfWidth = entity.type === 'warden' || entity.type === 'iron_golem' ? 0.55 : 0.35;
+      const mobHeight = entity.type === 'warden' || entity.type === 'iron_golem' ? 2.6 : 1.8;
+      const res = PhysicsEngine.moveEntity(world, this.scratchPos, this.scratchVel, mobHalfWidth, mobHeight, dt, false);
 
       if (res.hitWall && res.isGrounded) {
         this.scratchVel.y = 8.2;
       }
 
-      // True Archimedes buoyancy & water drag on mobs
       if (res.inWater) {
         if (!entry.wasInWater) {
           this.spawnParticleBurst(this.scratchPos.x, this.scratchPos.y + 0.6, this.scratchPos.z, '#7dd3fc', 8);
@@ -603,15 +1007,14 @@ export class EntityManager {
       }
       entry.wasInWater = res.inWater;
 
-      // Animate legs while walking/swimming
       const horizSpeed = Math.hypot(this.scratchVel.x, this.scratchVel.z);
       if (horizSpeed > 0.25) {
         entry.walkPhase += dt * horizSpeed * 3.0;
         const swing = Math.sin(entry.walkPhase) * 0.45;
-        const legL = mesh.getObjectByName('legL');
-        const legR = mesh.getObjectByName('legR');
-        if (legL) legL.rotation.x = swing;
-        if (legR) legR.rotation.x = -swing;
+        if (entry.legL) entry.legL.rotation.x = swing;
+        if (entry.legR) entry.legR.rotation.x = -swing;
+        if (entry.armL) entry.armL.rotation.x = -swing * 0.8;
+        if (entry.armR) entry.armR.rotation.x = swing * 0.8;
       }
 
       entity.x = this.scratchPos.x;
@@ -625,7 +1028,81 @@ export class EntityManager {
       mesh.rotation.y = entity.yaw;
     });
 
-    // Update Arrows (aerodynamic drag + velocity-aligned tilt + water drag + terrain/entity collision)
+    // Update Dragon Fireballs, Wither Skulls, Player Fireballs & Warden Sonic Booms
+    this.fireballs.forEach(({ entity, mesh }, id) => {
+      entity.x += entity.vx * dt;
+      entity.y += entity.vy * dt;
+      entity.z += entity.vz * dt;
+      mesh.position.set(entity.x, entity.y, entity.z);
+      if (entity.kind !== 'sonic_boom') {
+        mesh.rotation.y += dt * 6;
+      } else {
+        mesh.scale.setScalar(1 + (5.0 - entity.lifetime) * 0.35);
+      }
+      entity.lifetime -= dt;
+
+      if (Math.random() < 0.32) {
+        const trailCol =
+          entity.kind === 'sonic_boom'
+            ? '#22d3ee'
+            : entity.kind === 'player_fireball'
+            ? '#f97316'
+            : entity.kind === 'wither_skull'
+            ? '#38bdf8'
+            : '#d946ef';
+        this.spawnParticleBurst(entity.x, entity.y, entity.z, trailCol, 2);
+      }
+
+      // Check player hit for enemy projectiles
+      if (!entity.fromPlayer && isHostileAllowed) {
+        const pDist = Math.hypot(playerPos.x - entity.x, playerPos.y + 1.0 - entity.y, playerPos.z - entity.z);
+        if (pDist < (entity.kind === 'sonic_boom' ? 1.4 : 1.1)) {
+          if (entity.radius > 0) {
+            this.explodeAt(world, entity.x, entity.y, entity.z, entity.radius, playerPos, onPlayerDamage);
+          } else {
+            this.scratchKb.set(entity.vx, 3.0, entity.vz).normalize().multiplyScalar(10);
+            onPlayerDamage(entity.damage, this.scratchKb);
+          }
+          this.scene.remove(mesh);
+          this.fireballs.delete(id);
+          return;
+        }
+      }
+
+      // Check mob hit for player fireballs
+      if (entity.fromPlayer) {
+        let hitMob = false;
+        this.mobs.forEach(({ entity: mob }) => {
+          if (hitMob || mob.type === 'iron_golem') return;
+          const mDist = Math.hypot(mob.x - entity.x, mob.y + 1.0 - entity.y, mob.z - entity.z);
+          if (mDist < 1.8) {
+            this.explodeAt(world, entity.x, entity.y, entity.z, entity.radius, playerPos, onPlayerDamage);
+            this.scene.remove(mesh);
+            this.fireballs.delete(id);
+            hitMob = true;
+          }
+        });
+        if (hitMob) return;
+      }
+
+      // Check terrain impact (sonic boom passes through walls!)
+      if (entity.kind !== 'sonic_boom') {
+        const hitBlock = world.getBlock(Math.floor(entity.x), Math.floor(entity.y), Math.floor(entity.z));
+        if (hitBlock !== BlockType.AIR && hitBlock !== BlockType.WATER) {
+          this.explodeAt(world, entity.x, entity.y, entity.z, entity.radius, playerPos, onPlayerDamage);
+          this.scene.remove(mesh);
+          this.fireballs.delete(id);
+          return;
+        }
+      }
+
+      if (entity.lifetime <= 0) {
+        this.scene.remove(mesh);
+        this.fireballs.delete(id);
+      }
+    });
+
+    // Update Arrows
     this.arrows.forEach(({ entity, mesh }, id) => {
       const curBlock = world.getBlock(Math.floor(entity.x), Math.floor(entity.y), Math.floor(entity.z));
       const inWater = curBlock === BlockType.WATER;
@@ -640,7 +1117,6 @@ export class EntityManager {
       entity.z += entity.vz * dt;
       mesh.position.set(entity.x, entity.y, entity.z);
 
-      // Align arrow shaft seamlessly along trajectory tangent
       const spd = Math.hypot(entity.vx, entity.vy, entity.vz);
       if (spd > 0.2) {
         this.scratchDir.set(entity.vx / spd, entity.vy / spd, entity.vz / spd);
@@ -653,7 +1129,6 @@ export class EntityManager {
       if (hitBlock !== BlockType.AIR && hitBlock !== BlockType.WATER) {
         this.spawnParticleBurst(entity.x, entity.y, entity.z, '#d6d3d1', 4);
         this.scene.remove(mesh);
-        (mesh.material as THREE.Material).dispose();
         this.arrows.delete(id);
         return;
       }
@@ -664,10 +1139,9 @@ export class EntityManager {
           if (hitTarget) return;
           const hitDist = Math.hypot(mob.x - entity.x, mob.y + 0.9 - entity.y, mob.z - entity.z);
           if (hitDist < 1.35) {
-            const kb = new THREE.Vector3(entity.vx, 0, entity.vz).normalize();
-            this.damageMob(mobId, 8, kb);
+            this.scratchKb.set(entity.vx, 0, entity.vz).normalize();
+            this.damageMob(mobId, 8, this.scratchKb);
             this.scene.remove(mesh);
-            (mesh.material as THREE.Material).dispose();
             this.arrows.delete(id);
             hitTarget = true;
           }
@@ -676,10 +1150,9 @@ export class EntityManager {
       } else if (isHostileAllowed) {
         const playerDist = Math.hypot(playerPos.x - entity.x, playerPos.y + 1.0 - entity.y, playerPos.z - entity.z);
         if (playerDist < 0.85) {
-          const kb = new THREE.Vector3(entity.vx, 0.4, entity.vz).normalize().multiplyScalar(5.5);
-          onPlayerDamage(4, kb);
+          this.scratchKb.set(entity.vx, 0.4, entity.vz).normalize().multiplyScalar(5.5);
+          onPlayerDamage(4, this.scratchKb);
           this.scene.remove(mesh);
-          (mesh.material as THREE.Material).dispose();
           this.arrows.delete(id);
           return;
         }
@@ -687,12 +1160,11 @@ export class EntityManager {
 
       if (entity.lifetime <= 0) {
         this.scene.remove(mesh);
-        (mesh.material as THREE.Material).dispose();
         this.arrows.delete(id);
       }
     });
 
-    // Update Ender Pearls with aerodynamic drag
+    // Update Ender Pearls
     this.enderPearls.forEach(({ entity, mesh }, id) => {
       const drag = Math.exp(-0.22 * dt);
       entity.vx *= drag;
@@ -706,10 +1178,10 @@ export class EntityManager {
 
       const block = world.getBlock(Math.floor(entity.x), Math.floor(entity.y), Math.floor(entity.z));
       if ((block !== BlockType.AIR && block !== BlockType.WATER) || entity.lifetime <= 0) {
-        entity.onLand(new THREE.Vector3(entity.x, entity.y + 0.5, entity.z));
+        this.scratchPos.set(entity.x, entity.y + 0.5, entity.z);
+        entity.onLand(this.scratchPos);
         this.spawnParticleBurst(entity.x, entity.y, entity.z, '#a855f7', 16);
         this.scene.remove(mesh);
-        (mesh.material as THREE.Material).dispose();
         this.enderPearls.delete(id);
       }
     });
@@ -773,42 +1245,68 @@ export class EntityManager {
   }
 
   public spawnParticleBurst(x: number, y: number, z: number, color: string, count: number = 10) {
-    if (this.activeParticles.length > 120) return;
+    if (this.activeParticles.length >= MAX_PARTICLES) return;
 
-    let mat = this.particleMaterials.get(color);
-    if (!mat) {
-      mat = new THREE.MeshBasicMaterial({ color });
-      this.particleMaterials.set(color, mat);
+    let col = this.particleColors.get(color);
+    if (!col) {
+      col = new THREE.Color(color);
+      this.particleColors.set(color, col);
     }
 
-    const spawnCount = Math.min(count, 28);
+    const available = MAX_PARTICLES - this.activeParticles.length;
+    const spawnCount = Math.min(count, 24, available);
     for (let i = 0; i < spawnCount; i++) {
-      const mesh = new THREE.Mesh(PARTICLE_GEOM, mat);
-      mesh.position.set(x, y, z);
-      this.particles.add(mesh);
       this.activeParticles.push({
-        mesh,
+        x,
+        y,
+        z,
         vx: (Math.random() - 0.5) * 6.5,
         vy: Math.random() * 5.0 + 1.5,
         vz: (Math.random() - 0.5) * 6.5,
         life: 0.45 + Math.random() * 0.25,
+        color: col,
       });
     }
   }
 
   public updateParticles(dt: number) {
-    for (let i = this.activeParticles.length - 1; i >= 0; i--) {
-      const p = this.activeParticles[i];
+    const active = this.activeParticles;
+    if (active.length === 0) {
+      if (this.particlePoolMesh.count !== 0) {
+        this.particlePoolMesh.count = 0;
+      }
+      return;
+    }
+
+    let i = active.length - 1;
+    while (i >= 0) {
+      const p = active[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.particles.remove(p.mesh);
-        this.activeParticles.splice(i, 1);
+        active[i] = active[active.length - 1];
+        active.pop();
       } else {
         p.vy -= 18.0 * dt;
-        p.mesh.position.x += p.vx * dt;
-        p.mesh.position.y += p.vy * dt;
-        p.mesh.position.z += p.vz * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
       }
+      i--;
+    }
+
+    const len = active.length;
+    this.particlePoolMesh.count = len;
+    if (len > 0) {
+      const dummy = this.particleDummy;
+      for (let j = 0; j < len; j++) {
+        const p = active[j];
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.updateMatrix();
+        this.particlePoolMesh.setMatrixAt(j, dummy.matrix);
+        this.particlePoolMesh.setColorAt(j, p.color);
+      }
+      this.particlePoolMesh.instanceMatrix.needsUpdate = true;
+      if (this.particlePoolMesh.instanceColor) this.particlePoolMesh.instanceColor.needsUpdate = true;
     }
   }
 }

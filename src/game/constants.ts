@@ -1042,6 +1042,10 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'redstone_lamp', category: 'lighting' },
   { id: 'tnt', category: 'lighting' },
   // Tools & Combat
+  { id: 'lightning_trident', category: 'tools' },
+  { id: 'fire_staff', category: 'tools' },
+  { id: 'grappling_hook', category: 'tools' },
+  { id: 'totem_of_undying', category: 'tools' },
   { id: 'diamond_sword', category: 'tools' },
   { id: 'diamond_pickaxe', category: 'tools' },
   { id: 'diamond_axe', category: 'tools' },
@@ -1057,6 +1061,7 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'ender_pearl', category: 'tools' },
   { id: 'eye_of_ender', category: 'tools' },
   // Food & Materials
+  { id: 'nether_star', category: 'food' },
   { id: 'golden_apple', category: 'food' },
   { id: 'apple', category: 'food' },
   { id: 'bread', category: 'food' },
@@ -1087,6 +1092,9 @@ export const ITEM_MAX_DURABILITY: Partial<Record<ItemId, number>> = {
   diamond_shovel: 1562,
   bow: 384,
   shield: 336,
+  lightning_trident: 512,
+  fire_staff: 384,
+  grappling_hook: 384,
 };
 
 export const FOOD_RESTORE: Partial<Record<ItemId, { hunger: number; saturation: number }>> = {

@@ -25,12 +25,12 @@ export class WeatherSystem {
   }
 
   private initParticles() {
-    const count = 1800;
+    const count = 900;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 60;
-      positions[i * 3 + 1] = Math.random() * 40;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 60;
+      positions[i * 3] = (Math.random() - 0.5) * 56;
+      positions[i * 3 + 1] = Math.random() * 38;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 56;
     }
 
     this.particleGeometry = new THREE.BufferGeometry();
@@ -38,9 +38,9 @@ export class WeatherSystem {
 
     this.particleMaterial = new THREE.PointsMaterial({
       color: 0x88ccff,
-      size: 0.25,
+      size: 0.28,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.68,
       depthWrite: false,
     });
 
@@ -51,6 +51,7 @@ export class WeatherSystem {
   }
 
   public setWeather(weather: WeatherType) {
+    if (this.currentWeather === weather) return;
     this.currentWeather = weather;
     if (!this.particles || !this.particleMaterial) return;
 
@@ -59,12 +60,12 @@ export class WeatherSystem {
     } else if (weather === 'rain' || weather === 'thunder') {
       this.particles.visible = true;
       this.particleMaterial.color.setHex(0x93c5fd);
-      this.particleMaterial.size = 0.22;
+      this.particleMaterial.size = 0.25;
       this.particleMaterial.opacity = 0.72;
     } else if (weather === 'snow') {
       this.particles.visible = true;
       this.particleMaterial.color.setHex(0xf8fafc);
-      this.particleMaterial.size = 0.34;
+      this.particleMaterial.size = 0.36;
       this.particleMaterial.opacity = 0.88;
     }
   }
@@ -100,20 +101,19 @@ export class WeatherSystem {
 
     const positions = this.particleGeometry.attributes.position.array as Float32Array;
     const isSnow = this.currentWeather === 'snow';
-    const fallSpeed = isSnow ? 5.2 : 34.0;
-    const driftX = Math.cos(this.windAngle) * (isSnow ? 2.2 : 4.2);
-    const driftZ = Math.sin(this.windAngle) * (isSnow ? 1.8 : 2.6);
+    const dy = (isSnow ? 5.2 : 34.0) * dt;
+    const dx = Math.cos(this.windAngle) * (isSnow ? 2.2 : 4.2) * dt;
+    const dz = Math.sin(this.windAngle) * (isSnow ? 1.8 : 2.6) * dt;
 
-    for (let i = 0; i < positions.length / 3; i++) {
-      const idx = i * 3;
-      positions[idx] += driftX * dt;
-      positions[idx + 1] -= fallSpeed * dt;
-      positions[idx + 2] += driftZ * dt;
+    for (let idx = 0; idx < positions.length; idx += 3) {
+      positions[idx] += dx;
+      positions[idx + 1] -= dy;
+      positions[idx + 2] += dz;
 
       if (positions[idx + 1] < 0) {
-        positions[idx + 1] = 40;
-        positions[idx] = (Math.random() - 0.5) * 60;
-        positions[idx + 2] = (Math.random() - 0.5) * 60;
+        positions[idx + 1] = 38;
+        positions[idx] = (Math.random() - 0.5) * 56;
+        positions[idx + 2] = (Math.random() - 0.5) * 56;
       }
     }
 
