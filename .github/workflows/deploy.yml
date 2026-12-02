@@ -1,8 +1,6 @@
 name: Deploy to GitHub Pages
 
 on:
-  push:
-    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +28,8 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build static files
+        env:
+          VITE_MULTIPLAYER_WS_URL: ${{ vars.VITE_MULTIPLAYER_WS_URL }}
         run: npm run build
 
       - name: Upload GitHub Pages artifact

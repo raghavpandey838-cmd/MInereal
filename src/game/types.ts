@@ -329,3 +329,134 @@ export interface GameSettings {
   cameraMode: CameraMode;
   mouseSensitivity: number;
 }
+
+export type SessionMode = 'singleplayer' | 'multiplayer';
+
+export type ConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export type PlayerRole = 'player' | 'admin';
+
+export interface RemotePlayerState {
+  sessionId: string;
+  nickname: string;
+  role: PlayerRole;
+  gameMode: GameMode;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  isMoving: boolean;
+  isSneaking: boolean;
+  isMining: boolean;
+  isFlying: boolean;
+  hasArmor: boolean;
+  hasHelmet: boolean;
+  heldItem: string;
+}
+
+export interface MoveOutboundPayload {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  isMoving: boolean;
+  isSneaking: boolean;
+  isMining: boolean;
+  isFlying: boolean;
+  heldItem: string;
+  hasArmor: boolean;
+  hasHelmet: boolean;
+}
+
+export interface WelcomeSnapshot {
+  sessionId: string;
+  roomId: string;
+  worldSeed: number;
+  timeOfDay: number;
+  role: PlayerRole;
+  gameMode: GameMode;
+  isFlying: boolean;
+  spawn: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+  };
+  health: number;
+  hunger: number;
+  inventoryJson: string | null;
+  modifiedBlockCount?: number;
+}
+
+export type BlockNetworkSource = 'build' | 'vein' | 'gravity' | 'fluid' | 'worldedit' | 'tnt';
+
+export interface NetworkBlockDelta {
+  x: number;
+  y: number;
+  z: number;
+  type: BlockType;
+}
+
+export interface BlockBatchInboundPayload {
+  changes: NetworkBlockDelta[];
+  source?: BlockNetworkSource;
+  actorSessionId?: string;
+  seq?: number;
+}
+
+export interface BlockAckInboundPayload {
+  seq: number;
+  changes: NetworkBlockDelta[];
+}
+
+export interface BlockRejectInboundPayload {
+  reason?: string;
+  changes: { x: number; y: number; z: number }[];
+}
+
+export interface ChunkModsInboundPayload {
+  blocks: NetworkBlockDelta[];
+}
+
+export interface TntPrimedInboundPayload {
+  x: number;
+  y: number;
+  z: number;
+  fuseMs: number;
+  actorSessionId?: string;
+}
+
+export interface TntExplodeInboundPayload {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  explosionId: number;
+}
+
+export interface GlobalChatMessage {
+  id: string;
+  serverId?: number;
+  senderName: string;
+  role: PlayerRole | 'system';
+  message: string;
+  createdAt: number;
+  isSystem?: boolean;
+}
+
+export interface OnlinePlayerEntry {
+  sessionId: string;
+  nickname: string;
+  role: PlayerRole;
+  gameMode: GameMode;
+  isFlying: boolean;
+  isLocal: boolean;
+}

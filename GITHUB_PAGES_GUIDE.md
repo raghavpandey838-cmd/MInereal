@@ -1,46 +1,58 @@
-# Deploying Minecraft Web Edition to GitHub Pages
+# Deploying MInereal (₹0 Global Multiplayer Setup)
 
-If your website previously showed a **blank white page** on GitHub Pages, this happens because GitHub Pages was serving uncompiled TypeScript/JSX source code or asset paths without the built `dist/` directory.
+This repository is configured for **100% free (₹0) production deployment** using:
+- **Frontend:** GitHub Pages (automated via `.github/workflows/deploy.yml`)
+- **Multiplayer Server:** Render Free Web Service (`render.yaml`, `rootDir: server`)
+- **Persistent Database:** Turso Free (`@libsql/client`, SQLite-compatible persistent cloud DB)
 
-We have fully fixed and prepared the repository with:
-1. **Automated GitHub Actions workflow** (`.github/workflows/deploy.yml`): Builds and publishes the compiled app automatically whenever you push code.
-2. **Relative asset paths (`base: './'`)** in `vite.config.ts`: Ensures all scripts and stylesheets load properly on `https://<username>.github.io/<repo-name>/`.
-3. **`.nojekyll` file in `public/`**: Prevents GitHub Pages' Jekyll generator from blocking asset files.
-4. **`404.html` SPA routing support in `public/`**: Prevents 404 errors when reloading pages.
-5. **Dark theme inline fallback & ErrorBoundary**: Ensures the screen never goes blank white.
+> Local development continues to use a local SQLite file (`./data/minereal.sqlite`) automatically whenever `TURSO_DATABASE_URL` is unset.
 
 ---
 
-## Method 1: Automatic Deployment with GitHub Actions (Recommended)
+## Step 1: Create Your Free Turso Database (₹0, No Credit Card)
 
-This is the easiest and most modern method. No command-line deployment needed.
-
-1. Push your repository to GitHub:
-   ```bash
-   git add .
-   git commit -m "Configure GitHub Pages deployment"
-   git push origin main
-   ```
-2. On GitHub, navigate to your repository:
-   - Click on **Settings** (top navigation tab).
-   - In the left sidebar, click on **Pages**.
-   - Under **Build and deployment** &rarr; **Source**, select **GitHub Actions** from the dropdown menu (instead of "Deploy from a branch").
-3. That's it! GitHub will now automatically run the workflow in `.github/workflows/deploy.yml`, build the game, and publish it to:
-   `https://<your-username>.github.io/<your-repo-name>/`
-4. You can see the live deployment progress anytime under the **Actions** tab of your repository.
+1. Sign up at Turso using GitHub (`https://turso.tech`).
+2. Create a database (for example, `minereal-world`).
+3. Copy your **Database URL** (`libsql://...`) and generate a **Read/Write Auth Token**.
+4. Keep both values private (only enter them inside Render's Environment Variables dashboard).
 
 ---
 
-## Method 2: One-Command CLI Deployment (`gh-pages`)
+## Step 2: Deploy the Multiplayer Backend on Render Free (₹0, No Credit Card)
 
-If you prefer to deploy directly from your local terminal:
+1. Push this repository to GitHub.
+2. In Render (`https://render.com`), choose **New +** &rarr; **Blueprint** (or **Web Service** pointing to `rootDir: server`).
+   - Plan: **Free**
+   - Root Directory: `server`
+   - Build Command: `npm ci && npm run build`
+   - Start Command: `npm start`
+   - Health Check Path: `/health`
+3. Set the backend Environment Variables in Render:
+   - `NODE_ENV` = `production`
+   - `WORLD_SEED` = `42817`
+   - `MAX_PLAYERS` = `100`
+   - `CORS_ORIGINS` = `https://<your-github-username>.github.io`
+   - `TURSO_DATABASE_URL` = `<your libsql://... URL>`
+   - `TURSO_AUTH_TOKEN` = `<your Turso token>`
+   - `ADMIN_PASSCODE` = `<strong private passcode for admin flight & WorldEdit>`
+4. Deploy and copy your Render HTTPS URL (for example `https://minereal-global-server.onrender.com`).
+   - Verify `https://<your-render-app>.onrender.com/health` returns `"status": "ok"` and `"storageMode": "turso"`.
 
-1. Run the deploy command:
-   ```bash
-   npm run deploy
-   ```
-   *(This automatically builds the project into `dist/` and pushes it to a `gh-pages` branch).*
-2. Go to **Settings** &rarr; **Pages** in your GitHub repository.
-3. Under **Source**, select **Deploy from a branch**.
-4. Choose the **gh-pages** branch and **/ (root)** folder, then click **Save**.
-5. Your game will be live within 1–2 minutes!
+---
+
+## Step 3: Deploy the Frontend on GitHub Pages (₹0)
+
+1. In your GitHub repository, open **Settings** &rarr; **Secrets and variables** &rarr; **Actions** &rarr; **Variables** tab.
+2. Add a **New repository variable**:
+   - Name: `VITE_MULTIPLAYER_WS_URL`
+   - Value: `wss://<your-render-app>.onrender.com`
+3. Open **Settings** &rarr; **Pages** &rarr; **Build and deployment** &rarr; **Source** and select **GitHub Actions**.
+4. Trigger the **Deploy to GitHub Pages** workflow (or push a commit to `main`) so `.github/workflows/deploy.yml` builds `dist/` with `VITE_MULTIPLAYER_WS_URL` injected.
+5. Open `https://<your-github-username>.github.io/<your-repo-name>/` and click **Join Global Multiplayer**.
+
+---
+
+## Free-Tier Limitations to Know
+
+- **Cold Starts:** Render Free sleeps after 15 minutes with no inbound HTTP traffic. The first player joining after idle may wait 30–50 seconds while the server wakes up. Active players send lightweight `/health` keepalive pings while connected to prevent mid-game sleep.
+- **Persistent Storage:** All block modifications, player positions/inventories, world clock, and global chat history are persisted in Turso rather than Render's ephemeral local filesystem, so data survives Render sleeps, restarts, and redeploys.

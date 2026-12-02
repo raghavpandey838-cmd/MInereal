@@ -25,7 +25,8 @@ export class VoxelWorld {
   public modifiedBlocks: Map<string, BlockType> = new Map();
   private chunkHashMap: Map<number, Chunk> = new Map();
   private modHashMap: Map<number, BlockType> = new Map();
-  private modEntriesByChunk: Map<number, { lx: number; y: number; lz: number; type: BlockType }[]> = new Map();
+  private modEntriesByChunk: Map<number, Map<number, BlockType>> = new Map();
+  public onChunksGenerated?: (chunks: { cx: number; cz: number }[]) => void;
 
   public noise: SimplexNoise;
   public atlasTexture: THREE.CanvasTexture;
@@ -236,12 +237,13 @@ export class VoxelWorld {
     const cHash = chunkHash(cx, cz);
     const lx = ((x % CHUNK_SIZE_X) + CHUNK_SIZE_X) % CHUNK_SIZE_X;
     const lz = ((z % CHUNK_SIZE_Z) + CHUNK_SIZE_Z) % CHUNK_SIZE_Z;
-    let list = this.modEntriesByChunk.get(cHash);
-    if (!list) {
-      list = [];
-      this.modEntriesByChunk.set(cHash, list);
+    let map = this.modEntriesByChunk.get(cHash);
+    if (!map) {
+      map = new Map<number, BlockType>();
+      this.modEntriesByChunk.set(cHash, map);
     }
-    list.push({ lx, y, lz, type });
+    const packed = lx | (lz << 4) | (y << 8);
+    map.set(packed, type);
   }
 
   public getBlock(x: number, y: number, z: number): BlockType {
@@ -345,12 +347,38 @@ export class VoxelWorld {
   }
 
   /**
+   * Applies authoritative server block deltas locally without triggering fluid simulation or outbound network echoes.
+   */
+  public applyNetworkBlocks(
+    changes: { x: number; y: number; z: number; type: BlockType }[],
+    rebuildNow: boolean = true
+  ) {
+    if (!changes || changes.length === 0) return;
+    for (let i = 0; i < changes.length; i++) {
+      const c = changes[i];
+      this.writeBlockOnly(c.x, c.y, c.z, c.type);
+    }
+    if (rebuildNow) {
+      this.rebuildDirtyChunks(18, 12);
+    }
+  }
+
+  public getLoadedChunkCoords(): { cx: number; cz: number }[] {
+    const out: { cx: number; cz: number }[] = [];
+    this.chunks.forEach((chunk) => {
+      out.push({ cx: chunk.cx, cz: chunk.cz });
+    });
+    return out;
+  }
+
+  /**
    * Cellular-automata fluid flow with O(1) ring-head dequeuing and bounded budget.
    */
   public stepFluids(
     dt: number,
     playerPos: THREE.Vector3,
-    onLiquidReaction?: (x: number, y: number, z: number, resultBlock: BlockType) => void
+    onLiquidReaction?: (x: number, y: number, z: number, resultBlock: BlockType) => void,
+    onFluidBatch?: (changes: { x: number; y: number; z: number; type: BlockType; oldType: BlockType }[]) => void
   ): boolean {
     const pending = this.fluidQueue.length - this.fluidHead;
     if (pending <= 0) return false;
@@ -359,8 +387,9 @@ export class VoxelWorld {
     this.fluidAccum = 0;
     this.fluidTickCount++;
 
-    const budget = Math.min(48, pending);
+    const budget = Math.min(24, pending);
     let anyChanged = false;
+    const fluidChanges: { x: number; y: number; z: number; type: BlockType; oldType: BlockType }[] = [];
     const horizDirs: readonly [number, number][] = [
       [1, 0],
       [-1, 0],
@@ -389,15 +418,18 @@ export class VoxelWorld {
         const belowBlock = this.getBlock(cell.x, cell.y - 1, cell.z);
         if (belowBlock === BlockType.AIR) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, cell.type);
+          fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: cell.type, oldType: belowBlock });
           this.enqueueFluidCell(cell.x, cell.y - 1, cell.z, cell.type, 0);
           anyChanged = true;
           continue;
         } else if (cell.type === BlockType.WATER && belowBlock === BlockType.LAVA) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
+          fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: BlockType.OBSIDIAN, oldType: belowBlock });
           onLiquidReaction?.(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
           anyChanged = true;
         } else if (cell.type === BlockType.LAVA && belowBlock === BlockType.WATER) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, BlockType.STONE);
+          fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: BlockType.STONE, oldType: belowBlock });
           onLiquidReaction?.(cell.x, cell.y - 1, cell.z, BlockType.STONE);
           anyChanged = true;
         }
@@ -411,6 +443,7 @@ export class VoxelWorld {
           const nb = this.getBlock(nx, cell.y, nz);
           if (nb === BlockType.AIR) {
             this.writeBlockOnly(nx, cell.y, nz, cell.type);
+            fluidChanges.push({ x: nx, y: cell.y, z: nz, type: cell.type, oldType: nb });
             this.enqueueFluidCell(nx, cell.y, nz, cell.type, cell.spread + 1);
             anyChanged = true;
           } else if (
@@ -418,6 +451,7 @@ export class VoxelWorld {
             (cell.type === BlockType.LAVA && nb === BlockType.WATER)
           ) {
             this.writeBlockOnly(nx, cell.y, nz, BlockType.COBBLESTONE);
+            fluidChanges.push({ x: nx, y: cell.y, z: nz, type: BlockType.COBBLESTONE, oldType: nb });
             onLiquidReaction?.(nx, cell.y, nz, BlockType.COBBLESTONE);
             anyChanged = true;
           }
@@ -436,6 +470,9 @@ export class VoxelWorld {
 
     if (anyChanged) {
       this.rebuildDirtyChunks(3, 5.0);
+      if (fluidChanges.length > 0 && onFluidBatch) {
+        onFluidBatch(fluidChanges);
+      }
     }
     return anyChanged;
   }
@@ -554,10 +591,12 @@ export class VoxelWorld {
     // Re-apply persisted modifications inside this chunk in O(mods in chunk) instead of 32k lookups
     const chunkMods = this.modEntriesByChunk.get(chunkHash(cx, cz));
     if (chunkMods) {
-      for (let i = 0; i < chunkMods.length; i++) {
-        const m = chunkMods[i];
-        chunk.setBlock(m.lx, m.y, m.lz, m.type);
-      }
+      chunkMods.forEach((type, packed) => {
+        const lx = packed & 15;
+        const lz = (packed >> 4) & 15;
+        const y = packed >> 8;
+        chunk.setBlock(lx, y, lz, type);
+      });
     }
 
     return chunk;
@@ -566,6 +605,7 @@ export class VoxelWorld {
   public generateInitialWorld(centerX: number, centerZ: number, radius: number = 3) {
     const centerCx = Math.floor(centerX / CHUNK_SIZE_X);
     const centerCz = Math.floor(centerZ / CHUNK_SIZE_Z);
+    const created: { cx: number; cz: number }[] = [];
 
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dz = -radius; dz <= radius; dz++) {
@@ -576,11 +616,15 @@ export class VoxelWorld {
           const chunk = this.generateChunkData(cx, cz);
           this.chunkHashMap.set(cHash, chunk);
           this.chunks.set(`${cx},${cz}`, chunk);
+          created.push({ cx, cz });
         }
       }
     }
 
     this.rebuildDirtyChunks();
+    if (created.length > 0 && this.onChunksGenerated) {
+      this.onChunksGenerated(created);
+    }
   }
 
   /**
@@ -590,6 +634,7 @@ export class VoxelWorld {
   public updateChunksAroundPlayer(playerX: number, playerZ: number, radius: number = 3) {
     const centerCx = Math.floor(playerX / CHUNK_SIZE_X);
     const centerCz = Math.floor(playerZ / CHUNK_SIZE_Z);
+    const created: { cx: number; cz: number }[] = [];
 
     const movedChunk =
       centerCx !== this.lastStreamCx || centerCz !== this.lastStreamCz || radius !== this.lastStreamRadius;
@@ -621,6 +666,7 @@ export class VoxelWorld {
           const chunk = this.generateChunkData(cx, cz);
           this.chunkHashMap.set(chunkHash(cx, cz), chunk);
           this.chunks.set(`${cx},${cz}`, chunk);
+          created.push({ cx, cz });
         }
         this.hasPendingMissing = true;
       } else {
@@ -640,6 +686,9 @@ export class VoxelWorld {
     }
 
     this.rebuildDirtyChunks(2, 5.5);
+    if (created.length > 0 && this.onChunksGenerated) {
+      this.onChunksGenerated(created);
+    }
   }
 
   public findHighestSolidY(x: number, z: number): number {

@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: minereal-global-server
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: WORLD_SEED
+        value: "42817"
+      - key: MAX_PLAYERS
+        value: "100"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: ADMIN_PASSCODE
+        sync: false

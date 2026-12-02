@@ -1081,12 +1081,17 @@ export function placeStructure(
 
     if (wy > 0 && wy < 96) {
       const oldType = world.getBlock(wx, wy, wz);
-      history.push({ x: wx, y: wy, z: wz, oldType, newType: b.type });
-      world.setBlock(wx, wy, wz, b.type);
+      if (oldType === BlockType.BEDROCK && wy <= 4) continue;
+      if (oldType !== b.type) {
+        history.push({ x: wx, y: wy, z: wz, oldType, newType: b.type });
+        world.setBlock(wx, wy, wz, b.type);
+      }
     }
   }
 
-  world.rebuildDirtyChunks();
+  if (history.length > 0) {
+    world.rebuildDirtyChunks();
+  }
   sounds.playBlockPlace();
 
   if (onHistoryRecord && history.length > 0) {

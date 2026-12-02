@@ -29,6 +29,7 @@ interface PrimedTNT {
   vz: number;
   fuse: number;
   mesh: THREE.Mesh;
+  remoteOnly?: boolean;
 }
 
 interface FallingBlock {
@@ -132,6 +133,12 @@ export class EntityManager {
   public onMobSound?: (type: MobEntity['type']) => void;
   public onSonicBoom?: () => void;
   public onFireballShoot?: () => void;
+  public isMultiplayer: boolean = false;
+  public onBlocksChanged?: (
+    changes: { x: number; y: number; z: number; type: BlockType; oldType: BlockType }[],
+    source: 'gravity' | 'build'
+  ) => void;
+  public onTntIgniteRequested?: (x: number, y: number, z: number) => void;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -497,6 +504,9 @@ export class EntityManager {
 
     world.setBlock(bx, by, bz, BlockType.AIR);
     world.rebuildDirtyChunks();
+    if (this.isMultiplayer && this.onBlocksChanged) {
+      this.onBlocksChanged([{ x: bx, y: by, z: bz, type: BlockType.AIR, oldType: blockType }], 'gravity');
+    }
 
     const id = Math.random().toString(36).substring(2, 9);
     const mat = blockType === BlockType.SAND ? SAND_FALL_MAT : GRAVEL_FALL_MAT;
@@ -562,6 +572,65 @@ export class EntityManager {
       fuse: 2.4,
       mesh,
     });
+  }
+
+  /**
+   * Visual-only primed TNT spawned from authoritative server tnt_primed events.
+   */
+  public spawnVisualPrimedTNT(world: VoxelWorld, bx: number, by: number, bz: number, fuseSec: number = 2.5) {
+    if (world.getBlock(bx, by, bz) === BlockType.TNT) {
+      world.applyNetworkBlocks([{ x: bx, y: by, z: bz, type: BlockType.AIR }], true);
+    }
+
+    const id = `net_${bx}_${by}_${bz}_${Date.now().toString(36)}`;
+    const mesh = new THREE.Mesh(TNT_GEOM, TNT_MAT_RED);
+    mesh.position.set(bx + 0.5, by + 0.5, bz + 0.5);
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+
+    this.primedTNTs.set(id, {
+      id,
+      x: bx + 0.5,
+      y: by + 0.05,
+      z: bz + 0.5,
+      vx: 0,
+      vy: 3.2,
+      vz: 0,
+      fuse: fuseSec,
+      mesh,
+      remoteOnly: true,
+    });
+  }
+
+  public triggerRemoteExplosionFX(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    playerPos?: THREE.Vector3,
+    onPlayerDamage?: (dmg: number, kb?: THREE.Vector3) => void
+  ) {
+    // Remove matching visual primed TNT mesh if still ticking
+    this.primedTNTs.forEach((tnt, id) => {
+      if (tnt.remoteOnly && Math.hypot(tnt.x - (x + 0.5), tnt.z - (z + 0.5)) < 2.2) {
+        this.scene.remove(tnt.mesh);
+        this.primedTNTs.delete(id);
+      }
+    });
+
+    if (this.onExplosion) this.onExplosion(x + 0.5, y + 0.5, z + 0.5);
+    this.spawnParticleBurst(x + 0.5, y + 0.5, z + 0.5, '#f97316', 28);
+
+    if (playerPos && onPlayerDamage) {
+      const dist = Math.hypot(playerPos.x - (x + 0.5), playerPos.y - (y + 0.5), playerPos.z - (z + 0.5));
+      if (dist < radius * 2.1) {
+        const scale = Math.max(0, 1 - dist / (radius * 2.1));
+        const kb = new THREE.Vector3(playerPos.x - (x + 0.5), 1.2, playerPos.z - (z + 0.5))
+          .normalize()
+          .multiplyScalar(10 * scale);
+        onPlayerDamage(Math.max(1, Math.round(12 * scale)), kb);
+      }
+    }
   }
 
   public spawnPlayerArrow(origin: THREE.Vector3, dir: THREE.Vector3, fromPlayer: boolean = true) {
@@ -708,9 +777,16 @@ export class EntityManager {
     // Small surface scorch blast only if non-bedrock and far enough from player
     const distP = Math.hypot(playerPos.x - tx, playerPos.y - ty, playerPos.z - tz);
     if (distP > 3.0) {
-      const hitBlock = world.getBlock(Math.floor(tx), Math.floor(ty), Math.floor(tz));
+      const bx = Math.floor(tx);
+      const by = Math.floor(ty);
+      const bz = Math.floor(tz);
+      const hitBlock = world.getBlock(bx, by, bz);
       if (hitBlock === BlockType.TNT) {
-        this.igniteTNT(world, Math.floor(tx), Math.floor(ty), Math.floor(tz));
+        if (this.isMultiplayer && this.onTntIgniteRequested) {
+          this.onTntIgniteRequested(bx, by, bz);
+        } else {
+          this.igniteTNT(world, bx, by, bz);
+        }
       }
     } else if (distP < 2.2) {
       onPlayerDamage(4);
@@ -752,11 +828,17 @@ export class EntityManager {
     this.fallingBlocks.forEach((fb, id) => {
       fb.vy = Math.max(-32, fb.vy - PhysicsEngine.GRAVITY * dt);
       fb.y += fb.vy * dt;
-      const belowBlock = world.getBlock(Math.floor(fb.x), Math.floor(fb.y - 0.02), Math.floor(fb.z));
+      const fx = Math.floor(fb.x);
+      const fz = Math.floor(fb.z);
+      const belowBlock = world.getBlock(fx, Math.floor(fb.y - 0.02), fz);
       if (belowBlock !== BlockType.AIR && belowBlock !== BlockType.WATER) {
         const settleY = Math.floor(fb.y - 0.02) + 1;
-        world.setBlock(Math.floor(fb.x), settleY, Math.floor(fb.z), fb.type);
+        const oldAtSettle = world.getBlock(fx, settleY, fz);
+        world.setBlock(fx, settleY, fz, fb.type);
         world.rebuildDirtyChunks();
+        if (this.isMultiplayer && this.onBlocksChanged) {
+          this.onBlocksChanged([{ x: fx, y: settleY, z: fz, type: fb.type, oldType: oldAtSettle }], 'gravity');
+        }
         this.spawnParticleBurst(fb.x, settleY + 0.2, fb.z, '#d6cbb0', 5);
         this.scene.remove(fb.mesh);
         this.fallingBlocks.delete(id);
@@ -784,7 +866,9 @@ export class EntityManager {
       tnt.mesh.material = flash ? TNT_MAT_FLASH : TNT_MAT_RED;
 
       if (tnt.fuse <= 0) {
-        this.explodeAt(world, tnt.x, tnt.y + 0.5, tnt.z, 4.2, playerPos, onPlayerDamage);
+        if (!tnt.remoteOnly) {
+          this.explodeAt(world, tnt.x, tnt.y + 0.5, tnt.z, 4.2, playerPos, onPlayerDamage);
+        }
         this.scene.remove(tnt.mesh);
         this.primedTNTs.delete(id);
       }
@@ -1200,6 +1284,7 @@ export class EntityManager {
 
     const rInt = Math.ceil(radius);
     const rSq = radius * radius;
+    const craterChanges: { x: number; y: number; z: number; type: BlockType; oldType: BlockType }[] = [];
     for (let dx = -rInt; dx <= rInt; dx++) {
       for (let dy = -rInt; dy <= rInt; dy++) {
         for (let dz = -rInt; dz <= rInt; dz++) {
@@ -1207,15 +1292,23 @@ export class EntityManager {
             const bx = Math.floor(x + dx);
             const by = Math.floor(y + dy);
             const bz = Math.floor(z + dz);
+            if (by <= 0) continue;
+            if (this.isMultiplayer && by <= 4) continue;
             const blk = world.getBlock(bx, by, bz);
-            if (blk !== BlockType.BEDROCK && blk !== BlockType.OBSIDIAN) {
+            if (blk !== BlockType.AIR && blk !== BlockType.BEDROCK && blk !== BlockType.OBSIDIAN) {
               world.setBlock(bx, by, bz, BlockType.AIR);
+              if (this.isMultiplayer) {
+                craterChanges.push({ x: bx, y: by, z: bz, type: BlockType.AIR, oldType: blk });
+              }
             }
           }
         }
       }
     }
     world.rebuildDirtyChunks();
+    if (this.isMultiplayer && craterChanges.length > 0 && this.onBlocksChanged) {
+      this.onBlocksChanged(craterChanges, 'build');
+    }
     this.spawnParticleBurst(x, y, z, '#f97316', 28);
 
     if (playerPos && onPlayerDamage) {

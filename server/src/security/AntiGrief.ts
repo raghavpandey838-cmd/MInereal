@@ -1,0 +1,366 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import crypto from 'node:crypto';
+import { SERVER_CONFIG } from '../config.js';
+import {
+  BlockDelta,
+  BlockType,
+  CHUNK_HEIGHT,
+  GameMode,
+  PlayerRole,
+  VALID_BLOCK_TYPES,
+} from '../types/world.js';
+
+interface ClientRateState {
+  blockWindowStart: number;
+  blockCountInWindow: number;
+  fluidWindowStart: number;
+  fluidCountInWindow: number;
+  moveWindowStart: number;
+  moveCountInWindow: number;
+  lastChatAt: number;
+  lastChatText: string;
+  chatTimestamps: number[];
+  lastTntAt: number;
+}
+
+export class AntiGriefGuard {
+  private rateMap = new Map<string, ClientRateState>();
+
+  private getState(sessionId: string): ClientRateState {
+    let state = this.rateMap.get(sessionId);
+    if (!state) {
+      state = {
+        blockWindowStart: Date.now(),
+        blockCountInWindow: 0,
+        fluidWindowStart: Date.now(),
+        fluidCountInWindow: 0,
+        moveWindowStart: Date.now(),
+        moveCountInWindow: 0,
+        lastChatAt: 0,
+        lastChatText: '',
+        chatTimestamps: [],
+        lastTntAt: 0,
+      };
+      this.rateMap.set(sessionId, state);
+    }
+    return state;
+  }
+
+  public removeClient(sessionId: string): void {
+    this.rateMap.delete(sessionId);
+  }
+
+  /**
+   * Matches the frontend deterministic terrain bedrock formula at y <= 4.
+   */
+  public isDeterministicBedrock(x: number, y: number, z: number, worldSeed: number): boolean {
+    if (y === 0) return true;
+    if (y < 1 || y > 4) return false;
+    const bedrockHash = Math.abs(Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + worldSeed * 0.01));
+    return bedrockHash > y * 0.21;
+  }
+
+  public sanitizeNickname(rawName: unknown, fallbackSuffix: string): string {
+    if (typeof rawName !== 'string') return `Player_${fallbackSuffix}`;
+    const cleaned = rawName
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .replace(/[^a-zA-Z0-9_\- ]/g, '')
+      .trim()
+      .slice(0, 18);
+    return cleaned.length >= 2 ? cleaned : `Player_${fallbackSuffix}`;
+  }
+
+  public sanitizePlayerKey(rawKey: unknown, nickname: string): string {
+    if (typeof rawKey === 'string') {
+      const cleaned = rawKey.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+      if (cleaned.length >= 8) return cleaned;
+    }
+    return `guest_${nickname.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+  }
+
+  public verifyAdminPasscode(provided: unknown): boolean {
+    const expected = SERVER_CONFIG.adminPasscode;
+    if (!expected || typeof provided !== 'string' || !provided.trim()) {
+      return false;
+    }
+    const a = Buffer.from(provided.trim(), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  public sanitizeChatMessage(rawText: unknown): string | null {
+    if (typeof rawText !== 'string') return null;
+    const cleaned = rawText
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return null;
+    return cleaned.slice(0, SERVER_CONFIG.limits.maxChatLength);
+  }
+
+  public checkChatRate(sessionId: string, text: string): { ok: boolean; reason?: string } {
+    const now = Date.now();
+    const state = this.getState(sessionId);
+    if (now - state.lastChatAt < SERVER_CONFIG.limits.chatCooldownMs) {
+      return { ok: false, reason: 'Slow down chat messages.' };
+    }
+    if (state.lastChatText.toLowerCase() === text.toLowerCase() && now - state.lastChatAt < 6000) {
+      return { ok: false, reason: 'Duplicate message ignored.' };
+    }
+    state.chatTimestamps = state.chatTimestamps.filter(
+      (ts) => now - ts < SERVER_CONFIG.limits.chatBurstWindowMs
+    );
+    if (state.chatTimestamps.length >= SERVER_CONFIG.limits.chatBurstMaxMessages) {
+      return { ok: false, reason: 'Chat spam rate limit active. Please wait a few seconds.' };
+    }
+    state.lastChatAt = now;
+    state.lastChatText = text;
+    state.chatTimestamps.push(now);
+    return { ok: true };
+  }
+
+  public checkMoveRate(sessionId: string): boolean {
+    const now = Date.now();
+    const state = this.getState(sessionId);
+    if (now - state.moveWindowStart >= 1000) {
+      state.moveWindowStart = now;
+      state.moveCountInWindow = 0;
+    }
+    state.moveCountInWindow++;
+    return state.moveCountInWindow <= SERVER_CONFIG.limits.maxMovePacketsPerSecond;
+  }
+
+  public validateCoordinates(x: number, y: number, z: number): boolean;
+  public validateCoordinates(x: unknown, y: unknown, z: unknown): boolean;
+  public validateCoordinates(x: unknown, y: unknown, z: unknown): boolean {
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return false;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return false;
+    if (y <= 0 || y >= CHUNK_HEIGHT) return false;
+    if (Math.abs(x) > 1_000_000 || Math.abs(z) > 1_000_000) return false;
+    return true;
+  }
+
+  public validateFiniteMoveCoords(x: unknown, y: unknown, z: unknown, yaw: unknown, pitch: unknown): boolean {
+    const nums = [x, y, z, yaw, pitch];
+    for (let i = 0; i < nums.length; i++) {
+      if (typeof nums[i] !== 'number' || !Number.isFinite(nums[i] as number)) return false;
+    }
+    const nx = x as number;
+    const ny = y as number;
+    const nz = z as number;
+    if (Math.abs(nx) > 1_000_000 || Math.abs(nz) > 1_000_000) return false;
+    if (ny < -20 || ny > CHUNK_HEIGHT + 128) return false;
+    return true;
+  }
+
+  public validateBlockChanges(
+    sessionId: string,
+    role: PlayerRole,
+    playerPos: { x: number; y: number; z: number },
+    changes: BlockDelta[],
+    options: { allowLongRange?: boolean; source?: string } = {}
+  ): { accepted: BlockDelta[]; rejected: { x: number; y: number; z: number }[]; rejectedCount: number; reason?: string } {
+    if (!Array.isArray(changes) || changes.length === 0) {
+      return { accepted: [], rejected: [], rejectedCount: 0, reason: 'Empty block batch' };
+    }
+
+    const isAdmin = role === 'admin';
+    const source = options.source || 'build';
+    const maxBatch = isAdmin
+      ? SERVER_CONFIG.limits.maxAdminWorldEditBlocks
+      : SERVER_CONFIG.limits.maxNormalBatchSize;
+
+    if (changes.length > maxBatch) {
+      return {
+        accepted: [],
+        rejected: changes.slice(0, 64).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+        rejectedCount: changes.length,
+        reason: `Batch exceeds limit (${maxBatch} blocks max)`,
+      };
+    }
+
+    // Per-second rate limit for non-admins
+    if (!isAdmin) {
+      const now = Date.now();
+      const state = this.getState(sessionId);
+      if (source === 'fluid') {
+        if (now - state.fluidWindowStart >= 1000) {
+          state.fluidWindowStart = now;
+          state.fluidCountInWindow = 0;
+        }
+        if (state.fluidCountInWindow + changes.length > SERVER_CONFIG.limits.maxFluidBlocksPerSecond) {
+          return {
+            accepted: [],
+            rejected: changes.slice(0, 32).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+            rejectedCount: changes.length,
+            reason: 'Fluid simulation rate limit exceeded',
+          };
+        }
+        state.fluidCountInWindow += changes.length;
+      } else {
+        if (now - state.blockWindowStart >= 1000) {
+          state.blockWindowStart = now;
+          state.blockCountInWindow = 0;
+        }
+        if (state.blockCountInWindow + changes.length > SERVER_CONFIG.limits.maxBlocksPerSecond) {
+          return {
+            accepted: [],
+            rejected: changes.slice(0, 32).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+            rejectedCount: changes.length,
+            reason: 'Block edit rate limit exceeded',
+          };
+        }
+        state.blockCountInWindow += changes.length;
+      }
+    }
+
+    const accepted: BlockDelta[] = [];
+    const rejected: { x: number; y: number; z: number }[] = [];
+    const maxReach = SERVER_CONFIG.limits.maxReachDistance;
+    let firstRejectReason: string | undefined;
+
+    const recordReject = (x: number, y: number, z: number, reason: string) => {
+      rejected.push({ x, y, z });
+      if (!firstRejectReason) firstRejectReason = reason;
+    };
+
+    for (let i = 0; i < changes.length; i++) {
+      const item = changes[i];
+      if (!item || !this.validateCoordinates(item.x, item.y, item.z)) {
+        if (item) recordReject(Number(item.x) || 0, Number(item.y) || 0, Number(item.z) || 0, 'Invalid block coordinates.');
+        continue;
+      }
+      if (typeof item.type !== 'number' || !VALID_BLOCK_TYPES.has(item.type)) {
+        recordReject(item.x, item.y, item.z, 'Invalid block type.');
+        continue;
+      }
+
+      // Bedrock protection: y === 0 is indestructible for all; bedrock placement banned for normal players
+      if (item.y === 0) {
+        recordReject(item.x, item.y, item.z, 'Bedrock floor at y=0 cannot be modified.');
+        continue;
+      }
+      if (!isAdmin && item.type === BlockType.BEDROCK) {
+        recordReject(item.x, item.y, item.z, 'Bedrock placement is Admin-only.');
+        continue;
+      }
+
+      // Source-specific type restrictions for normal players to prevent spoofing
+      if (!isAdmin && source === 'gravity') {
+        if (item.type !== BlockType.AIR && item.type !== BlockType.SAND && item.type !== BlockType.GRAVEL) {
+          recordReject(item.x, item.y, item.z, 'Invalid falling block type.');
+          continue;
+        }
+      }
+      if (!isAdmin && source === 'fluid') {
+        if (
+          item.type !== BlockType.WATER &&
+          item.type !== BlockType.LAVA &&
+          item.type !== BlockType.OBSIDIAN &&
+          item.type !== BlockType.COBBLESTONE &&
+          item.type !== BlockType.STONE
+        ) {
+          recordReject(item.x, item.y, item.z, 'Invalid fluid reaction block type.');
+          continue;
+        }
+      }
+
+      // TNT placement restriction for non-admins near world spawn
+      if (!isAdmin && item.type === BlockType.TNT) {
+        const distFromSpawn = Math.hypot(item.x, item.z);
+        if (distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius) {
+          recordReject(
+            item.x,
+            item.y,
+            item.z,
+            `TNT is prohibited within ${SERVER_CONFIG.limits.tntSpawnProtectionRadius} blocks of spawn.`
+          );
+          continue;
+        }
+      }
+
+      // Reach sanity check for non-admin actions (with bounded propagation margin for vein/gravity/fluid)
+      if (!isAdmin && !options.allowLongRange) {
+        const dx = item.x + 0.5 - playerPos.x;
+        const dy = item.y + 0.5 - (playerPos.y + 1.6);
+        const dz = item.z + 0.5 - playerPos.z;
+        if (source === 'fluid') {
+          if (Math.hypot(dx, dz) > maxReach + 18 || Math.abs(dy) > 48) {
+            recordReject(item.x, item.y, item.z, 'Fluid spread outside permitted range.');
+            continue;
+          }
+        } else if (source === 'gravity') {
+          if (Math.hypot(dx, dz) > maxReach + 4 || Math.abs(dy) > 42) {
+            recordReject(item.x, item.y, item.z, 'Falling block outside permitted range.');
+            continue;
+          }
+        } else if (source === 'vein') {
+          if (dx * dx + dy * dy + dz * dz > (maxReach + 10) ** 2) {
+            recordReject(item.x, item.y, item.z, 'Vein cluster extends out of reach.');
+            continue;
+          }
+        } else {
+          if (dx * dx + dy * dy + dz * dz > maxReach * maxReach) {
+            recordReject(item.x, item.y, item.z, 'Block is out of reach.');
+            continue;
+          }
+        }
+      }
+
+      accepted.push({ x: item.x, y: item.y, z: item.z, type: item.type });
+    }
+
+    return { accepted, rejected, rejectedCount: rejected.length, reason: firstRejectReason };
+  }
+
+  public checkTntIgnition(
+    sessionId: string,
+    role: PlayerRole,
+    x: number,
+    y: number,
+    z: number
+  ): { ok: boolean; reason?: string } {
+    if (!this.validateCoordinates(x, y, z)) {
+      return { ok: false, reason: 'Invalid TNT coordinates' };
+    }
+
+    if (role !== 'admin') {
+      const distFromSpawn = Math.hypot(x, z);
+      if (distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius) {
+        return {
+          ok: false,
+          reason: `TNT is prohibited within ${SERVER_CONFIG.limits.tntSpawnProtectionRadius} blocks of spawn.`,
+        };
+      }
+
+      const now = Date.now();
+      const state = this.getState(sessionId);
+      if (now - state.lastTntAt < SERVER_CONFIG.limits.tntCooldownMs) {
+        const remainSec = Math.ceil((SERVER_CONFIG.limits.tntCooldownMs - (now - state.lastTntAt)) / 1000);
+        return {
+          ok: false,
+          reason: `TNT cooldown active (${remainSec}s remaining).`,
+        };
+      }
+      state.lastTntAt = now;
+    }
+
+    return { ok: true };
+  }
+
+  public sanitizeRoleMode(role: PlayerRole, requestedMode?: GameMode): GameMode {
+    if (role !== 'admin') {
+      return SERVER_CONFIG.defaultGameMode;
+    }
+    const allowed: GameMode[] = ['survival', 'creative', 'adventure', 'spectator', 'hardcore'];
+    if (requestedMode && allowed.includes(requestedMode)) {
+      return requestedMode;
+    }
+    return 'survival';
+  }
+}

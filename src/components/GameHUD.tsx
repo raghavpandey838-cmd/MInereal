@@ -4,16 +4,23 @@
  */
 
 import React from 'react';
-import { Heart } from 'lucide-react';
+import { Heart, MessageSquare, Users } from 'lucide-react';
 import {
   PlayerStats,
   ItemStack,
   CameraMode,
   FlightConfig,
   BuildConfig,
+  SessionMode,
+  ConnectionStatus,
+  PlayerRole,
+  GlobalChatMessage,
+  OnlinePlayerEntry,
 } from '../game/types';
 import { TextureManager } from '../game/textures';
 import { getItemDisplayName } from '../game/constants';
+import { GlobalChat } from './GlobalChat';
+import { OnlinePlayersPanel } from './OnlinePlayersPanel';
 
 export interface ActiveBossHUD {
   name: string;
@@ -54,6 +61,21 @@ interface GameHUDProps {
   onOpenPause: () => void;
   onToggleFly: () => void;
   onToggleHoverLock: () => void;
+  sessionMode?: SessionMode;
+  networkStatus?: ConnectionStatus;
+  onlineCount?: number;
+  playerRole?: PlayerRole;
+  chatMessages?: GlobalChatMessage[];
+  isChatOpen?: boolean;
+  onToggleChat?: () => void;
+  onCloseChat?: (restorePointerLock?: boolean) => void;
+  onSendChat?: (text: string) => boolean;
+  unreadChatCount?: number;
+  onlinePlayers?: OnlinePlayerEntry[];
+  isPlayersOpen?: boolean;
+  onTogglePlayers?: () => void;
+  onClosePlayers?: () => void;
+  onRetryMultiplayer?: () => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = React.memo(({
@@ -86,6 +108,21 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onOpenPause,
   onToggleFly,
   onToggleHoverLock,
+  sessionMode = 'singleplayer',
+  networkStatus = 'disconnected',
+  onlineCount = 1,
+  playerRole = 'player',
+  chatMessages = [],
+  isChatOpen = false,
+  onToggleChat,
+  onCloseChat,
+  onSendChat,
+  unreadChatCount = 0,
+  onlinePlayers = [],
+  isPlayersOpen = false,
+  onTogglePlayers,
+  onClosePlayers,
+  onRetryMultiplayer,
 }) => {
   const heldItem = inventory[selectedSlot];
   const hasBuildOverlay =
@@ -129,6 +166,42 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             )}
             {mountedVehicleType && (
               <div className="text-amber-300">Driving {mountedVehicleType.toUpperCase()} · Press [E] to Dismount</div>
+            )}
+            {sessionMode === 'multiplayer' && (
+              <div
+                className={`flex items-center gap-1.5 ${
+                  networkStatus === 'connected'
+                    ? 'text-emerald-300'
+                    : networkStatus === 'reconnecting' || networkStatus === 'connecting'
+                    ? 'text-amber-300'
+                    : 'text-red-300'
+                }`}
+              >
+                <span>
+                  {networkStatus === 'connected'
+                    ? `GLOBAL LIVE · ${onlineCount} online${playerRole === 'admin' ? ' · ADMIN' : ''}`
+                    : networkStatus === 'reconnecting'
+                    ? 'GLOBAL · Reconnecting...'
+                    : networkStatus === 'connecting'
+                    ? 'GLOBAL · Connecting...'
+                    : networkStatus === 'error'
+                    ? 'GLOBAL · Connection Error'
+                    : 'GLOBAL · Disconnected'}
+                </span>
+                {(networkStatus === 'reconnecting' || networkStatus === 'error') && onRetryMultiplayer && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRetryMultiplayer();
+                    }}
+                    className="pointer-events-auto px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded bg-amber-600/80 hover:bg-amber-500 text-white border border-amber-300/60 cursor-pointer"
+                    title="Retry multiplayer connection now"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -237,6 +310,47 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                 }`}
               >
                 TOUCH
+              </button>
+            )}
+
+            {sessionMode === 'multiplayer' && onToggleChat && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleChat();
+                }}
+                className={`relative px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                  isChatOpen
+                    ? 'bg-emerald-700/90 border-emerald-400 text-white'
+                    : 'bg-black/55 border-white/20 text-stone-200 hover:bg-black/75'
+                }`}
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span>CHAT</span>
+                <span className="hidden sm:inline">[T]</span>
+                {!isChatOpen && unreadChatCount > 0 && (
+                  <span className="px-1 rounded bg-emerald-500 text-stone-950 text-[9px] font-extrabold leading-tight tabular-nums">
+                    {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {sessionMode === 'multiplayer' && onTogglePlayers && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTogglePlayers();
+                }}
+                className={`px-2 sm:px-2.5 py-1 text-[10px] sm:text-xs font-bold border rounded transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                  isPlayersOpen
+                    ? 'bg-sky-700/90 border-sky-400 text-white'
+                    : 'bg-black/55 border-white/20 text-stone-200 hover:bg-black/75'
+                }`}
+              >
+                <Users className="w-3 h-3" />
+                <span className="tabular-nums">{onlineCount}</span>
+                <span className="hidden sm:inline">[TAB]</span>
               </button>
             )}
 
@@ -413,6 +527,27 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           })}
         </div>
       </div>
+
+      {/* Multiplayer Global Chat & Online Players Overlay */}
+      {sessionMode === 'multiplayer' && onCloseChat && onSendChat && (
+        <GlobalChat
+          messages={chatMessages}
+          isOpen={isChatOpen}
+          onClose={onCloseChat}
+          onSendMessage={onSendChat}
+          touchEnabled={touchEnabled}
+        />
+      )}
+
+      {sessionMode === 'multiplayer' && onClosePlayers && (
+        <OnlinePlayersPanel
+          isOpen={isPlayersOpen}
+          onClose={onClosePlayers}
+          players={onlinePlayers}
+          onlineCount={onlineCount}
+          networkStatus={networkStatus}
+        />
+      )}
     </div>
   );
 });

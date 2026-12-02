@@ -5,7 +5,7 @@
 
 import React, { useState } from 'react';
 import { Play, Trophy, Settings, Volume2, VolumeX, Save, FolderOpen, LogOut, ChevronDown } from 'lucide-react';
-import { GameMode } from '../game/types';
+import { GameMode, PlayerRole, SessionMode } from '../game/types';
 import { sounds } from '../game/audio';
 
 interface PauseMenuProps {
@@ -21,6 +21,8 @@ interface PauseMenuProps {
   onQuitToTitle: () => void;
   gameMode?: GameMode;
   onChangeGameMode?: (mode: GameMode) => void;
+  sessionMode?: SessionMode;
+  playerRole?: PlayerRole;
 }
 
 const ALL_MODES: { id: GameMode; name: string; color: string }[] = [
@@ -44,6 +46,8 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   onQuitToTitle,
   gameMode = 'survival',
   onChangeGameMode,
+  sessionMode = 'singleplayer',
+  playerRole = 'player',
 }) => {
   const [showModeSwitch, setShowModeSwitch] = useState(false);
 
@@ -68,45 +72,47 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
           <Play className="w-4 h-4" /> Back to Game
         </button>
 
-        {/* Mode Switcher */}
-        <div className="w-full flex flex-col gap-1">
-          <button
-            onClick={() => {
-              sounds.playPop();
-              setShowModeSwitch(!showModeSwitch);
-            }}
-            className="w-full py-2 px-3 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-between cursor-pointer"
-          >
-            <span className="text-stone-300">Mode:</span>
-            <span className={`flex items-center gap-1 uppercase ${currentModeObj.color}`}>
-              {currentModeObj.name}
-              <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
-            </span>
-          </button>
+        {/* Mode Switcher (always available in singleplayer; Admin-only in Global Multiplayer) */}
+        {(sessionMode === 'singleplayer' || playerRole === 'admin') && (
+          <div className="w-full flex flex-col gap-1">
+            <button
+              onClick={() => {
+                sounds.playPop();
+                setShowModeSwitch(!showModeSwitch);
+              }}
+              className="w-full py-2 px-3 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-between cursor-pointer"
+            >
+              <span className="text-stone-300">Mode:</span>
+              <span className={`flex items-center gap-1 uppercase ${currentModeObj.color}`}>
+                {currentModeObj.name}
+                <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
+              </span>
+            </button>
 
-          {showModeSwitch && onChangeGameMode && (
-            <div className="grid grid-cols-1 gap-1 p-1.5 bg-stone-950 rounded border border-stone-700 text-xs">
-              {ALL_MODES.map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => {
-                    sounds.playLevelUp();
-                    onChangeGameMode(m.id);
-                    setShowModeSwitch(false);
-                  }}
-                  className={`py-1.5 px-2.5 rounded text-left font-bold flex items-center justify-between cursor-pointer ${
-                    gameMode === m.id
-                      ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-600'
-                      : 'hover:bg-stone-800 text-stone-300'
-                  }`}
-                >
-                  <span>{m.name}</span>
-                  {gameMode === m.id && <span className="text-[10px]">Active</span>}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+            {showModeSwitch && onChangeGameMode && (
+              <div className="grid grid-cols-1 gap-1 p-1.5 bg-stone-950 rounded border border-stone-700 text-xs">
+                {ALL_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => {
+                      sounds.playLevelUp();
+                      onChangeGameMode(m.id);
+                      setShowModeSwitch(false);
+                    }}
+                    className={`py-1.5 px-2.5 rounded text-left font-bold flex items-center justify-between cursor-pointer ${
+                      gameMode === m.id
+                        ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-600'
+                        : 'hover:bg-stone-800 text-stone-300'
+                    }`}
+                  >
+                    <span>{m.name}</span>
+                    {gameMode === m.id && <span className="text-[10px]">Active</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {onOpenSettings && (
           <button
@@ -138,36 +144,39 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
           <span>Audio: {isMuted ? 'Muted' : 'Enabled'}</span>
         </button>
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={() => {
-              onSaveWorld();
-              sounds.playLevelUp();
-            }}
-            className="py-2 px-2 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-center gap-1.5 text-sky-300 cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" /> Save
-          </button>
-
-          {onLoadWorld && (
+        {sessionMode === 'singleplayer' && (
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => {
-                onLoadWorld();
+                onSaveWorld();
                 sounds.playLevelUp();
               }}
-              disabled={!hasSavedWorld}
-              className="py-2 px-2 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-center gap-1.5 text-emerald-300 disabled:opacity-35 cursor-pointer"
+              className="py-2 px-2 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-center gap-1.5 text-sky-300 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5" /> Load
+              <Save className="w-3.5 h-3.5" /> Save
             </button>
-          )}
-        </div>
+
+            {onLoadWorld && (
+              <button
+                onClick={() => {
+                  onLoadWorld();
+                  sounds.playLevelUp();
+                }}
+                disabled={!hasSavedWorld}
+                className="py-2 px-2 bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-xs font-bold flex items-center justify-center gap-1.5 text-emerald-300 disabled:opacity-35 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" /> Load
+              </button>
+            )}
+          </div>
+        )}
 
         <button
           onClick={onQuitToTitle}
           className="w-full py-2.5 px-3 bg-red-950/70 hover:bg-red-900/80 border border-red-700 rounded text-xs font-bold flex items-center justify-center gap-2 text-red-200 mt-1 cursor-pointer"
         >
-          <LogOut className="w-4 h-4" /> Save & Quit to Title
+          <LogOut className="w-4 h-4" />
+          {sessionMode === 'multiplayer' ? 'Disconnect to Title' : 'Save & Quit to Title'}
         </button>
       </div>
     </div>

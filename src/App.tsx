@@ -22,7 +22,14 @@ import {
   BlockChange,
   MobType,
   WorldWaypoint,
+  SessionMode,
+  ConnectionStatus,
+  PlayerRole,
+  RemotePlayerState,
+  GlobalChatMessage,
+  OnlinePlayerEntry,
 } from './game/types';
+import { MultiplayerClient } from './game/network';
 import { VoxelWorld } from './game/world';
 import { PhysicsEngine } from './game/physics';
 import { SkyManager } from './game/sky';
@@ -228,6 +235,22 @@ export default function App() {
   const handleMineRef = useRef<() => void>(() => {});
   const handleInteractRef = useRef<() => void>(() => {});
 
+  // Multiplayer session, remote players, chat & roster
+  const [sessionMode, setSessionMode] = useState<SessionMode>('singleplayer');
+  const [networkStatus, setNetworkStatus] = useState<ConnectionStatus>('disconnected');
+  const [onlineCount, setOnlineCount] = useState<number>(1);
+  const [playerRole, setPlayerRole] = useState<PlayerRole>('player');
+  const [isConnectingMp, setIsConnectingMp] = useState<boolean>(false);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<GlobalChatMessage[]>([]);
+  const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayerEntry[]>([]);
+  const [isPlayersOpen, setIsPlayersOpen] = useState<boolean>(false);
+  const networkClientRef = useRef<MultiplayerClient | null>(null);
+  const remotePlayersRef = useRef<Map<string, PlayerModel>>(new Map());
+  const mpStateReadyRef = useRef<boolean>(false);
+
   const engineRef = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -314,6 +337,12 @@ export default function App() {
     touchControlsEnabled,
     touchSprint,
     veinMiner,
+    sessionMode,
+    playerRole,
+    undoStack,
+    redoStack,
+    isChatOpen,
+    isPlayersOpen,
   });
   stateRefs.current = {
     gameState,
@@ -329,6 +358,12 @@ export default function App() {
     touchControlsEnabled,
     touchSprint,
     veinMiner,
+    sessionMode,
+    playerRole,
+    undoStack,
+    redoStack,
+    isChatOpen,
+    isPlayersOpen,
   };
 
   const tryLockPointer = useCallback(() => {
@@ -361,6 +396,28 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2400);
   }, []);
 
+  const clearRemotePlayers = useCallback(() => {
+    remotePlayersRef.current.forEach((model) => model.dispose());
+    remotePlayersRef.current.clear();
+  }, []);
+
+  const toggleFlightSafe = useCallback(() => {
+    const s = stateRefs.current;
+    if (s.sessionMode === 'multiplayer' && s.playerRole !== 'admin') {
+      setIsFlying(false);
+      showToast('Creative flight is Admin-only in Global World');
+      return;
+    }
+    setIsFlying((prev) => {
+      const next = !prev;
+      showToast(next ? 'Flight Mode ON' : 'Flight Mode OFF');
+      if (s.sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendAdminMode(undefined, next);
+      }
+      return next;
+    });
+  }, [showToast]);
+
   const unlockAdvancement = useCallback(
     (id: string) => {
       setAdvancements((prev) => {
@@ -383,33 +440,56 @@ export default function App() {
   const handleUndo = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    setUndoStack((prev) => {
-      if (prev.length === 0) {
-        showToast('Nothing to undo');
-        return prev;
-      }
-      const last = prev[prev.length - 1];
-      WorldBuilder.undo(engine.world, last);
-      setRedoStack((r) => [...r.slice(-39), last]);
-      showToast(`Undid ${last.length} block${last.length === 1 ? '' : 's'}`);
-      return prev.slice(0, -1);
-    });
+    const { undoStack: stack, sessionMode: sMode, playerRole: pRole } = stateRefs.current;
+    if (stack.length === 0) {
+      showToast('Nothing to undo');
+      return;
+    }
+    const last = stack[stack.length - 1];
+    if (sMode === 'multiplayer' && pRole !== 'admin' && last.length > 32) {
+      showToast('Undoing large edits is Admin-only in Global World');
+      return;
+    }
+    WorldBuilder.undo(engine.world, last);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((r) => [...r.slice(-39), last]);
+    if (sMode === 'multiplayer') {
+      const reversed = last
+        .slice()
+        .reverse()
+        .map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.oldType, oldType: c.newType }));
+      networkClientRef.current?.sendBlockBatch(reversed, pRole === 'admin' ? 'worldedit' : 'build');
+    }
+    showToast(`Undid ${last.length} block${last.length === 1 ? '' : 's'}`);
   }, [showToast]);
 
   const handleRedo = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    setRedoStack((prev) => {
-      if (prev.length === 0) {
-        showToast('Nothing to redo');
-        return prev;
-      }
-      const last = prev[prev.length - 1];
-      WorldBuilder.redo(engine.world, last);
-      setUndoStack((u) => [...u.slice(-39), last]);
-      showToast(`Redid ${last.length} block${last.length === 1 ? '' : 's'}`);
-      return prev.slice(0, -1);
-    });
+    const { redoStack: stack, sessionMode: sMode, playerRole: pRole } = stateRefs.current;
+    if (stack.length === 0) {
+      showToast('Nothing to redo');
+      return;
+    }
+    const last = stack[stack.length - 1];
+    if (sMode === 'multiplayer' && pRole !== 'admin' && last.length > 32) {
+      showToast('Redoing large edits is Admin-only in Global World');
+      return;
+    }
+    WorldBuilder.redo(engine.world, last);
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((u) => [...u.slice(-39), last]);
+    if (sMode === 'multiplayer') {
+      const forward = last.map((c) => ({
+        x: c.x,
+        y: c.y,
+        z: c.z,
+        type: c.newType,
+        oldType: c.oldType,
+      }));
+      networkClientRef.current?.sendBlockBatch(forward, pRole === 'admin' ? 'worldedit' : 'build');
+    }
+    showToast(`Redid ${last.length} block${last.length === 1 ? '' : 's'}`);
   }, [showToast]);
 
   const handlePickBlock = useCallback(() => {
@@ -546,10 +626,22 @@ export default function App() {
     }
   }, [inventory, gameSettings, advancements, waypoints, showToast]);
 
-  // Load World from localStorage
+  // Load World from localStorage (Singleplayer)
   const handleLoadWorld = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
+    mpStateReadyRef.current = false;
+    void networkClientRef.current?.disconnect();
+    networkClientRef.current = null;
+    clearRemotePlayers();
+    setSessionMode('singleplayer');
+    setPlayerRole('player');
+    setNetworkStatus('disconnected');
+    setChatMessages([]);
+    setOnlinePlayers([]);
+    setIsChatOpen(false);
+    setIsPlayersOpen(false);
+    setUnreadChatCount(0);
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return;
@@ -686,6 +778,11 @@ export default function App() {
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     const world = new VoxelWorld(scene, 42817);
+    world.onChunksGenerated = (chunks) => {
+      if (stateRefs.current.sessionMode === 'multiplayer') {
+        networkClientRef.current?.requestChunkMods(chunks);
+      }
+    };
     const maxAniso = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
     world.atlasTexture.anisotropy = maxAniso;
     world.normalTexture.anisotropy = maxAniso;
@@ -699,6 +796,16 @@ export default function App() {
     weather.onThunder = () => soundsRef.current.playThunder();
 
     const entities = new EntityManager(scene);
+    entities.onBlocksChanged = (changes, source) => {
+      if (stateRefs.current.sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendBlockBatch(changes, source);
+      }
+    };
+    entities.onTntIgniteRequested = (tx, ty, tz) => {
+      if (stateRefs.current.sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendTntIgnite(tx, ty, tz);
+      }
+    };
     entities.onDragonDefeated = () => unlockAdvancement('free_end');
     entities.onBossDefeated = (bossType) => {
       if (bossType === 'wither') {
@@ -802,15 +909,38 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const engine = engineRef.current;
       if (!engine) return;
-      const { gameState: curState, activeModal: curModal } = stateRefs.current;
+      const {
+        gameState: curState,
+        activeModal: curModal,
+        sessionMode: curSession,
+        isChatOpen: chatOpen,
+        isPlayersOpen: playersOpen,
+      } = stateRefs.current;
+
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      const isTextInputFocused = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
+
+      if (curState === 'playing' && (chatOpen || isTextInputFocused)) {
+        if (e.code === 'Escape' && chatOpen) {
+          e.preventDefault();
+          setIsChatOpen(false);
+          tryLockPointer();
+        }
+        return;
+      }
 
       engine.keys[e.code] = true;
 
       if (curState !== 'playing') return;
 
-      // Escape: close open modal or toggle pause menu
+      // Escape: close chat / players panel / modal or toggle pause menu
       if (e.code === 'Escape') {
         e.preventDefault();
+        if (playersOpen) {
+          setIsPlayersOpen(false);
+          tryLockPointer();
+          return;
+        }
         document.exitPointerLock?.();
         setActiveModal((prev) => (prev === 'none' ? 'pause' : 'none'));
         return;
@@ -828,6 +958,26 @@ export default function App() {
         return;
       }
 
+      // Multiplayer shortcuts: T or Enter opens Global Chat; Tab toggles Online Players Panel
+      if (curSession === 'multiplayer') {
+        if ((e.code === 'KeyT' || e.code === 'Enter') && !e.repeat) {
+          e.preventDefault();
+          engine.keys = {};
+          touchMoveRef.current.forward = 0;
+          touchMoveRef.current.right = 0;
+          document.exitPointerLock?.();
+          setIsPlayersOpen(false);
+          setUnreadChatCount(0);
+          setIsChatOpen(true);
+          return;
+        }
+        if (e.code === 'Tab' && !e.repeat) {
+          e.preventDefault();
+          setIsPlayersOpen((prev) => !prev);
+          return;
+        }
+      }
+
       // Digits 1..9: Hotbar
       if (e.code.startsWith('Digit')) {
         const num = parseInt(e.code.replace('Digit', ''), 10);
@@ -839,11 +989,18 @@ export default function App() {
         const now = performance.now();
         if (now - lastSpaceDownRef.current < 280) {
           lastSpaceDownRef.current = 0;
-          setIsFlying((prev) => {
-            const next = !prev;
-            showToast(next ? 'Flight Enabled (Double-Space)' : 'Flight Disabled');
-            return next;
-          });
+          if (stateRefs.current.sessionMode === 'multiplayer' && stateRefs.current.playerRole !== 'admin') {
+            showToast('Creative flight is Admin-only in Global World');
+          } else {
+            setIsFlying((prev) => {
+              const next = !prev;
+              showToast(next ? 'Flight Enabled (Double-Space)' : 'Flight Disabled');
+              if (stateRefs.current.sessionMode === 'multiplayer') {
+                networkClientRef.current?.sendAdminMode(undefined, next);
+              }
+              return next;
+            });
+          }
         } else {
           lastSpaceDownRef.current = now;
         }
@@ -866,19 +1023,31 @@ export default function App() {
         setActiveModal('inventory');
       }
 
-      // B: Architect & Flight Studio
+      // B: Architect & Flight Studio (Admin-only in Global Multiplayer)
       if (e.code === 'KeyB' && !e.repeat) {
-        document.exitPointerLock?.();
-        setActiveModal('build');
+        if (stateRefs.current.sessionMode === 'multiplayer' && stateRefs.current.playerRole !== 'admin') {
+          showToast('WorldEdit & Architect Studio are Admin-only in Global World');
+        } else {
+          document.exitPointerLock?.();
+          setActiveModal('build');
+        }
       }
 
       // F: Toggle Flight
       if (e.code === 'KeyF' && !e.repeat) {
-        setIsFlying((prev) => {
-          const next = !prev;
-          showToast(next ? 'Flight Mode ON' : 'Flight Mode OFF');
-          return next;
-        });
+        if (stateRefs.current.sessionMode === 'multiplayer' && stateRefs.current.playerRole !== 'admin') {
+          setIsFlying(false);
+          showToast('Creative flight is Admin-only in Global World');
+        } else {
+          setIsFlying((prev) => {
+            const next = !prev;
+            showToast(next ? 'Flight Mode ON' : 'Flight Mode OFF');
+            if (stateRefs.current.sessionMode === 'multiplayer') {
+              networkClientRef.current?.sendAdminMode(undefined, next);
+            }
+            return next;
+          });
+        }
       }
 
       // H: Toggle Hover Lock
@@ -903,19 +1072,23 @@ export default function App() {
         });
       }
 
-      // M: Cycle Symmetry
+      // M: Cycle Symmetry (Admin-only in Global Multiplayer)
       if (e.code === 'KeyM' && !e.repeat) {
-        const order: ('none' | 'x' | 'z' | 'xz')[] = ['none', 'x', 'z', 'xz'];
-        setBuildConfig((prev) => {
-          const next = order[(order.indexOf(prev.symmetry) + 1) % order.length];
-          const anchor =
-            prev.symmetryAnchor || {
-              x: Math.floor(engine.playerPos.x),
-              z: Math.floor(engine.playerPos.z),
-            };
-          showToast(`Symmetry: ${next.toUpperCase()}`);
-          return { ...prev, symmetry: next, symmetryAnchor: anchor };
-        });
+        if (stateRefs.current.sessionMode === 'multiplayer' && stateRefs.current.playerRole !== 'admin') {
+          showToast('Symmetry & WorldEdit tools are Admin-only in Global World');
+        } else {
+          const order: ('none' | 'x' | 'z' | 'xz')[] = ['none', 'x', 'z', 'xz'];
+          setBuildConfig((prev) => {
+            const next = order[(order.indexOf(prev.symmetry) + 1) % order.length];
+            const anchor =
+              prev.symmetryAnchor || {
+                x: Math.floor(engine.playerPos.x),
+                z: Math.floor(engine.playerPos.z),
+              };
+            showToast(`Symmetry: ${next.toUpperCase()}`);
+            return { ...prev, symmetry: next, symmetryAnchor: anchor };
+          });
+        }
       }
 
       // Z / Y: Undo / Redo
@@ -972,6 +1145,8 @@ export default function App() {
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      void networkClientRef.current?.disconnect();
+      clearRemotePlayers();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       bloomPass?.dispose();
       composer?.dispose();
@@ -983,12 +1158,50 @@ export default function App() {
   }, [handleUndo, handleRedo, handlePickBlock, showToast, unlockAdvancement, tryLockPointer]);
 
   useEffect(() => {
-    if (gameState !== 'playing' || activeModal !== 'none') {
+    if (gameState !== 'playing' || activeModal !== 'none' || isChatOpen || isPlayersOpen) {
       lookTouchRef.current.id = null;
       touchMoveRef.current.forward = 0;
       touchMoveRef.current.right = 0;
+      if (engineRef.current && (isChatOpen || activeModal !== 'none' || gameState !== 'playing')) {
+        engineRef.current.keys = {};
+      }
     }
-  }, [gameState, activeModal]);
+  }, [gameState, activeModal, isChatOpen, isPlayersOpen]);
+
+  // Persist multiplayer vitals and survival inventory safely (debounced + throttled)
+  useEffect(() => {
+    if (sessionMode !== 'multiplayer' || gameState !== 'playing' || !mpStateReadyRef.current) return;
+    const timer = window.setTimeout(() => {
+      networkClientRef.current?.sendPlayerState({
+        health: playerStats.health,
+        hunger: playerStats.hunger,
+        inventoryJson: JSON.stringify(inventory),
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [sessionMode, gameState, inventory, playerStats.health, playerStats.hunger]);
+
+  useEffect(() => {
+    const flushOnHide = () => {
+      const s = stateRefs.current;
+      if (s.sessionMode === 'multiplayer' && mpStateReadyRef.current) {
+        networkClientRef.current?.sendPlayerState(
+          {
+            health: s.playerStats.health,
+            hunger: s.playerStats.hunger,
+            inventoryJson: JSON.stringify(s.inventory),
+          },
+          true
+        );
+      }
+    };
+    window.addEventListener('beforeunload', flushOnHide);
+    window.addEventListener('pagehide', flushOnHide);
+    return () => {
+      window.removeEventListener('beforeunload', flushOnHide);
+      window.removeEventListener('pagehide', flushOnHide);
+    };
+  }, []);
 
   // Live Settings Synchronization (respects Software WebGL budget)
   useEffect(() => {
@@ -1215,10 +1428,19 @@ export default function App() {
       } = engine;
 
       world.updateShaders(time * 0.001, sky.sunDir, sky.horizonColor, s.gameSettings.windSway);
-      world.stepFluids(dt, playerPos, (rx, ry, rz) => {
-        entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
-        soundsRef.current.playFizz();
-      });
+      world.stepFluids(
+        dt,
+        playerPos,
+        (rx, ry, rz) => {
+          entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
+          soundsRef.current.playFizz();
+        },
+        (fluidBatch) => {
+          if (s.sessionMode === 'multiplayer') {
+            networkClientRef.current?.sendBlockBatch(fluidBatch, 'fluid');
+          }
+        }
+      );
       weather.setWeather(s.gameSettings.weather);
       weather.update(dt, playerPos, sky.timeOfDay, true);
 
@@ -1737,6 +1959,34 @@ export default function App() {
         s.gameSettings.cameraMode !== 'first-person'
       );
 
+      // Multiplayer sync: send local movement/animation & smoothly interpolate remote avatars
+      if (s.sessionMode === 'multiplayer') {
+        const net = networkClientRef.current;
+        if (net) {
+          const serverTime = net.getServerTimeOfDay();
+          if (serverTime !== null) {
+            sky.setTimeOfDay(serverTime);
+          }
+          net.sendMove({
+            x: playerPos.x,
+            y: playerPos.y,
+            z: playerPos.z,
+            yaw: engine.cameraYaw,
+            pitch: engine.cameraPitch,
+            isMoving: isMovingHoriz,
+            isSneaking,
+            isMining: engine.isMining,
+            isFlying: s.playerRole === 'admin' ? s.isFlying : false,
+            heldItem: s.inventory[s.selectedHotbarIndex]?.id || '',
+            hasArmor: s.playerStats.armor >= 6,
+            hasHelmet: s.playerStats.armor >= 10,
+          });
+        }
+        remotePlayersRef.current.forEach((remoteModel) => {
+          remoteModel.interpolateRemote(dt, time);
+        });
+      }
+
       // Throttled HUD updates (6Hz) + change-checks so standing still causes zero React re-renders
       if (time - engine.lastUiUpdate > 160) {
         engine.lastUiUpdate = time;
@@ -1916,6 +2166,10 @@ export default function App() {
 
     // Multi-block or Symmetry breaking
     if (buildConfig.brushMode !== 'single' || buildConfig.symmetry !== 'none') {
+      if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+        showToast('WorldEdit brushes & symmetry are Admin-only in Global World');
+        return;
+      }
       const changes = WorldBuilder.applyBrush(
         engine.world,
         hit.x,
@@ -1930,6 +2184,12 @@ export default function App() {
         gameMode === 'creative'
       );
       pushUndo(changes);
+      if (sessionMode === 'multiplayer' && changes.length > 0) {
+        networkClientRef.current?.sendBlockBatch(
+          changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+          playerRole === 'admin' ? 'worldedit' : 'build'
+        );
+      }
       soundsRef.current.playDig('stone');
       engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, '#9ca3af', 8);
       return;
@@ -1974,6 +2234,12 @@ export default function App() {
       }
       engine.world.rebuildDirtyChunks();
       pushUndo(changes);
+      if (sessionMode === 'multiplayer' && changes.length > 0) {
+        networkClientRef.current?.sendBlockBatch(
+          changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+          'vein'
+        );
+      }
       soundsRef.current.playDig(def?.soundType || 'stone');
       soundsRef.current.playCritHit();
       engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, '#facc15', 14);
@@ -1999,6 +2265,9 @@ export default function App() {
     engine.world.setBlock(hit.x, hit.y, hit.z, BlockType.AIR);
     engine.world.rebuildDirtyChunks();
     pushUndo([{ x: hit.x, y: hit.y, z: hit.z, oldType, newType: BlockType.AIR }]);
+    if (sessionMode === 'multiplayer') {
+      networkClientRef.current?.sendBlockUpdate(hit.x, hit.y, hit.z, BlockType.AIR, oldType);
+    }
     soundsRef.current.playDig(def?.soundType || 'stone');
     engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, '#a8a29e', 6);
 
@@ -2052,9 +2321,13 @@ export default function App() {
     // Workstation & TNT Interaction
     if (hit.hit) {
       if (hit.block === BlockType.TNT && !engine.keys['ShiftLeft']) {
-        engine.entities.igniteTNT(engine.world, hit.x, hit.y, hit.z);
-        soundsRef.current.playCreeperHiss();
-        showToast('TNT Ignited!');
+        if (sessionMode === 'multiplayer') {
+          networkClientRef.current?.sendTntIgnite(hit.x, hit.y, hit.z);
+        } else {
+          engine.entities.igniteTNT(engine.world, hit.x, hit.y, hit.z);
+          soundsRef.current.playCreeperHiss();
+          showToast('TNT Ignited!');
+        }
         return;
       }
       if (hit.block === BlockType.CRAFTING_TABLE) {
@@ -2211,6 +2484,9 @@ export default function App() {
         engine.world.setBlock(liqHit.x, liqHit.y, liqHit.z, BlockType.AIR);
         engine.world.rebuildDirtyChunks(2);
         pushUndo([{ x: liqHit.x, y: liqHit.y, z: liqHit.z, oldType: liqHit.block, newType: BlockType.AIR }]);
+        if (sessionMode === 'multiplayer') {
+          networkClientRef.current?.sendBlockUpdate(liqHit.x, liqHit.y, liqHit.z, BlockType.AIR, liqHit.block);
+        }
         engine.hand.swing();
         soundsRef.current.playBucketFill(isLava);
         const filledId: ItemId = isLava ? 'lava_bucket' : 'water_bucket';
@@ -2244,6 +2520,9 @@ export default function App() {
         engine.world.setBlock(placeX, placeY, placeZ, liquidBlock);
         engine.world.rebuildDirtyChunks(2);
         pushUndo([{ x: placeX, y: placeY, z: placeZ, oldType: existing, newType: liquidBlock }]);
+        if (sessionMode === 'multiplayer') {
+          networkClientRef.current?.sendBlockUpdate(placeX, placeY, placeZ, liquidBlock, existing);
+        }
         engine.hand.swing();
         soundsRef.current.playBucketEmpty(isLava);
         if (gameMode !== 'creative') {
@@ -2261,6 +2540,11 @@ export default function App() {
     if (hit.hit && held) {
       const blockType = ITEM_TO_BLOCK[held.id];
       if (!blockType) return;
+
+      if (sessionMode === 'multiplayer' && playerRole !== 'admin' && (buildConfig.brushMode !== 'single' || buildConfig.symmetry !== 'none')) {
+        showToast('WorldEdit brushes & symmetry are Admin-only in Global World');
+        return;
+      }
 
       const placeX = hit.x + hit.normal[0];
       const placeY = hit.y + hit.normal[1];
@@ -2290,10 +2574,27 @@ export default function App() {
         buildConfig.brushMode,
         buildConfig,
         engine.cameraYaw,
-        false
+        false,
+        gameMode === 'creative'
       );
       if (changes.length > 0) {
         pushUndo(changes);
+        if (sessionMode === 'multiplayer') {
+          if (changes.length === 1 && buildConfig.brushMode === 'single' && buildConfig.symmetry === 'none') {
+            networkClientRef.current?.sendBlockUpdate(
+              changes[0].x,
+              changes[0].y,
+              changes[0].z,
+              changes[0].newType,
+              changes[0].oldType
+            );
+          } else {
+            networkClientRef.current?.sendBlockBatch(
+              changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+              playerRole === 'admin' ? 'worldedit' : 'build'
+            );
+          }
+        }
         engine.hand.swing();
         const placedDef = BLOCK_DEFS[blockType];
         soundsRef.current.playBlockPlace(placedDef?.soundType || 'wood');
@@ -2323,6 +2624,12 @@ export default function App() {
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.target !== mountRef.current?.querySelector('canvas') && e.target !== mountRef.current) return;
     if (activeModal !== 'none' || gameState !== 'playing') return;
+
+    if (isChatOpen) {
+      setIsChatOpen(false);
+      if (!touchControlsEnabled) tryLockPointer();
+      return;
+    }
 
     if (!touchControlsEnabled && document.pointerLockElement !== mountRef.current?.querySelector('canvas')) {
       tryLockPointer();
@@ -2387,10 +2694,295 @@ export default function App() {
     setSelectedHotbarIndex((prev) => (e.deltaY > 0 ? (prev + 1) % 9 : (prev + 8) % 9));
   };
 
-  // Start / Respawn World
+  // Join the single shared Global Public World (Colyseus)
+  const handleJoinGlobalWorld = async (nickname: string, adminPasscode?: string) => {
+    const engine = engineRef.current;
+    if (!engine || isConnectingMp) return;
+
+    setIsConnectingMp(true);
+    setMpError(null);
+    mpStateReadyRef.current = false;
+    setChatMessages([]);
+    setOnlinePlayers([]);
+    setIsChatOpen(false);
+    setIsPlayersOpen(false);
+    setUnreadChatCount(0);
+
+    try {
+      await networkClientRef.current?.disconnect();
+      clearRemotePlayers();
+
+      const client = new MultiplayerClient({
+        onStatusChange: (status, errMsg) => {
+          setNetworkStatus(status);
+          if (status === 'reconnecting') {
+            showToast(errMsg || 'Reconnecting to Global World...');
+          } else if (status === 'error' && errMsg) {
+            setMpError(errMsg);
+          }
+        },
+        onOnlineCountChange: (count) => setOnlineCount(count),
+        onPlayersRosterChange: (roster) => {
+          setOnlinePlayers(roster);
+          setOnlineCount(roster.length);
+        },
+        onChatHistory: (history) => {
+          if (history.length === 0) return;
+          setChatMessages((prev) => {
+            const byId = new Map<string, GlobalChatMessage>();
+            for (const m of history) byId.set(m.id, m);
+            for (const m of prev) byId.set(m.id, m);
+            return Array.from(byId.values())
+              .sort((a, b) => a.createdAt - b.createdAt)
+              .slice(-80);
+          });
+        },
+        onChatMessage: (msg) => {
+          setChatMessages((prev) => {
+            if (prev.some((existing) => existing.id === msg.id)) return prev;
+            return [...prev.slice(-79), msg];
+          });
+          if (!stateRefs.current.isChatOpen && !msg.isSystem) {
+            setUnreadChatCount((c) => Math.min(99, c + 1));
+          }
+        },
+        onPlayerJoin: (remote: RemotePlayerState) => {
+          if (remote.sessionId === client.getSessionId()) return;
+          const eng = engineRef.current;
+          if (!eng) return;
+          let model = remotePlayersRef.current.get(remote.sessionId);
+          if (!model) {
+            model = new PlayerModel(eng.scene, {
+              nickname: remote.nickname,
+              role: remote.role,
+              isRemote: true,
+            });
+            remotePlayersRef.current.set(remote.sessionId, model);
+          }
+          model.setRemoteTarget(remote);
+        },
+        onPlayerUpdate: (remote: RemotePlayerState) => {
+          if (remote.sessionId === client.getSessionId()) return;
+          const eng = engineRef.current;
+          if (!eng) return;
+          let model = remotePlayersRef.current.get(remote.sessionId);
+          if (!model) {
+            model = new PlayerModel(eng.scene, {
+              nickname: remote.nickname,
+              role: remote.role,
+              isRemote: true,
+            });
+            remotePlayersRef.current.set(remote.sessionId, model);
+          }
+          model.setRemoteTarget(remote);
+        },
+        onPlayerLeave: (sessionId: string) => {
+          const model = remotePlayersRef.current.get(sessionId);
+          if (model) {
+            model.dispose();
+            remotePlayersRef.current.delete(sessionId);
+          }
+        },
+        onRoleUpdate: (role, mode, fly) => {
+          setPlayerRole(role);
+          setGameMode(mode);
+          setIsFlying(fly);
+        },
+        onNotice: (msg) => showToast(msg),
+        onBlockBatch: (changes) => {
+          engineRef.current?.world.applyNetworkBlocks(changes, true);
+        },
+        onBlockRollback: (rollbacks, reason) => {
+          if (rollbacks.length > 0) {
+            engineRef.current?.world.applyNetworkBlocks(rollbacks, true);
+          }
+          if (reason) showToast(reason);
+        },
+        onChunkMods: (blocks) => {
+          engineRef.current?.world.applyNetworkBlocks(blocks, true);
+        },
+        onTntPrimed: (p) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.entities.spawnVisualPrimedTNT(eng.world, p.x, p.y, p.z, (p.fuseMs || 2500) / 1000);
+          soundsRef.current.playCreeperHiss();
+        },
+        onTntExplode: (p) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.entities.triggerRemoteExplosionFX(
+            p.x,
+            p.y,
+            p.z,
+            p.radius || 2,
+            eng.playerPos,
+            (dmg, kb) => applyDamageRef.current(dmg, kb)
+          );
+        },
+        onReconnected: (welcome) => {
+          clearRemotePlayers();
+          setPlayerRole(welcome.role);
+          setGameMode(welcome.gameMode);
+          setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+          const eng = engineRef.current;
+          if (eng) {
+            eng.sky.setTimeOfDay(welcome.timeOfDay);
+            client.requestChunkMods(eng.world.getLoadedChunkCoords(), true);
+          }
+          showToast('Reconnected to Global World!');
+        },
+      });
+
+      networkClientRef.current = client;
+      const welcome = await client.connect(nickname, adminPasscode);
+
+      setSessionMode('multiplayer');
+      setPlayerRole(welcome.role);
+      setGameMode(welcome.gameMode);
+      setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+      if (welcome.role !== 'admin') {
+        setBuildConfig((prev) => ({
+          ...prev,
+          brushMode: 'single',
+          symmetry: 'none',
+          wandMode: false,
+          replaceMode: false,
+          pos1: null,
+          pos2: null,
+        }));
+      }
+      setActiveModal('none');
+      setUndoStack([]);
+      setRedoStack([]);
+      setMountedVehicleType(null);
+      engine.vehicles.clearAll();
+      engine.entities.isMultiplayer = true;
+
+      // Starter survival kit (or restored server inventory)
+      let nextInv: (ItemStack | null)[] | null = null;
+      if (welcome.inventoryJson) {
+        try {
+          const parsed = JSON.parse(welcome.inventoryJson);
+          if (Array.isArray(parsed) && parsed.length === 36) nextInv = parsed;
+        } catch {
+          nextInv = null;
+        }
+      }
+      if (!nextInv) {
+        nextInv = new Array(36).fill(null);
+        nextInv[0] = {
+          id: 'wooden_sword',
+          count: 1,
+          durability: ITEM_MAX_DURABILITY.wooden_sword,
+          maxDurability: ITEM_MAX_DURABILITY.wooden_sword,
+        };
+        nextInv[1] = {
+          id: 'wooden_pickaxe',
+          count: 1,
+          durability: ITEM_MAX_DURABILITY.wooden_pickaxe,
+          maxDurability: ITEM_MAX_DURABILITY.wooden_pickaxe,
+        };
+        nextInv[2] = { id: 'torch', count: 16 };
+        nextInv[3] = { id: 'bread', count: 6 };
+        nextInv[4] = { id: 'oak_planks', count: 32 };
+      }
+      setInventory(nextInv);
+
+      setPlayerStats({
+        health: welcome.health ?? 20,
+        maxHealth: 20,
+        hunger: welcome.hunger ?? 20,
+        maxHunger: 20,
+        saturation: 20,
+        oxygen: 20,
+        maxOxygen: 20,
+        experience: 0,
+        level: 1,
+        armor: 0,
+      });
+
+      engine.world.setSeed(welcome.worldSeed || 42817);
+      engine.world.resetFluidSimulation();
+      engine.world.clearWorldData();
+      engine.world.setUnderwaterCulling(false);
+      engine.world.generateInitialWorld(
+        welcome.spawn.x,
+        welcome.spawn.z,
+        gameSettings.renderDistance
+      );
+      await client.requestChunkModsAndWait(engine.world.getLoadedChunkCoords(), 800);
+
+      const groundY = engine.world.findHighestSolidY(
+        Math.floor(welcome.spawn.x),
+        Math.floor(welcome.spawn.z)
+      );
+      const spawnY = Math.max(welcome.spawn.y, groundY + 1.6);
+      engine.playerPos.set(welcome.spawn.x, spawnY, welcome.spawn.z);
+      engine.playerVel.set(0, 0, 0);
+      engine.cameraYaw = welcome.spawn.yaw || 0;
+      engine.cameraPitch = welcome.spawn.pitch || 0;
+      engine.camera.rotation.set(engine.cameraPitch, engine.cameraYaw, 0, 'YXZ');
+
+      scratchRef.current.fallPeakY = spawnY;
+      scratchRef.current.coyoteTimer = 0;
+      scratchRef.current.jumpBufferTimer = 0;
+      scratchRef.current.lavaTimer = 0;
+      scratchRef.current.drownTimer = 0;
+      scratchRef.current.hungerDrainAccum = 0;
+      scratchRef.current.regenTimer = 0;
+      scratchRef.current.lastDragonKey = '';
+      scratchRef.current.wasInWater = false;
+      scratchRef.current.wasHeadInWater = false;
+      scratchRef.current.wasGrounded = true;
+      scratchRef.current.stepDistAccum = 0;
+      scratchRef.current.landingDip = 0;
+      scratchRef.current.cameraShake = 0;
+      setIsUnderwater(false);
+
+      engine.entities.spawnInitialPack(engine.world, Math.floor(welcome.spawn.x), Math.floor(welcome.spawn.z), welcome.gameMode);
+      engine.sky.isAutoCycle = false;
+      engine.sky.setTimeOfDay(welcome.timeOfDay);
+
+      setTouchSprint(false);
+      touchMoveRef.current = { forward: 0, right: 0 };
+      lookTouchRef.current.id = null;
+      mpStateReadyRef.current = true;
+      setGameState('playing');
+      showToast(
+        welcome.role === 'admin'
+          ? 'Connected to Global World as ADMIN'
+          : 'Joined Global Public World (Survival)'
+      );
+      tryLockPointer();
+    } catch (err: any) {
+      mpStateReadyRef.current = false;
+      setMpError(err?.message || 'Failed to connect to Global World server.');
+      await networkClientRef.current?.disconnect();
+      networkClientRef.current = null;
+      clearRemotePlayers();
+    } finally {
+      setIsConnectingMp(false);
+    }
+  };
+
+  // Start / Respawn Singleplayer World
   const handleStartGame = (mode: GameMode, seed: number) => {
     const engine = engineRef.current;
     if (!engine) return;
+
+    mpStateReadyRef.current = false;
+    void networkClientRef.current?.disconnect();
+    networkClientRef.current = null;
+    clearRemotePlayers();
+    engine.entities.isMultiplayer = false;
+    setSessionMode('singleplayer');
+    setPlayerRole('player');
+    setNetworkStatus('disconnected');
+    setChatMessages([]);
+    setOnlinePlayers([]);
+    setIsChatOpen(false);
+    setIsPlayersOpen(false);
+    setUnreadChatCount(0);
 
     setGameMode(mode);
     setIsFlying(mode === 'creative' || mode === 'spectator');
@@ -2506,6 +3098,10 @@ export default function App() {
   const handleRegionAction = (op: 'fill' | 'hollow' | 'walls' | 'clear' | 'copy' | 'paste') => {
     const engine = engineRef.current;
     if (!engine) return;
+    if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+      showToast('WorldEdit tools are Admin-only in Global World');
+      return;
+    }
     const { pos1, pos2 } = buildConfig;
 
     try {
@@ -2531,6 +3127,12 @@ export default function App() {
         };
         const changes = WorldBuilder.pasteClipboard(engine.world, clipboard, origin);
         pushUndo(changes);
+        if (sessionMode === 'multiplayer' && changes.length > 0) {
+          networkClientRef.current?.sendBlockBatch(
+            changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+            'worldedit'
+          );
+        }
         soundsRef.current.playBlockPlace();
         showToast(`Pasted ${changes.length} blocks`);
         return;
@@ -2541,6 +3143,12 @@ export default function App() {
       const fillBlock = (heldId && ITEM_TO_BLOCK[heldId]) || BlockType.STONE_BRICKS;
       const changes = WorldBuilder.applyRegionOperation(engine.world, pos1, pos2, op, fillBlock);
       pushUndo(changes);
+      if (sessionMode === 'multiplayer' && changes.length > 0) {
+        networkClientRef.current?.sendBlockBatch(
+          changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+          'worldedit'
+        );
+      }
       soundsRef.current.playBlockPlace();
       showToast(`Applied ${op.toUpperCase()} (${changes.length} blocks)`);
     } catch (err: any) {
@@ -2551,6 +3159,10 @@ export default function App() {
   const handlePlaceBlueprint = (template: StructureTemplate) => {
     const engine = engineRef.current;
     if (!engine) return;
+    if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+      showToast('Blueprints are Admin-only in Global World');
+      return;
+    }
     const fx = Math.round(-Math.sin(engine.cameraYaw) * 6);
     const fz = Math.round(-Math.cos(engine.cameraYaw) * 6);
     const ox = Math.floor(engine.playerPos.x) + fx;
@@ -2559,6 +3171,12 @@ export default function App() {
 
     placeStructure(engine.world, ox, oy, oz, template, (history) => {
       pushUndo(history);
+      if (sessionMode === 'multiplayer' && history.length > 0) {
+        networkClientRef.current?.sendBlockBatch(
+          history.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+          'worldedit'
+        );
+      }
       showToast(`Built ${template.name} (${history.length} blocks)`);
     });
   };
@@ -2595,6 +3213,9 @@ export default function App() {
           onStartGame={handleStartGame}
           hasSavedWorld={hasSavedWorld}
           onLoadSavedWorld={handleLoadWorld}
+          onJoinGlobalWorld={handleJoinGlobalWorld}
+          isConnectingMp={isConnectingMp}
+          mpError={mpError}
         />
       )}
 
@@ -2650,29 +3271,90 @@ export default function App() {
               }))
             }
             onOpenSettings={() => {
+              setIsChatOpen(false);
+              setIsPlayersOpen(false);
               document.exitPointerLock?.();
               setActiveModal('settings');
             }}
             onOpenInventory={() => {
+              setIsChatOpen(false);
+              setIsPlayersOpen(false);
               document.exitPointerLock?.();
               setActiveModal('inventory');
             }}
             onOpenBuildStudio={() => {
+              if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+                showToast('WorldEdit & Architect Studio are Admin-only in Global World');
+                return;
+              }
+              setIsChatOpen(false);
+              setIsPlayersOpen(false);
               document.exitPointerLock?.();
               setActiveModal('build');
             }}
             onOpenPause={() => {
+              setIsChatOpen(false);
+              setIsPlayersOpen(false);
               document.exitPointerLock?.();
               setActiveModal('pause');
             }}
-            onToggleFly={() => setIsFlying((prev) => !prev)}
+            onToggleFly={toggleFlightSafe}
             onToggleHoverLock={() =>
               setFlightConfig((prev) => ({ ...prev, hoverLock: !prev.hoverLock }))
             }
+            sessionMode={sessionMode}
+            networkStatus={networkStatus}
+            onlineCount={onlineCount}
+            playerRole={playerRole}
+            chatMessages={chatMessages}
+            isChatOpen={isChatOpen}
+            onToggleChat={() => {
+              setIsPlayersOpen(false);
+              setIsChatOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  if (engineRef.current) engineRef.current.keys = {};
+                  document.exitPointerLock?.();
+                  setUnreadChatCount(0);
+                } else if (!touchControlsEnabled) {
+                  tryLockPointer();
+                }
+                return next;
+              });
+            }}
+            onCloseChat={(restorePointer) => {
+              setIsChatOpen(false);
+              if (restorePointer && !touchControlsEnabled) {
+                tryLockPointer();
+              }
+            }}
+            onSendChat={(text) => {
+              const ok = networkClientRef.current?.sendChat(text) ?? false;
+              if (!ok) {
+                showToast('Cannot send empty message or server disconnected');
+              }
+              return ok;
+            }}
+            unreadChatCount={unreadChatCount}
+            onlinePlayers={onlinePlayers}
+            isPlayersOpen={isPlayersOpen}
+            onTogglePlayers={() => {
+              setIsChatOpen(false);
+              setIsPlayersOpen((prev) => !prev);
+            }}
+            onClosePlayers={() => {
+              setIsPlayersOpen(false);
+              if (!touchControlsEnabled) tryLockPointer();
+            }}
+            onRetryMultiplayer={() => {
+              void networkClientRef.current?.retryConnection().catch((err: any) => {
+                showToast(err?.message || 'Retry failed — still attempting recovery...');
+              });
+            }}
           />
 
           <TouchControls
-            visible={touchControlsEnabled && activeModal === 'none'}
+            visible={touchControlsEnabled && activeModal === 'none' && !isChatOpen && !isPlayersOpen}
             isFlying={isFlying}
             isUnderwater={isUnderwater}
             isSprinting={touchSprint}
@@ -2719,7 +3401,7 @@ export default function App() {
           isOpen={true}
           onClose={closeModalToGame}
           isFlying={isFlying}
-          onToggleFly={() => setIsFlying((prev) => !prev)}
+          onToggleFly={toggleFlightSafe}
           flightConfig={flightConfig}
           onUpdateFlightConfig={(patch) => setFlightConfig((prev) => ({ ...prev, ...patch }))}
           buildConfig={buildConfig}
@@ -2785,7 +3467,15 @@ export default function App() {
             const oz = Math.floor(eng.playerPos.z) - 8;
             const oy = Math.max(20, Math.floor(eng.playerPos.y) - 1);
             if (arena) {
-              placeStructure(eng.world, ox, oy, oz, arena, pushUndo);
+              placeStructure(eng.world, ox, oy, oz, arena, (history) => {
+                pushUndo(history);
+                if (sessionMode === 'multiplayer' && history.length > 0) {
+                  networkClientRef.current?.sendBlockBatch(
+                    history.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType, oldType: c.oldType })),
+                    'worldedit'
+                  );
+                }
+              });
             }
             eng.playerPos.set(ox + 8.5, oy + 1.2, oz + 2.5);
             eng.playerVel.set(0, 0, 0);
@@ -2890,16 +3580,51 @@ export default function App() {
           onOpenAdvancements={() => setActiveModal('advancements')}
           onOpenSettings={() => setActiveModal('settings')}
           onQuitToTitle={() => {
-            handleSaveWorld();
+            if (sessionMode === 'multiplayer') {
+              if (mpStateReadyRef.current) {
+                networkClientRef.current?.sendPlayerState(
+                  {
+                    health: playerStats.health,
+                    hunger: playerStats.hunger,
+                    inventoryJson: JSON.stringify(inventory),
+                  },
+                  true
+                );
+              }
+              mpStateReadyRef.current = false;
+              void networkClientRef.current?.disconnect();
+              networkClientRef.current = null;
+              clearRemotePlayers();
+              setSessionMode('singleplayer');
+              setPlayerRole('player');
+              setNetworkStatus('disconnected');
+              setChatMessages([]);
+              setOnlinePlayers([]);
+              setIsChatOpen(false);
+              setIsPlayersOpen(false);
+              setUnreadChatCount(0);
+            } else {
+              handleSaveWorld();
+            }
             setActiveModal('none');
             setGameState('title');
           }}
           gameMode={gameMode}
           onChangeGameMode={(m) => {
+            if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+              showToast('Only Admins can change game mode in Global World');
+              return;
+            }
             setGameMode(m);
-            setIsFlying(m === 'creative' || m === 'spectator');
+            const fly = m === 'creative' || m === 'spectator';
+            setIsFlying(fly);
+            if (sessionMode === 'multiplayer') {
+              networkClientRef.current?.sendAdminMode(m, fly);
+            }
             showToast(`Switched to ${m.toUpperCase()} mode`);
           }}
+          sessionMode={sessionMode}
+          playerRole={playerRole}
         />
       )}
 
@@ -2936,7 +3661,22 @@ export default function App() {
             <h1 className="text-4xl font-extrabold text-red-500 mb-2 tracking-widest">YOU DIED!</h1>
             <p className="text-stone-400 text-sm mb-6">Score: {playerStats.level * 100}</p>
             <button
-              onClick={() => handleStartGame(gameMode, engineRef.current?.world.seed || 42817)}
+              onClick={() => {
+                if (sessionMode === 'multiplayer') {
+                  const eng = engineRef.current;
+                  if (eng) {
+                    const safe = eng.world.findSafeDryLandSpawn(0, 0);
+                    eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
+                    eng.playerVel.set(0, 0, 0);
+                    scratchRef.current.fallPeakY = safe.y + 1.6;
+                  }
+                  setPlayerStats((p) => ({ ...p, health: p.maxHealth, hunger: p.maxHunger, oxygen: p.maxOxygen }));
+                  setGameState('playing');
+                  tryLockPointer();
+                } else {
+                  handleStartGame(gameMode, engineRef.current?.world.seed || 42817);
+                }
+              }}
               className="w-full py-3 bg-red-700 hover:bg-red-600 border-2 border-red-400 rounded font-bold uppercase tracking-wider text-sm cursor-pointer"
             >
               Respawn
