@@ -111,10 +111,10 @@ function getOrCreatePlayerKey(): string {
 
 function readConfiguredWsEnv(): string | undefined {
   try {
-    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
-    return metaEnv?.VITE_MULTIPLAYER_WS_URL;
+    return import.meta.env.VITE_MULTIPLAYER_WS_URL;
   } catch {
-    return undefined;
+    return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.VITE_MULTIPLAYER_WS_URL;
   }
 }
 
