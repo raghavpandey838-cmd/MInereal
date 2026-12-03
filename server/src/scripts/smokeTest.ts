@@ -5,10 +5,102 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { Client } from '@colyseus/sdk';
-import { BlockType } from '../types/world.js';
+import { type BlockDelta, BlockType, type GameMode, type PlayerRole } from '../types/world.js';
+
+interface WelcomePayload {
+  sessionId: string;
+  roomId: string;
+  worldSeed: number;
+  timeOfDay: number;
+  role: PlayerRole;
+  gameMode: GameMode;
+  isFlying: boolean;
+  spawn: { x: number; y: number; z: number; yaw: number; pitch: number };
+  health: number;
+  hunger: number;
+  inventoryJson: string | null;
+  modifiedBlockCount: number;
+}
+
+interface ErrorNoticePayload {
+  message: string;
+}
+
+interface BlockBatchBroadcast {
+  changes: BlockDelta[];
+  source?: string;
+  actorSessionId?: string;
+  seq: number;
+}
+
+interface BlockAckBroadcast {
+  seq: number;
+  changes: BlockDelta[];
+}
+
+interface BlockRejectCoord {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface BlockRejectBroadcast {
+  reason?: string;
+  changes?: BlockRejectCoord[];
+}
+
+interface ChunkModsBroadcast {
+  blocks: BlockDelta[];
+}
+
+interface TntPrimedBroadcast {
+  x: number;
+  y: number;
+  z: number;
+  fuseMs: number;
+  actorSessionId: string;
+}
+
+interface TntExplodeBroadcast {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  explosionId: number;
+}
+
+interface ChatBroadcast {
+  id: number;
+  senderName: string;
+  role: PlayerRole | 'system';
+  message: string;
+  createdAt: number;
+  isSystem?: boolean;
+}
+
+interface SmokePlayerState {
+  sessionId: string;
+  playerKey: string;
+  nickname: string;
+  role: string;
+  gameMode: string;
+  x: number;
+  y: number;
+  z: number;
+  isFlying: boolean;
+}
+
+interface SmokeWorldState {
+  players: Map<string, SmokePlayerState>;
+  onlineCount: number;
+  chatMessages: Iterable<ChatBroadcast>;
+}
 
 const TEMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'minereal-smoke-'));
 const TEMP_DB = path.join(TEMP_DIR, 'smoke.sqlite');
@@ -54,11 +146,11 @@ async function run(): Promise<void> {
     assert.equal(infoJson.storageMode, 'sqlite');
 
     // Join player A (normal survival player) and player B (admin)
-    const roomA = await clientA.joinOrCreate('global_world', {
+    const roomA = await clientA.joinOrCreate<SmokeWorldState>('global_world', {
       nickname: 'Alice',
       playerKey: 'smoke_alice_001',
     });
-    const roomB = await clientB.joinOrCreate('global_world', {
+    const roomB = await clientB.joinOrCreate<SmokeWorldState>('global_world', {
       nickname: 'AdminBob',
       playerKey: 'smoke_admin_001',
       adminPasscode: TEST_ADMIN_PASSCODE,
@@ -78,58 +170,59 @@ async function run(): Promise<void> {
     assert.equal(secondRoomRejected, true, 'Creating a separate room must be rejected.');
     console.log('   ✓ Creating a separate/private room is blocked.');
 
-    let aliceWelcome: any = null;
+    let aliceWelcome: WelcomePayload | null = null;
     let aliceErrors: string[] = [];
-    let bobReceivedBatches: any[] = [];
-    let aliceReceivedBatches: any[] = [];
-    let aliceAcks: any[] = [];
-    let bobAcks: any[] = [];
-    let aliceRejects: any[] = [];
-    let aliceTntPrimed: any[] = [];
-    let aliceTntExplosions: any[] = [];
-    let aliceReceivedChats: any[] = [];
-    let bobReceivedChats: any[] = [];
+    let bobReceivedBatches: BlockBatchBroadcast[] = [];
+    let aliceReceivedBatches: BlockBatchBroadcast[] = [];
+    let aliceAcks: BlockAckBroadcast[] = [];
+    let bobAcks: BlockAckBroadcast[] = [];
+    let aliceRejects: BlockRejectBroadcast[] = [];
+    let aliceTntPrimed: TntPrimedBroadcast[] = [];
+    let aliceTntExplosions: TntExplodeBroadcast[] = [];
+    let aliceReceivedChats: ChatBroadcast[] = [];
+    let bobReceivedChats: ChatBroadcast[] = [];
 
-    roomA.onMessage('welcome', (msg) => {
+    roomA.onMessage('welcome', (msg: WelcomePayload) => {
       aliceWelcome = msg;
     });
-    roomA.onMessage('error_notice', (msg) => {
+    roomA.onMessage('error_notice', (msg: ErrorNoticePayload) => {
       aliceErrors.push(msg.message);
     });
-    roomA.onMessage('chat_message', (msg) => {
+    roomA.onMessage('chat_message', (msg: ChatBroadcast) => {
       aliceReceivedChats.push(msg);
     });
-    roomB.onMessage('chat_message', (msg) => {
+    roomB.onMessage('chat_message', (msg: ChatBroadcast) => {
       bobReceivedChats.push(msg);
     });
-    roomA.onMessage('block_batch', (msg) => {
+    roomA.onMessage('block_batch', (msg: BlockBatchBroadcast) => {
       aliceReceivedBatches.push(msg);
     });
-    roomB.onMessage('block_batch', (msg) => {
+    roomB.onMessage('block_batch', (msg: BlockBatchBroadcast) => {
       bobReceivedBatches.push(msg);
     });
-    roomA.onMessage('block_ack', (msg) => {
+    roomA.onMessage('block_ack', (msg: BlockAckBroadcast) => {
       aliceAcks.push(msg);
     });
-    roomB.onMessage('block_ack', (msg) => {
+    roomB.onMessage('block_ack', (msg: BlockAckBroadcast) => {
       bobAcks.push(msg);
     });
-    roomA.onMessage('block_reject', (msg) => {
+    roomA.onMessage('block_reject', (msg: BlockRejectBroadcast) => {
       aliceRejects.push(msg);
     });
-    roomA.onMessage('tnt_primed', (msg) => {
+    roomA.onMessage('tnt_primed', (msg: TntPrimedBroadcast) => {
       aliceTntPrimed.push(msg);
     });
-    roomA.onMessage('tnt_explode', (msg) => {
+    roomA.onMessage('tnt_explode', (msg: TntExplodeBroadcast) => {
       aliceTntExplosions.push(msg);
     });
 
     roomA.send('request_welcome');
     await delay(150);
-    assert.ok(aliceWelcome, 'Expected welcome payload for Alice');
-    assert.equal(aliceWelcome.gameMode, 'survival');
-    assert.equal(aliceWelcome.role, 'player');
-    assert.equal((roomA.state as any).players.size, 2);
+    const resolvedWelcome = aliceWelcome as WelcomePayload | null;
+    assert.ok(resolvedWelcome, 'Expected welcome payload for Alice');
+    assert.equal(resolvedWelcome.gameMode, 'survival');
+    assert.equal(resolvedWelcome.role, 'player');
+    assert.equal(roomA.state.players.size, 2);
     console.log('   ✓ Default mode is Survival and online player list tracks both players.');
 
     // Normal player movement sync + forced non-flying check
@@ -143,7 +236,7 @@ async function run(): Promise<void> {
       isFlying: true, // Should be forced false for non-admin
     });
     await delay(120);
-    const aliceState = (roomB.state as any).players.get(roomA.sessionId);
+    const aliceState = roomB.state.players.get(roomA.sessionId);
     assert.ok(aliceState);
     assert.equal(Math.round(aliceState.x), 5);
     assert.equal(aliceState.isFlying, false);
@@ -152,7 +245,7 @@ async function run(): Promise<void> {
     // Normal player attempts admin_mode -> must be rejected
     roomA.send('admin_mode', { gameMode: 'creative', isFlying: true });
     await delay(100);
-    assert.ok(aliceErrors.some((e) => e.toLowerCase().includes('admin')));
+    assert.ok(aliceErrors.some((e: string) => e.toLowerCase().includes('admin')));
     console.log('   ✓ Normal player blocked from switching to Creative mode.');
 
     // 1) Normal player single-block place & break within reach -> synced to Bob & ACKed to Alice
@@ -164,15 +257,20 @@ async function run(): Promise<void> {
     });
     await delay(120);
     assert.ok(
-      bobReceivedBatches.some((batch) =>
-        (batch.changes || []).some((b: any) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS)
+      bobReceivedBatches.some((batch: BlockBatchBroadcast) =>
+        (batch.changes || []).some(
+          (b: BlockDelta) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS
+        )
       ),
       'Bob should receive Alice block placement'
     );
     assert.ok(
-      aliceAcks.some((ack) =>
-        typeof ack.seq === 'number' &&
-        (ack.changes || []).some((b: any) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS)
+      aliceAcks.some(
+        (ack: BlockAckBroadcast) =>
+          typeof ack.seq === 'number' &&
+          (ack.changes || []).some(
+            (b: BlockDelta) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS
+          )
       ),
       'Alice should receive block_ack with seq'
     );
@@ -186,8 +284,10 @@ async function run(): Promise<void> {
     });
     await delay(120);
     assert.ok(
-      aliceReceivedBatches.some((batch) =>
-        (batch.changes || []).some((b: any) => b.x === 7 && b.y === 42 && b.z === 6 && b.type === BlockType.AIR)
+      aliceReceivedBatches.some((batch: BlockBatchBroadcast) =>
+        (batch.changes || []).some(
+          (b: BlockDelta) => b.x === 7 && b.y === 42 && b.z === 6 && b.type === BlockType.AIR
+        )
       ),
       'Alice should receive Bob single-block break'
     );
@@ -195,7 +295,7 @@ async function run(): Promise<void> {
 
     // 2) Vein Miner batched break sync
     bobReceivedBatches = [];
-    const veinChanges = [
+    const veinChanges: BlockDelta[] = [
       { x: 4, y: 42, z: 6, type: BlockType.AIR },
       { x: 4, y: 43, z: 6, type: BlockType.AIR },
       { x: 3, y: 43, z: 6, type: BlockType.AIR },
@@ -204,10 +304,10 @@ async function run(): Promise<void> {
     await delay(120);
     assert.ok(
       bobReceivedBatches.some(
-        (batch) =>
+        (batch: BlockBatchBroadcast) =>
           batch.source === 'vein' &&
           (batch.changes || []).length === 3 &&
-          batch.changes.some((b: any) => b.x === 3 && b.y === 43 && b.z === 6 && b.type === BlockType.AIR)
+          batch.changes.some((b: BlockDelta) => b.x === 3 && b.y === 43 && b.z === 6 && b.type === BlockType.AIR)
       ),
       'Bob should receive Alice Vein Miner batch'
     );
@@ -231,10 +331,16 @@ async function run(): Promise<void> {
     });
     await delay(120);
     assert.ok(
-      bobReceivedBatches.some((b) => b.source === 'fluid' && b.changes.some((c: any) => c.type === BlockType.WATER))
+      bobReceivedBatches.some(
+        (b: BlockBatchBroadcast) =>
+          b.source === 'fluid' && b.changes.some((c: BlockDelta) => c.type === BlockType.WATER)
+      )
     );
     assert.ok(
-      bobReceivedBatches.some((b) => b.source === 'gravity' && b.changes.some((c: any) => c.type === BlockType.SAND))
+      bobReceivedBatches.some(
+        (b: BlockBatchBroadcast) =>
+          b.source === 'gravity' && b.changes.some((c: BlockDelta) => c.type === BlockType.SAND)
+      )
     );
     console.log('   ✓ Fluid and falling-block batches synchronized.');
 
@@ -273,19 +379,21 @@ async function run(): Promise<void> {
     });
     await delay(150);
     assert.ok(
-      aliceRejects.some((r) => (r.changes || []).some((c: any) => c.x === 80 && c.z === 80)),
+      aliceRejects.some((r: BlockRejectBroadcast) => (r.changes || []).some((c: BlockRejectCoord) => c.x === 80 && c.z === 80)),
       'Out-of-reach edit must trigger block_reject'
     );
     assert.ok(
-      aliceRejects.some((r) => (r.changes || []).some((c: any) => c.y === 0)),
+      aliceRejects.some((r: BlockRejectBroadcast) => (r.changes || []).some((c: BlockRejectCoord) => c.y === 0)),
       'y=0 floor edit must trigger block_reject'
     );
     assert.ok(
-      aliceRejects.some((r) => (r.changes || []).some((c: any) => c.x === bedrockX && c.y === bedrockY && c.z === bedrockZ)),
+      aliceRejects.some((r: BlockRejectBroadcast) =>
+        (r.changes || []).some((c: BlockRejectCoord) => c.x === bedrockX && c.y === bedrockY && c.z === bedrockZ)
+      ),
       'Deterministic y<=4 bedrock edit must trigger block_reject'
     );
     assert.ok(
-      aliceRejects.some((r) => String(r.reason || '').toLowerCase().includes('worldedit')),
+      aliceRejects.some((r: BlockRejectBroadcast) => String(r.reason || '').toLowerCase().includes('worldedit')),
       'Non-admin WorldEdit batch must trigger block_reject'
     );
     console.log('   ✓ Server validation enforced reach, y<=4 bedrock protection, and admin-only WorldEdit.');
@@ -296,7 +404,7 @@ async function run(): Promise<void> {
     await delay(60);
     roomA.send('tnt_ignite', { x: 6, y: 42, z: 7 });
     await delay(100);
-    assert.ok(aliceErrors.some((e) => e.toLowerCase().includes('tnt')));
+    assert.ok(aliceErrors.some((e: string) => e.toLowerCase().includes('tnt')));
     console.log('   ✓ TNT blocked inside spawn protection radius.');
 
     // 6) Controlled TNT outside spawn protection near y=6 (verifies tnt_primed, tnt_explode, crater sync, and y<=4 protection)
@@ -308,12 +416,14 @@ async function run(): Promise<void> {
     roomA.send('tnt_ignite', { x: 30, y: 6, z: 30 });
     await delay(120);
     assert.ok(
-      aliceTntPrimed.some((t) => t.x === 30 && t.y === 6 && t.z === 30),
+      aliceTntPrimed.some((t: TntPrimedBroadcast) => t.x === 30 && t.y === 6 && t.z === 30),
       'tnt_primed should broadcast'
     );
     assert.ok(
       aliceReceivedBatches.some(
-        (b) => b.source === 'tnt' && (b.changes || []).some((c: any) => c.x === 30 && c.y === 6 && c.z === 30 && c.type === BlockType.AIR)
+        (b: BlockBatchBroadcast) =>
+          b.source === 'tnt' &&
+          (b.changes || []).some((c: BlockDelta) => c.x === 30 && c.y === 6 && c.z === 30 && c.type === BlockType.AIR)
       ),
       'Ignited TNT block should immediately clear to AIR across clients'
     );
@@ -321,15 +431,15 @@ async function run(): Promise<void> {
     // Wait for server 2500ms fuse detonation
     await delay(2650);
     assert.ok(
-      aliceTntExplosions.some((e) => e.x === 30 && e.y === 6 && e.z === 30),
+      aliceTntExplosions.some((e: TntExplodeBroadcast) => e.x === 30 && e.y === 6 && e.z === 30),
       'tnt_explode should broadcast after fuse'
     );
     const tntCraterBatch = aliceReceivedBatches.find(
-      (b) => b.source === 'tnt' && (b.changes || []).length > 10
+      (b: BlockBatchBroadcast) => b.source === 'tnt' && (b.changes || []).length > 10
     );
     assert.ok(tntCraterBatch, 'Controlled TNT crater block_batch should broadcast');
     assert.ok(
-      tntCraterBatch.changes.every((c: any) => c.y > 4),
+      tntCraterBatch.changes.every((c: BlockDelta) => c.y > 4),
       'TNT crater must strictly protect bedrock layer (y <= 4)'
     );
     console.log('   ✓ Controlled TNT primed, exploded, synced crater, and protected y<=4 bedrock.');
@@ -337,7 +447,7 @@ async function run(): Promise<void> {
     // 7) Admin enables Creative flight, runs large batched WorldEdit (125 blocks) + worldedit command
     roomB.send('admin_mode', { gameMode: 'creative', isFlying: true });
     aliceReceivedBatches = [];
-    const largeEdit: any[] = [];
+    const largeEdit: BlockDelta[] = [];
     for (let x = 25; x < 30; x++) {
       for (let y = 40; y < 45; y++) {
         for (let z = 25; z < 30; z++) {
@@ -354,12 +464,13 @@ async function run(): Promise<void> {
       blockType: BlockType.STONE_BRICKS,
     });
     await delay(180);
-    const bobState = (roomA.state as any).players.get(roomB.sessionId);
+    const bobState = roomA.state.players.get(roomB.sessionId);
+    assert.ok(bobState);
     assert.equal(bobState.gameMode, 'creative');
     assert.equal(bobState.isFlying, true);
     const receivedWorldEditCount = aliceReceivedBatches
-      .filter((b) => b.source === 'worldedit')
-      .reduce((acc, b) => acc + (b.changes || []).length, 0);
+      .filter((b: BlockBatchBroadcast) => b.source === 'worldedit')
+      .reduce((acc: number, b: BlockBatchBroadcast) => acc + (b.changes || []).length, 0);
     assert.ok(receivedWorldEditCount >= 133, `Expected >=133 WorldEdit blocks, got ${receivedWorldEditCount}`);
     console.log('   ✓ Admin enabled Creative flight and synced large batched WorldEdit.');
 
@@ -371,9 +482,13 @@ async function run(): Promise<void> {
     aliceAcks = [];
     bobAcks = [];
 
-    const aliceTimeline = new Map<string, { seq: number; type: number }>();
-    const bobTimeline = new Map<string, { seq: number; type: number }>();
-    const recordWinner = (map: Map<string, { seq: number; type: number }>, seq: number, changes: any[]) => {
+    const aliceTimeline = new Map<string, { seq: number; type: BlockType }>();
+    const bobTimeline = new Map<string, { seq: number; type: BlockType }>();
+    const recordWinner = (
+      map: Map<string, { seq: number; type: BlockType }>,
+      seq: number,
+      changes: BlockDelta[]
+    ) => {
       for (const c of changes || []) {
         const key = `${c.x},${c.y},${c.z}`;
         const prev = map.get(key);
@@ -408,13 +523,13 @@ async function run(): Promise<void> {
     // Empty / invisible spam rejection
     roomA.send('chat', { text: '   \u200B  \n  ' });
     await delay(100);
-    assert.ok(aliceErrors.some((e) => e.toLowerCase().includes('empty')));
+    assert.ok(aliceErrors.some((e: string) => e.toLowerCase().includes('empty')));
     assert.equal(bobReceivedChats.length, 0, 'Empty chat must not broadcast');
 
     // Normal player message
     roomA.send('chat', { text: 'Hello global world!' });
     await delay(100);
-    const aliceMsgOnBob = bobReceivedChats.find((c) => c.message === 'Hello global world!');
+    const aliceMsgOnBob = bobReceivedChats.find((c: ChatBroadcast) => c.message === 'Hello global world!');
     assert.ok(aliceMsgOnBob, 'Bob should receive Alice chat message in real time');
     assert.equal(aliceMsgOnBob.role, 'player');
     assert.ok(typeof aliceMsgOnBob.createdAt === 'number' && aliceMsgOnBob.createdAt > 0);
@@ -423,31 +538,37 @@ async function run(): Promise<void> {
     aliceErrors = [];
     roomA.send('chat', { text: 'Hello global world!' });
     await delay(100);
-    assert.ok(aliceErrors.some((e) => e.toLowerCase().includes('slow down') || e.toLowerCase().includes('duplicate')));
+    assert.ok(
+      aliceErrors.some(
+        (e: string) => e.toLowerCase().includes('slow down') || e.toLowerCase().includes('duplicate')
+      )
+    );
 
     // Admin chat message & 200-char clamp verification
     const overlongText = 'A'.repeat(250);
     roomB.send('chat', { text: overlongText });
     await delay(120);
-    const adminMsgOnAlice = aliceReceivedChats.find((c) => c.senderName === 'AdminBob' && !c.isSystem);
+    const adminMsgOnAlice = aliceReceivedChats.find(
+      (c: ChatBroadcast) => c.senderName === 'AdminBob' && !c.isSystem
+    );
     assert.ok(adminMsgOnAlice, 'Alice should receive AdminBob chat message');
     assert.equal(adminMsgOnAlice.role, 'admin', 'Admin message must carry role=admin');
     assert.equal(adminMsgOnAlice.message.length, 200, 'Chat message must be capped at 200 characters');
 
     // Verify online player count updates when Bob leaves
-    assert.equal((roomA.state as any).onlineCount, 2);
+    assert.equal(roomA.state.onlineCount, 2);
     await roomB.leave();
     await delay(140);
-    assert.equal((roomA.state as any).players.size, 1);
-    assert.equal((roomA.state as any).onlineCount, 1);
+    assert.equal(roomA.state.players.size, 1);
+    assert.equal(roomA.state.onlineCount, 1);
     assert.ok(
-      aliceReceivedChats.some((c) => c.isSystem && String(c.message).includes('AdminBob left')),
+      aliceReceivedChats.some((c: ChatBroadcast) => c.isSystem && String(c.message).includes('AdminBob left')),
       'Leave notice should broadcast when player disconnects'
     );
     console.log('   ✓ Global chat, 200-char cap, empty/spam guards, admin badge role, and live roster leave verified.');
 
     // 10) Player state saving (health, hunger, 36-slot inventoryJson)
-    const testInv = new Array(36).fill(null);
+    const testInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
     testInv[0] = { id: 'diamond_pickaxe', count: 1, durability: 1400, maxDurability: 1561 };
     testInv[1] = { id: 'oak_planks', count: 48 };
     const serializedTestInv = JSON.stringify(testInv);
@@ -460,18 +581,18 @@ async function run(): Promise<void> {
 
     // 10b) Duplicate playerKey prevention: rejoining with Alice's playerKey evicts the old session cleanly
     let staleCloseCode: number | null = null;
-    roomA.onLeave((code) => {
+    roomA.onLeave((code: number) => {
       staleCloseCode = code;
     });
     const clientADup = new Client(`http://127.0.0.1:${TEST_PORT}`);
-    const roomADup = await clientADup.joinOrCreate('global_world', {
+    const roomADup = await clientADup.joinOrCreate<SmokeWorldState>('global_world', {
       nickname: 'Alice',
       playerKey: 'smoke_alice_001',
     });
     await delay(180);
     assert.equal(staleCloseCode, 4000, 'Stale session with same playerKey must close with code 4000');
-    assert.equal((roomADup.state as any).players.size, 1, 'Duplicate playerKey must not create 2 players');
-    assert.equal((roomADup.state as any).onlineCount, 1, 'onlineCount must stay 1 after stale session eviction');
+    assert.equal(roomADup.state.players.size, 1, 'Duplicate playerKey must not create 2 players');
+    assert.equal(roomADup.state.onlineCount, 1, 'onlineCount must stay 1 after stale session eviction');
     console.log('   ✓ Duplicate playerKey eviction prevents ghost players and preserves single session.');
 
     // Disconnect remaining client and restart server to test SQLite persistence across restarts
@@ -481,29 +602,30 @@ async function run(): Promise<void> {
 
     server = await startMultiplayerServer(TEST_PORT);
     const clientA2 = new Client(`http://127.0.0.1:${TEST_PORT}`);
-    const roomA2 = await clientA2.joinOrCreate('global_world', {
+    const roomA2 = await clientA2.joinOrCreate<SmokeWorldState>('global_world', {
       nickname: 'Alice',
       playerKey: 'smoke_alice_001',
     });
 
-    let welcomeAfterRestart: any = null;
-    let persistedMods: any[] = [];
-    roomA2.onMessage('welcome', (msg) => {
+    let welcomeAfterRestart: WelcomePayload | null = null;
+    let persistedMods: BlockDelta[] = [];
+    roomA2.onMessage('welcome', (msg: WelcomePayload) => {
       welcomeAfterRestart = msg;
     });
-    roomA2.onMessage('chunk_mods', (msg) => {
+    roomA2.onMessage('chunk_mods', (msg: ChunkModsBroadcast) => {
       persistedMods = msg.blocks;
     });
 
     roomA2.send('request_welcome');
     await delay(150);
-    assert.ok(welcomeAfterRestart);
-    assert.equal(Math.round(welcomeAfterRestart.spawn.x), 10);
-    assert.equal(Math.round(welcomeAfterRestart.spawn.z), 10);
-    assert.equal(welcomeAfterRestart.health, 15, 'Persisted health must survive server restart');
-    assert.equal(welcomeAfterRestart.hunger, 17, 'Persisted hunger must survive server restart');
-    assert.equal(welcomeAfterRestart.inventoryJson, serializedTestInv, 'Persisted inventoryJson must survive server restart');
-    assert.ok(welcomeAfterRestart.modifiedBlockCount >= 140);
+    const restartedWelcome = welcomeAfterRestart as WelcomePayload | null;
+    assert.ok(restartedWelcome);
+    assert.equal(Math.round(restartedWelcome.spawn.x), 10);
+    assert.equal(Math.round(restartedWelcome.spawn.z), 10);
+    assert.equal(restartedWelcome.health, 15, 'Persisted health must survive server restart');
+    assert.equal(restartedWelcome.hunger, 17, 'Persisted hunger must survive server restart');
+    assert.equal(restartedWelcome.inventoryJson, serializedTestInv, 'Persisted inventoryJson must survive server restart');
+    assert.ok(restartedWelcome.modifiedBlockCount >= 140);
 
     roomA2.send('request_chunk_mods', {
       chunks: [
@@ -513,32 +635,32 @@ async function run(): Promise<void> {
     });
     await delay(150);
     assert.ok(
-      persistedMods.some((b) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS),
+      persistedMods.some((b: BlockDelta) => b.x === 6 && b.y === 42 && b.z === 6 && b.type === BlockType.OAK_PLANKS),
       'Persisted player build must survive server restart'
     );
     assert.ok(
-      persistedMods.some((b) => b.x === 20 && b.y === 40 && b.z === 20 && b.type === BlockType.STONE_BRICKS),
+      persistedMods.some((b: BlockDelta) => b.x === 20 && b.y === 40 && b.z === 20 && b.type === BlockType.STONE_BRICKS),
       'Persisted WorldEdit blocks must survive server restart'
     );
     assert.ok(
-      persistedMods.some((b) => b.x === 29 && b.y === 44 && b.z === 29 && b.type === BlockType.QUARTZ_BLOCK),
+      persistedMods.some((b: BlockDelta) => b.x === 29 && b.y === 44 && b.z === 29 && b.type === BlockType.QUARTZ_BLOCK),
       'Persisted large batched WorldEdit must survive server restart'
     );
     assert.ok(
-      persistedMods.some((b) => b.x === 10 && b.y === 42 && b.z === 10 && b.type === simultaneousWinningType),
+      persistedMods.some((b: BlockDelta) => b.x === 10 && b.y === 42 && b.z === 10 && b.type === simultaneousWinningType),
       'Simultaneous edit winner in SQLite must match converged seq winner'
     );
     assert.ok(
-      persistedMods.some((b) => b.x === 30 && b.y === 6 && b.z === 30 && b.type === BlockType.AIR),
+      persistedMods.some((b: BlockDelta) => b.x === 30 && b.y === 6 && b.z === 30 && b.type === BlockType.AIR),
       'Controlled TNT crater must persist across server restart'
     );
-    const restartedChat = Array.from((roomA2.state as any).chatMessages || []) as any[];
+    const restartedChat = Array.from(roomA2.state.chatMessages || []);
     assert.ok(
-      restartedChat.some((m) => m.message === 'Hello global world!' && m.senderName === 'Alice'),
+      restartedChat.some((m: ChatBroadcast) => m.message === 'Hello global world!' && m.senderName === 'Alice'),
       'Persisted player chat history must survive server restart'
     );
     assert.ok(
-      restartedChat.some((m) => m.senderName === 'AdminBob' && m.role === 'admin' && m.message.length === 200),
+      restartedChat.some((m: ChatBroadcast) => m.senderName === 'AdminBob' && m.role === 'admin' && m.message.length === 200),
       'Persisted admin chat history (<= 200 chars) must survive server restart'
     );
     console.log('   ✓ SQLite persistence verified across restart (blocks, vitals, inventory, chat history).');
@@ -557,7 +679,7 @@ async function run(): Promise<void> {
     await tursoStore1.init();
 
     // Batch > 250 blocks to exercise multi-transaction Turso batch chunking
-    const largeTursoBatch = [];
+    const largeTursoBatch: BlockDelta[] = [];
     for (let i = 0; i < 310; i++) {
       largeTursoBatch.push({
         x: 100 + (i % 16),
@@ -600,18 +722,18 @@ async function run(): Promise<void> {
       assert.equal(tursoHealth.modifiedBlocks, 310);
 
       const tursoClient = new Client(`http://127.0.0.1:${TURSO_TEST_PORT}`);
-      const tursoRoom = await tursoClient.joinById('main_public_world', {
+      const tursoRoom = await tursoClient.joinById<SmokeWorldState>('main_public_world', {
         nickname: 'TursoHero',
         playerKey: 'turso_player_1',
         adminPasscode: TEST_ADMIN_PASSCODE,
       });
 
-      let tursoWelcome: any = null;
-      let tursoMods: any[] = [];
-      tursoRoom.onMessage('welcome', (m) => {
+      let tursoWelcome: WelcomePayload | null = null;
+      let tursoMods: BlockDelta[] = [];
+      tursoRoom.onMessage('welcome', (m: WelcomePayload) => {
         tursoWelcome = m;
       });
-      tursoRoom.onMessage('chunk_mods', (m) => {
+      tursoRoom.onMessage('chunk_mods', (m: ChunkModsBroadcast) => {
         tursoMods = m.blocks;
       });
 
@@ -624,17 +746,18 @@ async function run(): Promise<void> {
       });
       await delay(180);
 
-      assert.ok(tursoWelcome, 'Expected welcome from Turso-backed Colyseus room');
-      assert.equal(tursoWelcome.role, 'admin');
-      assert.equal(tursoWelcome.gameMode, 'creative');
-      assert.equal(tursoWelcome.isFlying, true);
-      assert.equal(tursoWelcome.health, 18);
-      assert.equal(tursoWelcome.inventoryJson, serializedTestInv);
-      assert.ok(Math.abs(tursoWelcome.timeOfDay - 0.75) < 0.01);
+      const resolvedTursoWelcome = tursoWelcome as WelcomePayload | null;
+      assert.ok(resolvedTursoWelcome, 'Expected welcome from Turso-backed Colyseus room');
+      assert.equal(resolvedTursoWelcome.role, 'admin');
+      assert.equal(resolvedTursoWelcome.gameMode, 'creative');
+      assert.equal(resolvedTursoWelcome.isFlying, true);
+      assert.equal(resolvedTursoWelcome.health, 18);
+      assert.equal(resolvedTursoWelcome.inventoryJson, serializedTestInv);
+      assert.ok(Math.abs(resolvedTursoWelcome.timeOfDay - 0.75) < 0.01);
       assert.equal(tursoMods.length, 310, 'All 310 batched Turso blocks must reload cleanly');
-      const tursoChat = Array.from((tursoRoom.state as any).chatMessages || []) as any[];
+      const tursoChat = Array.from(tursoRoom.state.chatMessages || []);
       assert.ok(
-        tursoChat.some((m) => m.message === 'Turso persistence check OK!' && m.role === 'admin'),
+        tursoChat.some((m: ChatBroadcast) => m.message === 'Turso persistence check OK!' && m.role === 'admin'),
         'Persisted Turso chat message must hydrate into GlobalWorldState'
       );
 
@@ -643,6 +766,180 @@ async function run(): Promise<void> {
     } finally {
       await tursoServer.shutdown();
       SERVER_CONFIG.tursoDatabaseUrl = '';
+    }
+
+    // 4) Production DB enforcement tests (fail-fast without silent SQLite fallback)
+    console.log('4) Verifying production DB enforcement (no silent SQLite fallback)...');
+    const prodMissingUrlStore = new WorldStore(TEMP_DB, 42817, {
+      nodeEnv: 'production',
+      tursoUrl: '',
+      tursoAuthToken: '',
+    });
+    assert.equal(prodMissingUrlStore.getStorageMode(), 'turso');
+    await assert.rejects(
+      () => prodMissingUrlStore.init(),
+      /Missing TURSO_DATABASE_URL/,
+      'Production startup with empty TURSO_DATABASE_URL must fail fast'
+    );
+
+    const prodFileUrlStore = new WorldStore(TEMP_DB, 42817, {
+      nodeEnv: 'production',
+      tursoUrl: `file:${TEMP_TURSO_DB}`,
+      tursoAuthToken: '',
+    });
+    await assert.rejects(
+      () => prodFileUrlStore.init(),
+      /file: SQLite URLs are not permitted/,
+      'Production startup with local file: URL must fail fast'
+    );
+
+    for (const remoteUrl of ['libsql://test-db-org.turso.io', 'https://test-db-org.turso.io']) {
+      const prodMissingTokenStore = new WorldStore(TEMP_DB, 42817, {
+        nodeEnv: 'production',
+        tursoUrl: remoteUrl,
+        tursoAuthToken: '',
+      });
+      await assert.rejects(
+        () => prodMissingTokenStore.init(),
+        /Missing TURSO_AUTH_TOKEN/,
+        `Production startup with ${remoteUrl} and missing TURSO_AUTH_TOKEN must fail fast`
+      );
+    }
+
+    // Verify valid NODE_ENV=production startup against an HTTP Hrana v2 @libsql/client test endpoint
+    const hranaDb = new Database(path.join(TEMP_DIR, 'prod-hrana.sqlite'));
+    const toHranaValue = (val: unknown) => {
+      if (val === null || val === undefined) return { type: 'null' };
+      if (typeof val === 'number') {
+        return Number.isInteger(val) ? { type: 'integer', value: String(val) } : { type: 'float', value: val };
+      }
+      return { type: 'text', value: String(val) };
+    };
+    const fromHranaArg = (arg: { type?: string; value?: unknown } | undefined) => {
+      if (!arg || arg.type === 'null') return null;
+      if (arg.type === 'integer') return Number(arg.value);
+      if (arg.type === 'float') return Number(arg.value);
+      return arg.value ?? null;
+    };
+    const execStmtOnSqlite = (stmt: { sql: string; args?: { type?: string; value?: unknown }[]; want_rows?: boolean }) => {
+      const args = (stmt.args || []).map(fromHranaArg);
+      const prepared = hranaDb.prepare(stmt.sql);
+      if (stmt.want_rows && prepared.reader) {
+        const columns = prepared.columns().map((c) => ({ name: c.name, decltype: c.type ?? null }));
+        const rawRows = prepared.raw(true).all(...args) as unknown[][];
+        return {
+          cols: columns,
+          rows: rawRows.map((row) => row.map(toHranaValue)),
+          affected_row_count: 0,
+          last_insert_rowid: null,
+        };
+      }
+      const info = prepared.run(...args);
+      return {
+        cols: [],
+        rows: [],
+        affected_row_count: info.changes,
+        last_insert_rowid: info.lastInsertRowid !== undefined ? String(info.lastInsertRowid) : null,
+      };
+    };
+
+    const sqlStore = new Map<number, string>();
+    const hranaServer = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {
+      if (req.url === '/v2') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      if (req.url === '/v2/pipeline' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (chunk: Buffer) => {
+          body += chunk.toString('utf8');
+        });
+        req.on('end', () => {
+          try {
+            type HranaCond = { type: string; step?: number; cond?: HranaCond };
+            type HranaStmt = { sql?: string; sql_id?: number; args?: { type?: string; value?: unknown }[]; want_rows?: boolean };
+            const parsed = JSON.parse(body) as {
+              requests?: {
+                type: string;
+                sql_id?: number;
+                sql?: string;
+                stmt?: HranaStmt;
+                batch?: { steps?: { condition?: HranaCond; stmt: HranaStmt }[] };
+              }[];
+            };
+            const resolveSql = (stmt: HranaStmt): string =>
+              stmt.sql ?? (typeof stmt.sql_id === 'number' ? sqlStore.get(stmt.sql_id) || '' : '');
+            const evalCond = (cond: HranaCond | undefined, okSteps: boolean[]): boolean => {
+              if (!cond) return true;
+              if (cond.type === 'ok' && typeof cond.step === 'number') return Boolean(okSteps[cond.step]);
+              if (cond.type === 'not' && cond.cond) return !evalCond(cond.cond, okSteps);
+              return true;
+            };
+            const results = (parsed.requests || []).map((r) => {
+              if (r.type === 'store_sql' && typeof r.sql_id === 'number' && typeof r.sql === 'string') {
+                sqlStore.set(r.sql_id, r.sql);
+                return { type: 'ok', response: { type: 'store_sql' } };
+              }
+              if (r.type === 'execute' && r.stmt) {
+                return {
+                  type: 'ok',
+                  response: { type: 'execute', result: execStmtOnSqlite({ ...r.stmt, sql: resolveSql(r.stmt) }) },
+                };
+              }
+              if (r.type === 'batch' && r.batch) {
+                const steps = r.batch.steps || [];
+                const stepResults: unknown[] = [];
+                const stepErrors: unknown[] = [];
+                const okSteps: boolean[] = [];
+                for (const step of steps) {
+                  if (!evalCond(step.condition, okSteps)) {
+                    stepResults.push(null);
+                    stepErrors.push(null);
+                    okSteps.push(false);
+                    continue;
+                  }
+                  const resObj = execStmtOnSqlite({ ...step.stmt, sql: resolveSql(step.stmt) });
+                  stepResults.push(resObj);
+                  stepErrors.push(null);
+                  okSteps.push(true);
+                }
+                return {
+                  type: 'ok',
+                  response: { type: 'batch', result: { step_results: stepResults, step_errors: stepErrors } },
+                };
+              }
+              return { type: 'ok', response: { type: r.type } };
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ baton: null, base_url: null, results }));
+          } catch (e: unknown) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: (e as Error).message }));
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => hranaServer.listen(0, '127.0.0.1', resolve));
+    const hranaAddr = hranaServer.address() as net.AddressInfo;
+    try {
+      const prodValidStore = new WorldStore(TEMP_DB, 42817, {
+        nodeEnv: 'production',
+        tursoUrl: `http://127.0.0.1:${hranaAddr.port}`,
+        tursoAuthToken: 'synthetic-smoke-token',
+      });
+      await prodValidStore.init();
+      assert.equal(prodValidStore.getStorageMode(), 'turso');
+      assert.equal(prodValidStore.getWorldSeed(), 42817);
+      await prodValidStore.close();
+      console.log('   ✓ Production DB enforcement & Turso initialization verified.');
+    } finally {
+      hranaServer.close();
+      hranaDb.close();
     }
 
     console.log('\nALL BACKEND SMOKE TESTS PASSED.');
@@ -656,7 +953,7 @@ async function run(): Promise<void> {
   }
 }
 
-run().catch((err) => {
+run().catch((err: unknown) => {
   console.error('Smoke test failed:', err);
   process.exit(1);
 });

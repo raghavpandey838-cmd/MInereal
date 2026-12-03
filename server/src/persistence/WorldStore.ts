@@ -23,6 +23,7 @@ export type WorldStorageMode = 'sqlite' | 'turso';
 export interface WorldStoreOptions {
   tursoUrl?: string;
   tursoAuthToken?: string;
+  nodeEnv?: string;
 }
 
 const SCHEMA_STATEMENTS: string[] = [
@@ -135,6 +136,7 @@ export class WorldStore {
   private readonly defaultSeed: number;
   private readonly tursoUrl: string;
   private readonly tursoAuthToken: string;
+  private readonly isProduction: boolean;
   private readonly storageMode: WorldStorageMode;
 
   private db: Database.Database | null = null;
@@ -166,7 +168,9 @@ export class WorldStore {
     this.worldSeed = defaultSeed;
     this.tursoUrl = options.tursoUrl?.trim() || '';
     this.tursoAuthToken = options.tursoAuthToken?.trim() || '';
-    this.storageMode = this.tursoUrl.length > 0 ? 'turso' : 'sqlite';
+    const envName = (options.nodeEnv ?? process.env.NODE_ENV ?? 'development').trim().toLowerCase();
+    this.isProduction = envName === 'production';
+    this.storageMode = this.isProduction || this.tursoUrl.length > 0 ? 'turso' : 'sqlite';
   }
 
   public getStorageMode(): WorldStorageMode {
@@ -177,6 +181,11 @@ export class WorldStore {
     if (this.initialized) return;
 
     if (this.storageMode === 'turso') {
+      if (!this.tursoUrl) {
+        throw new Error(
+          'Missing TURSO_DATABASE_URL: production mode requires TURSO_DATABASE_URL and cannot fall back to local SQLite.'
+        );
+      }
       this.validateTursoUrl(this.tursoUrl);
       this.libsql = createClient({
         url: this.tursoUrl,
@@ -184,6 +193,9 @@ export class WorldStore {
       });
       await this.initTurso();
     } else {
+      if (this.isProduction) {
+        throw new Error('Local SQLite storage is prohibited when NODE_ENV=production.');
+      }
       this.initSqlite();
     }
 
@@ -199,6 +211,22 @@ export class WorldStore {
     }
     if (!ALLOWED_TURSO_PROTOCOLS.has(parsed.protocol)) {
       throw new Error(`Unsupported TURSO_DATABASE_URL protocol: ${parsed.protocol}`);
+    }
+    if (this.isProduction && parsed.protocol === 'file:') {
+      throw new Error(
+        'Invalid TURSO_DATABASE_URL for production: file: SQLite URLs are not permitted when NODE_ENV=production.'
+      );
+    }
+    const isLocalHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    const requiresAuthToken =
+      parsed.protocol === 'libsql:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'wss:' ||
+      (this.isProduction && !isLocalHost);
+    if (requiresAuthToken && !this.tursoAuthToken) {
+      throw new Error(
+        `Missing TURSO_AUTH_TOKEN: remote ${parsed.protocol}// Turso database connections require TURSO_AUTH_TOKEN.`
+      );
     }
   }
 

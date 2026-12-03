@@ -4,7 +4,7 @@
  */
 
 import cors from 'cors';
-import express from 'express';
+import express, { type Application, type Request, type Response } from 'express';
 import { matchMaker, Server, WebSocketTransport } from 'colyseus';
 import { SERVER_CONFIG } from './config.js';
 import { WorldStore } from './persistence/WorldStore.js';
@@ -23,6 +23,7 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
   const worldStore = new WorldStore(SERVER_CONFIG.dbPath, SERVER_CONFIG.worldSeed, {
     tursoUrl: SERVER_CONFIG.tursoDatabaseUrl,
     tursoAuthToken: SERVER_CONFIG.tursoAuthToken,
+    nodeEnv: SERVER_CONFIG.nodeEnv,
   });
   await worldStore.init();
   const antiGrief = new AntiGriefGuard();
@@ -36,11 +37,14 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
       pingInterval: 5000,
       pingMaxRetries: 3,
     }),
-    express: (app) => {
+    express: (app: Application): void => {
       app.set('trust proxy', 1);
       app.use(
         cors({
-          origin: (origin, callback) => {
+          origin: (
+            origin: string | undefined,
+            callback: (err: Error | null, allow?: boolean) => void
+          ): void => {
             if (!origin) {
               callback(null, true);
               return;
@@ -67,7 +71,7 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
 
       app.use(express.json({ limit: '64kb' }));
 
-      app.get('/health', (_req, res) => {
+      app.get('/health', (_req: Request, res: Response): void => {
         const room = matchMaker.getLocalRoomById(SERVER_CONFIG.globalRoomId);
         res.json({
           status: 'ok',
@@ -80,7 +84,7 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
         });
       });
 
-      app.get('/api/world/info', (_req, res) => {
+      app.get('/api/world/info', (_req: Request, res: Response): void => {
         const room = matchMaker.getLocalRoomById(SERVER_CONFIG.globalRoomId);
         res.json({
           roomName: SERVER_CONFIG.globalRoomName,
@@ -150,7 +154,7 @@ if (isDirectRun) {
       process.on('SIGINT', handleSignal);
       process.on('SIGTERM', handleSignal);
     })
-    .catch((err) => {
+    .catch((err: unknown) => {
       console.error('[MInereal Multiplayer] Fatal startup error:', err);
       process.exit(1);
     });
