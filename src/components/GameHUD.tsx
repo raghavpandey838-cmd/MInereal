@@ -428,7 +428,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Bottom Area: Held Item Label, Hearts, Hunger & Hotbar */}
-      <div className="flex flex-col items-center w-full mb-1">
+      <div
+        className={`flex flex-col items-center w-full ${
+          touchEnabled ? 'mb-6 sm:mb-7 pb-[env(safe-area-inset-bottom)]' : 'mb-1'
+        }`}
+      >
         {heldItem && (
           <div className="mb-1.5 text-xs font-bold text-white/90 drop-shadow-[0_1px_2px_#000]">
             {getItemDisplayName(heldItem.id)}
