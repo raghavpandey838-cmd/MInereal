@@ -56,6 +56,8 @@ const SCHEMA_STATEMENTS: string[] = [
     pitch REAL NOT NULL,
     health REAL NOT NULL DEFAULT 20,
     hunger REAL NOT NULL DEFAULT 20,
+    kills INTEGER NOT NULL DEFAULT 0,
+    deaths INTEGER NOT NULL DEFAULT 0,
     is_flying INTEGER NOT NULL DEFAULT 0,
     inventory_json TEXT,
     first_seen INTEGER NOT NULL,
@@ -98,10 +100,10 @@ const SQL_UPSERT_PLAYER = `
   INSERT INTO players (
     player_key, nickname, role, game_mode,
     x, y, z, yaw, pitch,
-    health, hunger, is_flying, inventory_json,
+    health, hunger, kills, deaths, is_flying, inventory_json,
     first_seen, last_seen
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(player_key) DO UPDATE SET
     nickname = excluded.nickname,
     role = excluded.role,
@@ -113,6 +115,8 @@ const SQL_UPSERT_PLAYER = `
     pitch = excluded.pitch,
     health = excluded.health,
     hunger = excluded.hunger,
+    kills = excluded.kills,
+    deaths = excluded.deaths,
     is_flying = excluded.is_flying,
     inventory_json = COALESCE(excluded.inventory_json, players.inventory_json),
     last_seen = excluded.last_seen
@@ -244,6 +248,17 @@ export class WorldStore {
       db.exec(ddl);
     }
 
+    // Safe additive migration for existing SQLite databases created before PvP stats
+    const playerCols = new Set(
+      (db.prepare('PRAGMA table_info(players)').all() as { name: string }[]).map((c) => c.name)
+    );
+    if (!playerCols.has('kills')) {
+      db.exec('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!playerCols.has('deaths')) {
+      db.exec('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
+    }
+
     this.db = db;
     this.stmtSetMeta = db.prepare(SQL_UPSERT_META);
     this.stmtUpsertBlock = db.prepare(SQL_UPSERT_BLOCK);
@@ -289,6 +304,8 @@ export class WorldStore {
           game_mode AS gameMode,
           x, y, z, yaw, pitch,
           health, hunger,
+          COALESCE(kills, 0) AS kills,
+          COALESCE(deaths, 0) AS deaths,
           is_flying AS isFlying,
           inventory_json AS inventoryJson,
           first_seen AS firstSeen,
@@ -332,6 +349,20 @@ export class WorldStore {
     }
 
     await this.libsql.batch(SCHEMA_STATEMENTS, 'write');
+
+    // Safe additive migration for existing Turso databases created before PvP stats
+    const tableInfoRes = await this.libsql.execute('PRAGMA table_info(players)');
+    const existingCols = new Set(tableInfoRes.rows.map((r) => String(r.name ?? '')));
+    const migrationStmts: string[] = [];
+    if (!existingCols.has('kills')) {
+      migrationStmts.push('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!existingCols.has('deaths')) {
+      migrationStmts.push('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
+    }
+    if (migrationStmts.length > 0) {
+      await this.libsql.batch(migrationStmts, 'write');
+    }
 
     const now = Date.now();
     const metaRes = await this.libsql.execute('SELECT key, value FROM world_meta WHERE key IN (\'seed\', \'time_of_day\')');
@@ -385,6 +416,8 @@ export class WorldStore {
         game_mode AS gameMode,
         x, y, z, yaw, pitch,
         health, hunger,
+        COALESCE(kills, 0) AS kills,
+        COALESCE(deaths, 0) AS deaths,
         is_flying AS isFlying,
         inventory_json AS inventoryJson,
         first_seen AS firstSeen,
@@ -403,6 +436,8 @@ export class WorldStore {
       pitch: Number(r.pitch),
       health: Number(r.health),
       hunger: Number(r.hunger),
+      kills: Number(r.kills ?? 0),
+      deaths: Number(r.deaths ?? 0),
       isFlying: Number(r.isFlying),
       inventoryJson: r.inventoryJson === null || r.inventoryJson === undefined ? null : String(r.inventoryJson),
       firstSeen: Number(r.firstSeen),
@@ -465,6 +500,8 @@ export class WorldStore {
       const r = rows[i];
       this.playersCache.set(r.playerKey, {
         ...r,
+        kills: Number.isFinite(r.kills) ? Math.max(0, Math.floor(r.kills)) : 0,
+        deaths: Number.isFinite(r.deaths) ? Math.max(0, Math.floor(r.deaths)) : 0,
         isFlying: Boolean(r.isFlying),
       });
     }
@@ -610,6 +647,8 @@ export class WorldStore {
     const mergedInventory = record.inventoryJson !== null ? record.inventoryJson : prev?.inventoryJson ?? null;
     const cached: PersistedPlayerRecord = {
       ...record,
+      kills: Math.max(0, Math.floor(record.kills ?? prev?.kills ?? 0)),
+      deaths: Math.max(0, Math.floor(record.deaths ?? prev?.deaths ?? 0)),
       inventoryJson: mergedInventory,
     };
     this.playersCache.set(record.playerKey, cached);
@@ -627,6 +666,8 @@ export class WorldStore {
         cached.pitch,
         cached.health,
         cached.hunger,
+        cached.kills,
+        cached.deaths,
         cached.isFlying ? 1 : 0,
         record.inventoryJson,
         cached.firstSeen,
@@ -648,6 +689,8 @@ export class WorldStore {
             cached.pitch,
             cached.health,
             cached.hunger,
+            cached.kills,
+            cached.deaths,
             cached.isFlying ? 1 : 0,
             record.inventoryJson,
             cached.firstSeen,

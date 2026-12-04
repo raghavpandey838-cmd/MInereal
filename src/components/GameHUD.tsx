@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Heart, MessageSquare, Users } from 'lucide-react';
+import { Heart, MessageSquare, Shield, Swords, Users } from 'lucide-react';
 import {
   PlayerStats,
   ItemStack,
@@ -16,6 +16,7 @@ import {
   PlayerRole,
   GlobalChatMessage,
   OnlinePlayerEntry,
+  KillFeedEntry,
 } from '../game/types';
 import { TextureManager } from '../game/textures';
 import { getItemDisplayName } from '../game/constants';
@@ -76,6 +77,11 @@ interface GameHUDProps {
   onTogglePlayers?: () => void;
   onClosePlayers?: () => void;
   onRetryMultiplayer?: () => void;
+  localPvpKills?: number;
+  localPvpDeaths?: number;
+  spawnProtectionSec?: number;
+  damageFlash?: number;
+  killFeed?: KillFeedEntry[];
 }
 
 export const GameHUD: React.FC<GameHUDProps> = React.memo(({
@@ -123,6 +129,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onTogglePlayers,
   onClosePlayers,
   onRetryMultiplayer,
+  localPvpKills = 0,
+  localPvpDeaths = 0,
+  spawnProtectionSec = 0,
+  damageFlash = 0,
+  killFeed = [],
 }) => {
   const heldItem = inventory[selectedSlot];
   const hasBuildOverlay =
@@ -134,8 +145,19 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
   return (
     <div className="absolute inset-0 pointer-events-none select-none flex flex-col justify-between p-2 sm:p-3 z-20">
+      {/* Red PvP / Damage Vignette Flash */}
+      {damageFlash > 0.01 && (
+        <div
+          className="fixed inset-0 pointer-events-none z-10 transition-opacity duration-150"
+          style={{
+            opacity: Math.min(0.65, damageFlash * 0.65),
+            background: 'radial-gradient(circle at center, transparent 42%, rgba(220, 38, 38, 0.85) 100%)',
+          }}
+        />
+      )}
+
       {/* Top Header: Clean Telemetry & Quick Actions */}
-      <div className="flex flex-col items-center w-full">
+      <div className="flex flex-col items-center w-full relative z-20">
         <div className="flex justify-between items-start w-full text-[10px] sm:text-xs font-mono text-white/95 drop-shadow-md gap-1.5 sm:gap-2">
           <div className="bg-black/65 px-2 sm:px-3 py-1 sm:py-1.5 rounded border border-white/15 space-y-0.5 max-w-[46vw] sm:max-w-none truncate">
             <div>
@@ -168,40 +190,54 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               <div className="text-amber-300">Driving {mountedVehicleType.toUpperCase()} · Press [E] to Dismount</div>
             )}
             {sessionMode === 'multiplayer' && (
-              <div
-                className={`flex items-center gap-1.5 ${
-                  networkStatus === 'connected'
-                    ? 'text-emerald-300'
-                    : networkStatus === 'reconnecting' || networkStatus === 'connecting'
-                    ? 'text-amber-300'
-                    : 'text-red-300'
-                }`}
-              >
-                <span>
-                  {networkStatus === 'connected'
-                    ? `GLOBAL LIVE · ${onlineCount} online${playerRole === 'admin' ? ' · ADMIN' : ''}`
-                    : networkStatus === 'reconnecting'
-                    ? 'GLOBAL · Reconnecting...'
-                    : networkStatus === 'connecting'
-                    ? 'GLOBAL · Connecting...'
-                    : networkStatus === 'error'
-                    ? 'GLOBAL · Connection Error'
-                    : 'GLOBAL · Disconnected'}
-                </span>
-                {(networkStatus === 'reconnecting' || networkStatus === 'error') && onRetryMultiplayer && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRetryMultiplayer();
-                    }}
-                    className="pointer-events-auto px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded bg-amber-600/80 hover:bg-amber-500 text-white border border-amber-300/60 cursor-pointer"
-                    title="Retry multiplayer connection now"
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
+              <>
+                <div
+                  className={`flex items-center gap-1.5 ${
+                    networkStatus === 'connected'
+                      ? 'text-emerald-300'
+                      : networkStatus === 'reconnecting' || networkStatus === 'connecting'
+                      ? 'text-amber-300'
+                      : 'text-red-300'
+                  }`}
+                >
+                  <span>
+                    {networkStatus === 'connected'
+                      ? `GLOBAL LIVE · ${onlineCount} online${playerRole === 'admin' ? ' · ADMIN' : ''}`
+                      : networkStatus === 'reconnecting'
+                      ? 'GLOBAL · Reconnecting...'
+                      : networkStatus === 'connecting'
+                      ? 'GLOBAL · Connecting...'
+                      : networkStatus === 'error'
+                      ? 'GLOBAL · Connection Error'
+                      : 'GLOBAL · Disconnected'}
+                  </span>
+                  {(networkStatus === 'reconnecting' || networkStatus === 'error') && onRetryMultiplayer && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRetryMultiplayer();
+                      }}
+                      className="pointer-events-auto px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded bg-amber-600/80 hover:bg-amber-500 text-white border border-amber-300/60 cursor-pointer"
+                      title="Retry multiplayer connection now"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-stone-200">
+                  <span className="inline-flex items-center gap-1 text-amber-300 font-bold">
+                    <Swords className="w-3 h-3" />
+                    PvP: {localPvpKills}K / {localPvpDeaths}D
+                  </span>
+                  {spawnProtectionSec > 0 && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-sky-900/75 border border-sky-400/60 text-sky-200 text-[9px] font-bold">
+                      <Shield className="w-2.5 h-2.5" />
+                      SHIELD {spawnProtectionSec}s
+                    </span>
+                  )}
+                </div>
+              </>
             )}
           </div>
 
@@ -365,6 +401,28 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             </button>
           </div>
         </div>
+
+        {/* Live PvP Kill Feed (Multiplayer) */}
+        {sessionMode === 'multiplayer' && killFeed.length > 0 && (
+          <div className="self-end mt-1.5 flex flex-col items-end gap-1 max-w-[75vw] sm:max-w-xs">
+            {killFeed.slice(-4).map((entry) => (
+              <div
+                key={entry.id}
+                className={`px-2 py-0.5 rounded border text-[10px] sm:text-[11px] font-mono shadow-md ${
+                  entry.isLocalKiller
+                    ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-100'
+                    : entry.isLocalVictim
+                    ? 'bg-red-950/85 border-red-400/60 text-red-100'
+                    : 'bg-black/75 border-stone-600/60 text-stone-200'
+                }`}
+              >
+                <span className="font-bold text-amber-300">{entry.killerName}</span>
+                <span className="text-stone-400 mx-1">[{entry.weaponName}]</span>
+                <span className="text-rose-300 font-bold">{entry.victimName}</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Transient Action Toast */}
         {toastMessage && (

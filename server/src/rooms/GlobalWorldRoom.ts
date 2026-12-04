@@ -20,6 +20,11 @@ import {
   type MovePayload,
   type PlayerRole,
   type PlayerStateSavePayload,
+  type PveHealthDeltaPayload,
+  type PvpAttackPayload,
+  type PvpDeathBroadcast,
+  type PvpHitBroadcast,
+  type PvpRespawnBroadcast,
   type TntIgnitePayload,
   VALID_BLOCK_TYPES,
   type WorldEditPayload,
@@ -43,6 +48,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   private inventoryCache = new Map<string, string | null>();
   private lastPersistedSignature = new Map<string, string>();
   private replacedSessionIds = new Set<string>();
+  private spawnProtectedUntilMap = new Map<string, number>();
+  private spawnProtectionTimers = new Map<string, { clear: () => void }>();
+  private lastPvpHitAtMap = new Map<string, number>();
   private lastTntExplosions = 0;
   private nextBlockSeq = 0;
 
@@ -130,9 +138,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     for (const { sid, player: stalePlayer } of staleSessions) {
       this.persistSinglePlayer(stalePlayer, now, true);
       this.state.players.delete(sid);
-      this.firstSeenMap.delete(sid);
-      this.inventoryCache.delete(sid);
-      this.lastPersistedSignature.delete(sid);
+      this.cleanupSessionMaps(sid);
       this.antiGrief.removeClient(sid);
       this.replacedSessionIds.add(sid);
       const staleClient = this.clients.find((c) => c.sessionId === sid);
@@ -154,6 +160,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         ? this.antiGrief.sanitizeRoleMode(role, existing.gameMode)
         : SERVER_CONFIG.defaultGameMode;
 
+    const wasSavedDead = existing ? existing.health <= 0 : false;
+
     const player = new PlayerSchema();
     player.sessionId = client.sessionId;
     player.playerKey = resolvedAuth.playerKey;
@@ -161,13 +169,16 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     player.role = role;
     player.gameMode = gameMode;
 
-    player.x = existing ? existing.x : SERVER_CONFIG.spawnPoint.x;
-    player.y = existing ? existing.y : SERVER_CONFIG.spawnPoint.y;
-    player.z = existing ? existing.z : SERVER_CONFIG.spawnPoint.z;
-    player.yaw = existing ? existing.yaw : 0;
-    player.pitch = existing ? existing.pitch : 0;
-    player.health = existing ? existing.health : 20;
-    player.hunger = existing ? existing.hunger : 20;
+    player.x = existing && !wasSavedDead ? existing.x : SERVER_CONFIG.spawnPoint.x;
+    player.y = existing && !wasSavedDead ? existing.y : SERVER_CONFIG.spawnPoint.y;
+    player.z = existing && !wasSavedDead ? existing.z : SERVER_CONFIG.spawnPoint.z;
+    player.yaw = existing && !wasSavedDead ? existing.yaw : 0;
+    player.pitch = existing && !wasSavedDead ? existing.pitch : 0;
+    player.health = existing && !wasSavedDead ? existing.health : SERVER_CONFIG.pvp.maxHealth;
+    player.hunger = existing && !wasSavedDead ? existing.hunger : 20;
+    player.kills = existing ? existing.kills : 0;
+    player.deaths = existing ? existing.deaths : 0;
+    player.isDead = false;
     player.isFlying = role === 'admin' && existing ? existing.isFlying : false;
 
     this.firstSeenMap.set(client.sessionId, existing ? existing.firstSeen : now);
@@ -175,6 +186,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
     this.state.players.set(client.sessionId, player);
     this.state.onlineCount = this.state.players.size;
+
+    const protectionMs = SERVER_CONFIG.pvp.spawnProtectionMs;
+    this.grantSpawnProtection(client.sessionId, player, protectionMs);
 
     this.persistSinglePlayer(player, now);
 
@@ -185,6 +199,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   }
 
   private buildWelcomePayload(client: Client, player: PlayerSchema, inventoryJson: string | null) {
+    const protectedUntil = this.spawnProtectedUntilMap.get(client.sessionId) ?? 0;
+    const spawnProtectionMs = Math.max(0, protectedUntil - Date.now());
     return {
       sessionId: client.sessionId,
       roomId: this.roomId,
@@ -202,6 +218,10 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       },
       health: player.health,
       hunger: player.hunger,
+      kills: player.kills,
+      deaths: player.deaths,
+      isDead: player.isDead,
+      spawnProtectionMs,
       inventoryJson,
       modifiedBlockCount: this.worldStore.getModifiedBlockCount(),
       rules: {
@@ -209,15 +229,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         creativeAndWorldEditAdminOnly: true,
         tntRestricted: true,
         tntSpawnProtectionRadius: SERVER_CONFIG.limits.tntSpawnProtectionRadius,
+        pvpEnabled: SERVER_CONFIG.pvp.enabled,
+        pvpSpawnProtectionMs: SERVER_CONFIG.pvp.spawnProtectionMs,
       },
     };
   }
 
   public onLeave(client: Client): void {
     if (this.replacedSessionIds.delete(client.sessionId)) {
-      this.firstSeenMap.delete(client.sessionId);
-      this.inventoryCache.delete(client.sessionId);
-      this.lastPersistedSignature.delete(client.sessionId);
+      this.cleanupSessionMaps(client.sessionId);
       this.antiGrief.removeClient(client.sessionId);
       this.state.onlineCount = this.state.players.size;
       return;
@@ -235,9 +255,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       this.worldStore.saveTimeOfDay(this.state.timeOfDay, true);
     }
 
-    this.firstSeenMap.delete(client.sessionId);
-    this.inventoryCache.delete(client.sessionId);
-    this.lastPersistedSignature.delete(client.sessionId);
+    this.cleanupSessionMaps(client.sessionId);
     this.antiGrief.removeClient(client.sessionId);
   }
 
@@ -258,7 +276,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     // Player movement & animation sync
     this.onMessage('move', (client, payload: MovePayload) => {
       const player = this.state.players.get(client.sessionId);
-      if (!player) return;
+      if (!player || player.isDead) return;
       if (!this.antiGrief.checkMoveRate(client.sessionId)) return;
       if (!payload || !this.antiGrief.validateFiniteMoveCoords(payload.x, payload.y, payload.z, payload.yaw, payload.pitch)) {
         return;
@@ -575,13 +593,217 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       });
     });
 
-    // Persist survival inventory & vitals
+    // Server-authoritative PvP combat hit validation
+    this.onMessage('pvp_attack', (client, payload: PvpAttackPayload) => {
+      if (!SERVER_CONFIG.pvp.enabled) return;
+      const attacker = this.state.players.get(client.sessionId);
+      if (!attacker || attacker.isDead) return;
+      if (attacker.gameMode === 'spectator') return;
+
+      const targetId = typeof payload?.targetSessionId === 'string' ? payload.targetSessionId.trim() : '';
+      if (!targetId || targetId === client.sessionId) {
+        // Prevent self-attacks or malformed targets
+        return;
+      }
+
+      const target = this.state.players.get(targetId);
+      if (!target || target.isDead) return;
+
+      if (target.gameMode === 'creative' || target.gameMode === 'spectator') {
+        client.send('error_notice', { message: `${target.nickname} is in ${target.gameMode} mode and cannot be attacked.` });
+        return;
+      }
+
+      const now = Date.now();
+      const targetProtectedUntil = this.spawnProtectedUntilMap.get(target.sessionId) ?? 0;
+      if (now < targetProtectedUntil) {
+        const remainSec = Math.max(1, Math.ceil((targetProtectedUntil - now) / 1000));
+        client.send('error_notice', { message: `${target.nickname} has spawn protection (${remainSec}s).` });
+        return;
+      }
+
+      // Engaging in combat ends the attacker's own spawn protection immediately
+      if ((this.spawnProtectedUntilMap.get(client.sessionId) ?? 0) > now) {
+        this.clearSpawnProtection(client.sessionId, attacker);
+      }
+
+      // Server-side range validation using authoritative positions
+      const dx = target.x - attacker.x;
+      const dy = target.y - attacker.y;
+      const dz = target.z - attacker.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (!Number.isFinite(dist) || dist > SERVER_CONFIG.pvp.maxAttackRange) {
+        return;
+      }
+
+      // Server-side attack cooldown
+      const rate = this.antiGrief.checkPvpAttackRate(client.sessionId, now);
+      if (!rate.ok) {
+        return;
+      }
+
+      const isCrit = Boolean(payload?.isCrit);
+      const damage = this.antiGrief.computeWeaponDamage(
+        attacker.heldItem,
+        isCrit,
+        target.hasArmor,
+        target.hasHelmet
+      );
+      const weaponName = this.antiGrief.getWeaponDisplayName(attacker.heldItem);
+      const newHealth = Math.max(0, Math.round((target.health - damage) * 10) / 10);
+
+      target.health = newHealth;
+      this.lastPvpHitAtMap.set(target.sessionId, now);
+
+      // Horizontal knockback vector away from attacker
+      const horizDist = Math.hypot(dx, dz);
+      const dirX = horizDist > 0.001 ? dx / horizDist : -Math.sin(attacker.yaw);
+      const dirZ = horizDist > 0.001 ? dz / horizDist : -Math.cos(attacker.yaw);
+      const kbStrength = SERVER_CONFIG.pvp.knockbackStrength * (isCrit ? 1.25 : 1.0);
+
+      const hitBroadcast: PvpHitBroadcast = {
+        attackerSessionId: client.sessionId,
+        attackerName: attacker.nickname,
+        targetSessionId: target.sessionId,
+        targetName: target.nickname,
+        weaponId: attacker.heldItem || 'fists',
+        weaponName,
+        damage,
+        newHealth,
+        maxHealth: SERVER_CONFIG.pvp.maxHealth,
+        isCrit,
+        knockbackX: Math.round(dirX * kbStrength * 100) / 100,
+        knockbackZ: Math.round(dirZ * kbStrength * 100) / 100,
+        timestamp: now,
+      };
+      this.broadcast('pvp_hit', hitBroadcast);
+
+      if (newHealth <= 0) {
+        target.health = 0;
+        target.isDead = true;
+        attacker.kills += 1;
+        target.deaths += 1;
+        this.clearSpawnProtection(target.sessionId, target);
+        this.persistSinglePlayer(attacker, now, true);
+        this.persistSinglePlayer(target, now, true);
+
+        const deathBroadcast: PvpDeathBroadcast = {
+          victimSessionId: target.sessionId,
+          victimName: target.nickname,
+          killerSessionId: client.sessionId,
+          killerName: attacker.nickname,
+          killerKills: attacker.kills,
+          victimDeaths: target.deaths,
+          weaponId: attacker.heldItem || 'fists',
+          weaponName,
+          timestamp: now,
+        };
+        this.broadcast('pvp_death', deathBroadcast);
+        this.broadcastSystemNotice(`${attacker.nickname} eliminated ${target.nickname} with ${weaponName}!`);
+      } else {
+        this.persistSinglePlayer(target, now);
+      }
+    });
+
+    // Server-authoritative PvP / global world respawn
+    this.onMessage('pvp_respawn', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      if (!player.isDead && player.health > 0) return;
+
+      const now = Date.now();
+      player.isDead = false;
+      player.health = SERVER_CONFIG.pvp.maxHealth;
+      player.hunger = 20;
+      player.x = SERVER_CONFIG.spawnPoint.x;
+      player.y = SERVER_CONFIG.spawnPoint.y;
+      player.z = SERVER_CONFIG.spawnPoint.z;
+      player.yaw = 0;
+      player.pitch = 0;
+      this.lastPvpHitAtMap.delete(client.sessionId);
+      this.grantSpawnProtection(client.sessionId, player, SERVER_CONFIG.pvp.spawnProtectionMs);
+      this.persistSinglePlayer(player, now, true);
+
+      const respawnBroadcast: PvpRespawnBroadcast = {
+        sessionId: client.sessionId,
+        nickname: player.nickname,
+        health: player.health,
+        maxHealth: SERVER_CONFIG.pvp.maxHealth,
+        hunger: player.hunger,
+        x: player.x,
+        y: player.y,
+        z: player.z,
+        spawnProtectionMs: SERVER_CONFIG.pvp.spawnProtectionMs,
+        timestamp: now,
+      };
+      this.broadcast('pvp_respawn', respawnBroadcast);
+    });
+
+    // Synchronize legitimate PvE environmental damage/food healing without bypassing PvP authority
+    this.onMessage('pve_health', (client, payload: PveHealthDeltaPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (player.gameMode === 'creative' || player.gameMode === 'spectator') return;
+      if (typeof payload.amount !== 'number' || !Number.isFinite(payload.amount) || payload.amount <= 0) return;
+
+      const now = Date.now();
+      const amount = Math.min(20, payload.amount);
+
+      if (payload.kind === 'damage') {
+        if (now < (this.spawnProtectedUntilMap.get(client.sessionId) ?? 0)) {
+          return;
+        }
+        const nextHp = Math.max(0, Math.round((player.health - amount) * 10) / 10);
+        player.health = nextHp;
+        if (nextHp <= 0) {
+          player.isDead = true;
+          player.deaths += 1;
+          this.clearSpawnProtection(client.sessionId, player);
+          this.persistSinglePlayer(player, now, true);
+          const causeName = typeof payload.cause === 'string' && payload.cause.trim() ? payload.cause.trim().slice(0, 32) : 'Environment';
+          const deathBroadcast: PvpDeathBroadcast = {
+            victimSessionId: client.sessionId,
+            victimName: player.nickname,
+            killerSessionId: null,
+            killerName: causeName,
+            killerKills: 0,
+            victimDeaths: player.deaths,
+            weaponId: 'environment',
+            weaponName: causeName,
+            timestamp: now,
+          };
+          this.broadcast('pvp_death', deathBroadcast);
+          this.broadcastSystemNotice(`${player.nickname} died (${causeName}).`);
+        }
+      } else if (payload.kind === 'heal') {
+        const lastPvpHitAt = this.lastPvpHitAtMap.get(client.sessionId) ?? 0;
+        if (now - lastPvpHitAt < SERVER_CONFIG.pvp.combatRegenLockMs && payload.cause !== 'golden_apple' && payload.cause !== 'totem') {
+          return;
+        }
+        const cappedHeal = payload.cause === 'golden_apple' || payload.cause === 'totem' ? Math.min(16, amount) : Math.min(2, amount);
+        player.health = Math.min(SERVER_CONFIG.pvp.maxHealth, player.health + cappedHeal);
+      }
+    });
+
+    // Persist survival inventory & vitals (never resurrect dead players or overwrite active PvP damage)
     this.onMessage('save_player_state', (client, payload: PlayerStateSavePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
 
-      if (typeof payload.health === 'number' && Number.isFinite(payload.health)) {
-        player.health = Math.max(0, Math.min(20, payload.health));
+      const now = Date.now();
+      if (!player.isDead && typeof payload.health === 'number' && Number.isFinite(payload.health)) {
+        const clamped = Math.max(0, Math.min(SERVER_CONFIG.pvp.maxHealth, payload.health));
+        const lastPvpHitAt = this.lastPvpHitAtMap.get(client.sessionId) ?? 0;
+        const inCombatLock = now - lastPvpHitAt < SERVER_CONFIG.pvp.combatRegenLockMs;
+        if (clamped <= player.health) {
+          // Allow legitimate damage sync (unless already dead)
+          if (clamped > 0 || player.health > 0) {
+            player.health = clamped;
+          }
+        } else if (!inCombatLock && clamped - player.health <= 2) {
+          // Only allow bounded passive regeneration out of PvP combat
+          player.health = clamped;
+        }
       }
       if (typeof payload.hunger === 'number' && Number.isFinite(payload.hunger)) {
         player.hunger = Math.max(0, Math.min(20, payload.hunger));
@@ -596,7 +818,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
           // Ignore malformed inventory JSON payload
         }
       }
-      this.persistSinglePlayer(player, Date.now());
+      this.persistSinglePlayer(player, now);
     });
   }
 
@@ -708,11 +930,63 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     );
   }
 
+  private grantSpawnProtection(sessionId: string, player: PlayerSchema, durationMs: number): void {
+    this.clearSpawnProtectionTimer(sessionId);
+    if (durationMs <= 0) {
+      player.isSpawnProtected = false;
+      this.spawnProtectedUntilMap.delete(sessionId);
+      return;
+    }
+    const until = Date.now() + durationMs;
+    this.spawnProtectedUntilMap.set(sessionId, until);
+    player.isSpawnProtected = true;
+    const timer = this.clock.setTimeout(() => {
+      this.spawnProtectionTimers.delete(sessionId);
+      if ((this.spawnProtectedUntilMap.get(sessionId) ?? 0) <= Date.now()) {
+        this.spawnProtectedUntilMap.delete(sessionId);
+        const current = this.state.players.get(sessionId);
+        if (current) {
+          current.isSpawnProtected = false;
+        }
+      }
+    }, durationMs);
+    this.spawnProtectionTimers.set(sessionId, timer);
+  }
+
+  private clearSpawnProtection(sessionId: string, player?: PlayerSchema): void {
+    this.clearSpawnProtectionTimer(sessionId);
+    this.spawnProtectedUntilMap.delete(sessionId);
+    if (player) {
+      player.isSpawnProtected = false;
+    }
+  }
+
+  private clearSpawnProtectionTimer(sessionId: string): void {
+    const existing = this.spawnProtectionTimers.get(sessionId);
+    if (existing) {
+      try {
+        existing.clear();
+      } catch {
+        // Ignore already expired timer
+      }
+      this.spawnProtectionTimers.delete(sessionId);
+    }
+  }
+
+  private cleanupSessionMaps(sessionId: string): void {
+    this.clearSpawnProtectionTimer(sessionId);
+    this.spawnProtectedUntilMap.delete(sessionId);
+    this.lastPvpHitAtMap.delete(sessionId);
+    this.firstSeenMap.delete(sessionId);
+    this.inventoryCache.delete(sessionId);
+    this.lastPersistedSignature.delete(sessionId);
+  }
+
   private persistSinglePlayer(player: PlayerSchema, now: number, force = false): void {
     const firstSeen = this.firstSeenMap.get(player.sessionId) ?? now;
     const inventoryJson = this.inventoryCache.get(player.sessionId) ?? null;
 
-    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.isFlying ? 1 : 0}|${inventoryJson || ''}`;
+    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.kills}|${player.deaths}|${player.isFlying ? 1 : 0}|${inventoryJson || ''}`;
     if (!force && this.lastPersistedSignature.get(player.sessionId) === sig) {
       return;
     }
@@ -730,6 +1004,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       pitch: player.pitch,
       health: player.health,
       hunger: player.hunger,
+      kills: player.kills,
+      deaths: player.deaths,
       isFlying: player.isFlying,
       inventoryJson,
       firstSeen,

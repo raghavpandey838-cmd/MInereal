@@ -358,6 +358,11 @@ export interface RemotePlayerState {
   hasArmor: boolean;
   hasHelmet: boolean;
   heldItem: string;
+  health: number;
+  kills: number;
+  deaths: number;
+  isDead: boolean;
+  isSpawnProtected: boolean;
 }
 
 export interface MoveOutboundPayload {
@@ -392,6 +397,10 @@ export interface WelcomeSnapshot {
   };
   health: number;
   hunger: number;
+  kills?: number;
+  deaths?: number;
+  isDead?: boolean;
+  spawnProtectionMs?: number;
   inventoryJson: string | null;
   modifiedBlockCount?: number;
 }
@@ -442,6 +451,57 @@ export interface TntExplodeInboundPayload {
   explosionId: number;
 }
 
+export interface PvpHitInboundPayload {
+  attackerSessionId: string;
+  attackerName: string;
+  targetSessionId: string;
+  targetName: string;
+  weaponId: string;
+  weaponName: string;
+  damage: number;
+  newHealth: number;
+  maxHealth: number;
+  isCrit: boolean;
+  knockbackX: number;
+  knockbackZ: number;
+  timestamp: number;
+}
+
+export interface PvpDeathInboundPayload {
+  victimSessionId: string;
+  victimName: string;
+  killerSessionId: string | null;
+  killerName: string;
+  killerKills: number;
+  victimDeaths: number;
+  weaponId: string;
+  weaponName: string;
+  timestamp: number;
+}
+
+export interface PvpRespawnInboundPayload {
+  sessionId: string;
+  nickname: string;
+  health: number;
+  maxHealth: number;
+  hunger: number;
+  x: number;
+  y: number;
+  z: number;
+  spawnProtectionMs: number;
+  timestamp: number;
+}
+
+export interface KillFeedEntry {
+  id: string;
+  killerName: string;
+  victimName: string;
+  weaponName: string;
+  isLocalKiller: boolean;
+  isLocalVictim: boolean;
+  timestamp: number;
+}
+
 export interface GlobalChatMessage {
   id: string;
   serverId?: number;
@@ -459,4 +519,9 @@ export interface OnlinePlayerEntry {
   gameMode: GameMode;
   isFlying: boolean;
   isLocal: boolean;
+  health: number;
+  kills: number;
+  deaths: number;
+  isDead: boolean;
+  isSpawnProtected: boolean;
 }

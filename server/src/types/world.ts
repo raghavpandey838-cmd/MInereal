@@ -162,6 +162,8 @@ export interface PersistedPlayerRecord {
   pitch: number;
   health: number;
   hunger: number;
+  kills: number;
+  deaths: number;
   isFlying: boolean;
   inventoryJson: string | null;
   firstSeen: number;
@@ -176,3 +178,56 @@ export interface PersistedChatMessage {
   message: string;
   createdAt: number;
 }
+
+export interface PvpAttackPayload {
+  targetSessionId: string;
+  isCrit?: boolean;
+}
+
+export interface PvpHitBroadcast {
+  attackerSessionId: string;
+  attackerName: string;
+  targetSessionId: string;
+  targetName: string;
+  weaponId: string;
+  weaponName: string;
+  damage: number;
+  newHealth: number;
+  maxHealth: number;
+  isCrit: boolean;
+  knockbackX: number;
+  knockbackZ: number;
+  timestamp: number;
+}
+
+export interface PvpDeathBroadcast {
+  victimSessionId: string;
+  victimName: string;
+  killerSessionId: string | null;
+  killerName: string;
+  killerKills: number;
+  victimDeaths: number;
+  weaponId: string;
+  weaponName: string;
+  timestamp: number;
+}
+
+export interface PvpRespawnBroadcast {
+  sessionId: string;
+  nickname: string;
+  health: number;
+  maxHealth: number;
+  hunger: number;
+  x: number;
+  y: number;
+  z: number;
+  spawnProtectionMs: number;
+  timestamp: number;
+}
+
+export interface PveHealthDeltaPayload {
+  kind: 'damage' | 'heal';
+  amount: number;
+  cause?: string;
+}
+

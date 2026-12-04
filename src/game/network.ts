@@ -18,6 +18,9 @@ import {
   NetworkBlockDelta,
   OnlinePlayerEntry,
   PlayerRole,
+  PvpDeathInboundPayload,
+  PvpHitInboundPayload,
+  PvpRespawnInboundPayload,
   RemotePlayerState,
   TntExplodeInboundPayload,
   TntPrimedInboundPayload,
@@ -53,6 +56,11 @@ interface ServerPlayerSchemaLike {
   hasArmor: boolean;
   hasHelmet: boolean;
   heldItem: string;
+  health?: number;
+  kills?: number;
+  deaths?: number;
+  isDead?: boolean;
+  isSpawnProtected?: boolean;
 }
 
 interface ServerChatMessageSchemaLike {
@@ -89,6 +97,9 @@ export interface MultiplayerHandlers {
   onChunkMods?: (blocks: NetworkBlockDelta[]) => void;
   onTntPrimed?: (payload: TntPrimedInboundPayload) => void;
   onTntExplode?: (payload: TntExplodeInboundPayload) => void;
+  onPvpHit?: (payload: PvpHitInboundPayload) => void;
+  onPvpDeath?: (payload: PvpDeathInboundPayload) => void;
+  onPvpRespawn?: (payload: PvpRespawnInboundPayload) => void;
 }
 
 function getOrCreatePlayerKey(): string {
@@ -757,12 +768,19 @@ export class MultiplayerClient {
         gameMode: (p.gameMode as GameMode) || 'survival',
         isFlying: Boolean(p.isFlying),
         isLocal: sid === this.localSessionId,
+        health: typeof p.health === 'number' && Number.isFinite(p.health) ? p.health : 20,
+        kills: typeof p.kills === 'number' && Number.isFinite(p.kills) ? p.kills : 0,
+        deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
+        isDead: Boolean(p.isDead),
+        isSpawnProtected: Boolean(p.isSpawnProtected),
       });
     });
 
     roster.sort((a, b) => {
-      if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      if (a.deaths !== b.deaths) return a.deaths - b.deaths;
       if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+      if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
       return a.nickname.localeCompare(b.nickname);
     });
 
@@ -1021,6 +1039,21 @@ export class MultiplayerClient {
     room.onMessage('tnt_explode', (payload: TntExplodeInboundPayload) => {
       if (this.room !== room) return;
       if (payload) this.handlers.onTntExplode?.(payload);
+    });
+
+    room.onMessage('pvp_hit', (payload: PvpHitInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onPvpHit?.(payload);
+    });
+
+    room.onMessage('pvp_death', (payload: PvpDeathInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onPvpDeath?.(payload);
+    });
+
+    room.onMessage('pvp_respawn', (payload: PvpRespawnInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onPvpRespawn?.(payload);
     });
 
     room.onDrop(() => {
@@ -1304,6 +1337,23 @@ export class MultiplayerClient {
     this.room.send('admin_mode', { gameMode, isFlying });
   }
 
+  public sendPvpAttack(targetSessionId: string, isCrit: boolean = false): void {
+    if (!this.room || this.status !== 'connected') return;
+    if (!targetSessionId || targetSessionId === this.localSessionId) return;
+    this.room.send('pvp_attack', { targetSessionId, isCrit });
+  }
+
+  public sendPvpRespawn(): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('pvp_respawn');
+  }
+
+  public sendPveHealth(kind: 'damage' | 'heal', amount: number, cause?: string): void {
+    if (!this.room || this.status !== 'connected') return;
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.room.send('pve_health', { kind, amount, cause });
+  }
+
   public sendChat(rawText: string): boolean {
     if (!this.room || this.status !== 'connected') return false;
     const cleaned = rawText
@@ -1403,5 +1453,10 @@ function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemoteP
     hasArmor: Boolean(p.hasArmor),
     hasHelmet: Boolean(p.hasHelmet),
     heldItem: p.heldItem || '',
+    health: typeof p.health === 'number' && Number.isFinite(p.health) ? p.health : 20,
+    kills: typeof p.kills === 'number' && Number.isFinite(p.kills) ? p.kills : 0,
+    deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
+    isDead: Boolean(p.isDead),
+    isSpawnProtected: Boolean(p.isSpawnProtected),
   };
 }

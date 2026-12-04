@@ -63,4 +63,18 @@ export const SERVER_CONFIG = {
     chatHistoryLimit: 60,
     dayCycleLengthSeconds: 600, // 10-minute full day/night cycle
   },
+
+  // Server-authoritative PvP combat rules
+  pvp: {
+    enabled: true,
+    maxHealth: 20,
+    attackCooldownMs: 500,
+    maxAttackRange: 5.5,
+    spawnProtectionMs: 5000,
+    knockbackStrength: 6.5,
+    defaultDamage: 3,
+    maxHitDamage: 18,
+    combatRegenLockMs: 4000,
+  },
 };
+

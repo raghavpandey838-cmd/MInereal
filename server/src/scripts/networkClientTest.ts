@@ -429,6 +429,96 @@ async function run(): Promise<void> {
       proxyServer.close();
     }
 
+    console.log('6) Verifying MultiplayerClient PvP attack, death, respawn, and roster K/D sync...');
+    const pvpHits: any[] = [];
+    const pvpDeaths: any[] = [];
+    const pvpRespawns: any[] = [];
+    let latestPvpRoster: any[] = [];
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_pvp_attacker_01');
+    const pvpAttacker = new MultiplayerClient(
+      {
+        onPvpHit: (p: any) => pvpHits.push(p),
+        onPvpDeath: (p: any) => pvpDeaths.push(p),
+        onPlayersRosterChange: (roster: any[]) => {
+          latestPvpRoster = roster;
+        },
+      },
+      `http://127.0.0.1:${TEST_PORT}`
+    );
+    const attackerWelcome = await pvpAttacker.connect('PvpAttacker');
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_pvp_defender_02');
+    const pvpDefender = new MultiplayerClient(
+      {
+        onPvpRespawn: (p: any) => pvpRespawns.push(p),
+      },
+      `http://127.0.0.1:${TEST_PORT}`
+    );
+    const defenderWelcome = await pvpDefender.connect('PvpDefender');
+
+    pvpAttacker.sendMove({
+      x: 15,
+      y: 42,
+      z: 15,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      isSneaking: false,
+      isMining: false,
+      isFlying: false,
+      hasArmor: false,
+      hasHelmet: false,
+      heldItem: 'lightning_trident',
+    });
+    pvpDefender.sendMove({
+      x: 16.5,
+      y: 42,
+      z: 15,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      isSneaking: false,
+      isMining: false,
+      isFlying: false,
+      hasArmor: false,
+      hasHelmet: false,
+      heldItem: 'wooden_sword',
+    });
+    // Wait for initial 5s spawn protection window to expire before active 2-way PvP exchange
+    const waitMs = Math.max(attackerWelcome.spawnProtectionMs ?? 5000, defenderWelcome.spawnProtectionMs ?? 5000) + 150;
+    await delay(waitMs);
+
+    pvpDefender.sendPvpAttack(attackerWelcome.sessionId, false);
+    await waitForCondition(() => pvpHits.length >= 1, 2000, 'Defender opening attack lands');
+
+    // Attacker responds with lightning_trident crit (18 dmg) + follow-up hit -> kills Defender
+    pvpAttacker.sendPvpAttack(defenderWelcome.sessionId, true);
+    await waitForCondition(() => pvpHits.length >= 2, 2000, 'Attacker trident crit lands');
+    await delay(520);
+    pvpAttacker.sendPvpAttack(defenderWelcome.sessionId, false);
+    await waitForCondition(() => pvpDeaths.length >= 1, 2000, 'Lethal blow triggers onPvpDeath');
+
+    assert.equal(pvpDeaths[0].killerSessionId, attackerWelcome.sessionId);
+    assert.equal(pvpDeaths[0].victimSessionId, defenderWelcome.sessionId);
+    assert.equal(pvpDeaths[0].killerKills, 1);
+
+    await waitForCondition(
+      () => latestPvpRoster.some((r) => r.sessionId === attackerWelcome.sessionId && r.kills === 1),
+      2000,
+      'Roster leaderboard updates killer kills'
+    );
+
+    // Defender respawns via MultiplayerClient.sendPvpRespawn()
+    pvpDefender.sendPvpRespawn();
+    await waitForCondition(() => pvpRespawns.length >= 1, 2000, 'Defender receives onPvpRespawn');
+    assert.equal(pvpRespawns[0].health, 20);
+    assert.ok(pvpRespawns[0].spawnProtectionMs > 0);
+
+    await pvpAttacker.disconnect();
+    await pvpDefender.disconnect();
+    console.log('   ✓ MultiplayerClient 2-player PvP combat, death, respawn, and roster K/D verified.');
+
     console.log('\nALL MULTIPLAYER NETWORK CLIENT TESTS PASSED.');
   } finally {
     (globalThis as any).localStorage = prevStorage;

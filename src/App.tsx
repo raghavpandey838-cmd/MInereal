@@ -28,6 +28,7 @@ import {
   RemotePlayerState,
   GlobalChatMessage,
   OnlinePlayerEntry,
+  KillFeedEntry,
 } from './game/types';
 import { MultiplayerClient } from './game/network';
 import { VoxelWorld } from './game/world';
@@ -247,9 +248,21 @@ export default function App() {
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayerEntry[]>([]);
   const [isPlayersOpen, setIsPlayersOpen] = useState<boolean>(false);
+  const [pvpKills, setPvpKills] = useState<number>(0);
+  const [pvpDeaths, setPvpDeaths] = useState<number>(0);
+  const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
+  const [damageFlash, setDamageFlash] = useState<number>(0);
+  const [spawnProtectionSec, setSpawnProtectionSec] = useState<number>(0);
+  const [pvpDeathInfo, setPvpDeathInfo] = useState<{ killerName: string; weaponName: string } | null>(null);
+  const [isRespawningMp, setIsRespawningMp] = useState<boolean>(false);
   const networkClientRef = useRef<MultiplayerClient | null>(null);
   const remotePlayersRef = useRef<Map<string, PlayerModel>>(new Map());
+  const remotePlayerStatesRef = useRef<Map<string, RemotePlayerState>>(new Map());
   const mpStateReadyRef = useRef<boolean>(false);
+  const spawnProtectedUntilRef = useRef<number>(0);
+  const lastSpawnProtSecRef = useRef<number>(0);
+  const lastPvpAttackAtRef = useRef<number>(0);
+  const damageFlashTimerRef = useRef<number | null>(null);
 
   const engineRef = useRef<{
     scene: THREE.Scene;
@@ -396,9 +409,26 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2400);
   }, []);
 
+  const triggerDamageFlash = useCallback(() => {
+    setDamageFlash(1);
+    if (damageFlashTimerRef.current) window.clearTimeout(damageFlashTimerRef.current);
+    damageFlashTimerRef.current = window.setTimeout(() => {
+      setDamageFlash(0);
+      damageFlashTimerRef.current = null;
+    }, 260);
+  }, []);
+
+  const pushKillFeedEntry = useCallback((entry: KillFeedEntry) => {
+    setKillFeed((prev) => [...prev.slice(-4), entry]);
+    window.setTimeout(() => {
+      setKillFeed((prev) => prev.filter((item) => item.id !== entry.id));
+    }, 8500);
+  }, []);
+
   const clearRemotePlayers = useCallback(() => {
     remotePlayersRef.current.forEach((model) => model.dispose());
     remotePlayersRef.current.clear();
+    remotePlayerStatesRef.current.clear();
   }, []);
 
   const toggleFlightSafe = useCallback(() => {
@@ -548,8 +578,9 @@ export default function App() {
   triggerDashRef.current = triggerDash;
 
   const applyPlayerDamage = useCallback((dmg: number, knockback?: THREE.Vector3) => {
-    const { gameMode: mode, inventory: inv, selectedHotbarIndex: slotIdx } = stateRefs.current;
+    const { gameMode: mode, inventory: inv, selectedHotbarIndex: slotIdx, sessionMode: curSession } = stateRefs.current;
     if (mode === 'creative' || mode === 'spectator') return;
+    if (curSession === 'multiplayer' && Date.now() < spawnProtectedUntilRef.current) return;
 
     if (knockback && engineRef.current) {
       engineRef.current.playerVel.x += knockback.x;
@@ -560,12 +591,16 @@ export default function App() {
     const held = inv[slotIdx];
     const hasShield = !!(held && held.id === 'shield');
     if (hasShield) soundsRef.current.playShieldBlock();
-    else soundsRef.current.playHurt();
+    else {
+      soundsRef.current.playHurt();
+      triggerDamageFlash();
+    }
 
     scratchRef.current.cameraShake = Math.max(scratchRef.current.cameraShake, hasShield ? 0.14 : 0.34);
 
+    const actualDmg = hasShield ? Math.max(1, Math.floor(dmg * 0.35)) : dmg;
+
     setPlayerStats((prev) => {
-      const actualDmg = hasShield ? Math.max(1, Math.floor(dmg * 0.35)) : dmg;
       const newHp = Math.max(0, prev.health - actualDmg);
       if (newHp <= 0) {
         const totemIdx = inv.findIndex((s, i) => i < 9 && s && s.id === 'totem_of_undying' && s.count > 0);
@@ -585,18 +620,27 @@ export default function App() {
             engineRef.current.playerVel.y = Math.max(engineRef.current.playerVel.y, 6);
             scratchRef.current.fallPeakY = p.y;
           }
+          if (curSession === 'multiplayer') {
+            networkClientRef.current?.sendPveHealth('heal', 12, 'totem');
+          }
           return {
             ...prev,
             health: Math.min(prev.maxHealth, 12),
             hunger: Math.min(prev.maxHunger, prev.hunger + 6),
           };
         }
+        if (curSession === 'multiplayer') {
+          setPvpDeathInfo({ killerName: 'Environment', weaponName: 'Hazards / Fall' });
+          networkClientRef.current?.sendPveHealth('damage', actualDmg, 'Environment');
+        }
         setGameState('dead');
         document.exitPointerLock?.();
+      } else if (curSession === 'multiplayer') {
+        networkClientRef.current?.sendPveHealth('damage', actualDmg, 'Environment');
       }
       return { ...prev, health: newHp };
     });
-  }, [showToast, unlockAdvancement]);
+  }, [showToast, triggerDamageFlash, unlockAdvancement]);
 
   const applyDamageRef = useRef(applyPlayerDamage);
   applyDamageRef.current = applyPlayerDamage;
@@ -2058,6 +2102,15 @@ export default function App() {
           snap.heading = heading;
           setPlayerHeading(heading);
         }
+
+        const remainProtSec =
+          s.sessionMode === 'multiplayer'
+            ? Math.max(0, Math.ceil((spawnProtectedUntilRef.current - Date.now()) / 1000))
+            : 0;
+        if (remainProtSec !== lastSpawnProtSecRef.current) {
+          lastSpawnProtSecRef.current = remainProtSec;
+          setSpawnProtectionSec(remainProtSec);
+        }
       }
 
       if (engine.useComposer && engine.composer) {
@@ -2105,6 +2158,72 @@ export default function App() {
     const forwardDir = sc.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion);
     const held = inventory[selectedHotbarIndex];
 
+    const isAirCrit = !isFlying && engine.playerVel.y < -1.1;
+
+    // Raycast once to verify line-of-sight against solid blocks before PvP melee
+    const blockRayHit = engine.world.raycast(engine.camera.position, forwardDir, buildConfig.reachDistance);
+
+    // Multiplayer PvP melee hit detection (uses same left-click / touch MINE attack)
+    if (sessionMode === 'multiplayer' && gameMode !== 'spectator') {
+      const localSid = networkClientRef.current?.getSessionId() || '';
+      const camPos = engine.camera.position;
+      let bestTargetId: string | null = null;
+      let bestTargetState: RemotePlayerState | null = null;
+      let bestDist = 4.9;
+
+      remotePlayersRef.current.forEach((remoteModel, sid) => {
+        if (!sid || sid === localSid) return;
+        const rState = remotePlayerStatesRef.current.get(sid);
+        if (!rState || rState.isDead) return;
+
+        // Check capsule points (chest, head, hips) against aim ray
+        const rx = remoteModel.currentPos.x;
+        const ry = remoteModel.currentPos.y;
+        const rz = remoteModel.currentPos.z;
+        const sampleHeights = [0.45, 0.95, 1.48];
+        for (let i = 0; i < sampleHeights.length; i++) {
+          sc.mobPos.set(rx, ry + sampleHeights[i], rz);
+          sc.toMob.copy(sc.mobPos).sub(camPos);
+          const along = sc.toMob.dot(forwardDir);
+          if (along <= 0.1 || along > bestDist) continue;
+          const distSq = sc.toMob.lengthSq();
+          const perpSq = Math.max(0, distSq - along * along);
+          if (perpSq <= 0.68 * 0.68) {
+            if (!blockRayHit.hit || blockRayHit.distance + 0.35 >= along) {
+              bestDist = along;
+              bestTargetId = sid;
+              bestTargetState = rState;
+            }
+          }
+        }
+      });
+
+      if (bestTargetId && bestTargetState) {
+        const targetInfo = bestTargetState as RemotePlayerState;
+        if (targetInfo.gameMode === 'creative' || targetInfo.gameMode === 'spectator') {
+          showToast(`${targetInfo.nickname} is in ${targetInfo.gameMode} mode`);
+          return;
+        }
+        if (targetInfo.isSpawnProtected) {
+          showToast(`🛡️ ${targetInfo.nickname} has spawn protection!`);
+          return;
+        }
+        const nowMs = Date.now();
+        if (nowMs - lastPvpAttackAtRef.current < 480) {
+          return;
+        }
+        lastPvpAttackAtRef.current = nowMs;
+        // Attacking ends own spawn protection immediately
+        if (spawnProtectedUntilRef.current > nowMs) {
+          spawnProtectedUntilRef.current = 0;
+          lastSpawnProtSecRef.current = 0;
+          setSpawnProtectionSec(0);
+        }
+        networkClientRef.current?.sendPvpAttack(bestTargetId, isAirCrit);
+        return;
+      }
+    }
+
     // Melee mob combat first (supports Mythic weapons + Air-Drop Critical Hits!)
     let hitMob = false;
     const baseMeleeDmg =
@@ -2119,7 +2238,6 @@ export default function App() {
         : held?.id.includes('axe')
         ? 7
         : 5;
-    const isAirCrit = !isFlying && engine.playerVel.y < -1.1;
     const meleeDmg = isAirCrit ? Math.round(baseMeleeDmg * 1.6) : baseMeleeDmg;
 
     engine.entities.mobs.forEach(({ entity }, id) => {
@@ -2147,7 +2265,7 @@ export default function App() {
     });
     if (hitMob) return;
 
-    const hit = engine.world.raycast(engine.camera.position, forwardDir, buildConfig.reachDistance);
+    const hit = blockRayHit;
     if (!hit.hit) return;
 
     // Wand Pos1 Selection
@@ -2404,6 +2522,9 @@ export default function App() {
         health: Math.min(prev.maxHealth, prev.health + 10),
         hunger: prev.maxHunger,
       }));
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendPveHealth('heal', 10, 'golden_apple');
+      }
       engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 1.1, engine.playerPos.z, '#facc15', 22);
       showToast('✦ NETHER OVERDRIVE ACTIVATED (15s Speed + Regen)');
       if (gameMode !== 'creative') {
@@ -2465,6 +2586,9 @@ export default function App() {
         health: held.id === 'golden_apple' ? Math.min(prev.maxHealth, prev.health + 16) : prev.health,
         hunger: Math.min(prev.maxHunger, prev.hunger + food.hunger),
       }));
+      if (sessionMode === 'multiplayer' && held.id === 'golden_apple') {
+        networkClientRef.current?.sendPveHealth('heal', 16, 'golden_apple');
+      }
       if (gameMode !== 'creative') {
         setInventory((prev) => {
           const next = [...prev];
@@ -2704,6 +2828,9 @@ export default function App() {
     mpStateReadyRef.current = false;
     setChatMessages([]);
     setOnlinePlayers([]);
+    setKillFeed([]);
+    setPvpDeathInfo(null);
+    setIsRespawningMp(false);
     setIsChatOpen(false);
     setIsPlayersOpen(false);
     setUnreadChatCount(0);
@@ -2748,6 +2875,7 @@ export default function App() {
         },
         onPlayerJoin: (remote: RemotePlayerState) => {
           if (remote.sessionId === client.getSessionId()) return;
+          remotePlayerStatesRef.current.set(remote.sessionId, remote);
           const eng = engineRef.current;
           if (!eng) return;
           let model = remotePlayersRef.current.get(remote.sessionId);
@@ -2763,6 +2891,7 @@ export default function App() {
         },
         onPlayerUpdate: (remote: RemotePlayerState) => {
           if (remote.sessionId === client.getSessionId()) return;
+          remotePlayerStatesRef.current.set(remote.sessionId, remote);
           const eng = engineRef.current;
           if (!eng) return;
           let model = remotePlayersRef.current.get(remote.sessionId);
@@ -2777,6 +2906,7 @@ export default function App() {
           model.setRemoteTarget(remote);
         },
         onPlayerLeave: (sessionId: string) => {
+          remotePlayerStatesRef.current.delete(sessionId);
           const model = remotePlayersRef.current.get(sessionId);
           if (model) {
             model.dispose();
@@ -2819,11 +2949,175 @@ export default function App() {
             (dmg, kb) => applyDamageRef.current(dmg, kb)
           );
         },
+        onPvpHit: (p) => {
+          const eng = engineRef.current;
+          const localSid = client.getSessionId();
+          const attackerModel = remotePlayersRef.current.get(p.attackerSessionId);
+          if (attackerModel) attackerModel.triggerAttackSwing();
+
+          if (p.targetSessionId === localSid) {
+            if (eng) {
+              eng.playerVel.x += p.knockbackX;
+              eng.playerVel.y = Math.max(eng.playerVel.y, 4.2);
+              eng.playerVel.z += p.knockbackZ;
+              eng.entities.spawnParticleBurst(
+                eng.playerPos.x,
+                eng.playerPos.y + 1.0,
+                eng.playerPos.z,
+                p.isCrit ? '#facc15' : '#ef4444',
+                10
+              );
+            }
+            scratchRef.current.cameraShake = Math.max(scratchRef.current.cameraShake, p.isCrit ? 0.45 : 0.32);
+            triggerDamageFlash();
+            if (p.isCrit) soundsRef.current.playCritHit();
+            else soundsRef.current.playHurt();
+            setPlayerStats((prev) => ({ ...prev, health: p.newHealth }));
+          } else {
+            const targetModel = remotePlayersRef.current.get(p.targetSessionId);
+            const targetState = remotePlayerStatesRef.current.get(p.targetSessionId);
+            if (targetState) {
+              targetState.health = p.newHealth;
+              targetState.isDead = p.newHealth <= 0;
+            }
+            if (targetModel) {
+              targetModel.triggerHurtFlash();
+              targetModel.updateHealthBar(p.newHealth, p.newHealth <= 0, false);
+              if (eng) {
+                eng.entities.spawnParticleBurst(
+                  targetModel.currentPos.x,
+                  targetModel.currentPos.y + 1.1,
+                  targetModel.currentPos.z,
+                  p.isCrit ? '#facc15' : '#ef4444',
+                  p.isCrit ? 14 : 9
+                );
+              }
+            }
+            if (p.attackerSessionId === localSid) {
+              if (p.isCrit) {
+                soundsRef.current.playCritHit();
+                showToast(`⚡ CRIT! -${p.damage} HP → ${p.targetName}`);
+              } else {
+                soundsRef.current.playArrowHit();
+                showToast(`⚔️ -${p.damage} HP → ${p.targetName}`);
+              }
+            }
+          }
+        },
+        onPvpDeath: (p) => {
+          const localSid = client.getSessionId();
+          const isLocalKiller = p.killerSessionId === localSid;
+          const isLocalVictim = p.victimSessionId === localSid;
+
+          pushKillFeedEntry({
+            id: `kf_${p.timestamp}_${Math.random().toString(36).slice(2, 7)}`,
+            killerName: p.killerName,
+            victimName: p.victimName,
+            weaponName: p.weaponName,
+            isLocalKiller,
+            isLocalVictim,
+            timestamp: p.timestamp,
+          });
+
+          const victimModel = remotePlayersRef.current.get(p.victimSessionId);
+          const victimState = remotePlayerStatesRef.current.get(p.victimSessionId);
+          if (victimState) {
+            victimState.health = 0;
+            victimState.isDead = true;
+            victimState.deaths = p.victimDeaths;
+          }
+          if (victimModel) {
+            victimModel.triggerDeath();
+          }
+
+          if (p.killerSessionId) {
+            const killerState = remotePlayerStatesRef.current.get(p.killerSessionId);
+            if (killerState) killerState.kills = p.killerKills;
+          }
+
+          if (isLocalKiller) {
+            setPvpKills(p.killerKills);
+            soundsRef.current.playLevelUp();
+            showToast(`🏆 Eliminated ${p.victimName} with ${p.weaponName}!`);
+          }
+          if (isLocalVictim) {
+            spawnProtectedUntilRef.current = 0;
+            lastSpawnProtSecRef.current = 0;
+            setSpawnProtectionSec(0);
+            setPvpDeaths(p.victimDeaths);
+            setPvpDeathInfo({ killerName: p.killerName, weaponName: p.weaponName });
+            setPlayerStats((prev) => ({ ...prev, health: 0 }));
+            if (engineRef.current) engineRef.current.keys = {};
+            setGameState('dead');
+            document.exitPointerLock?.();
+          }
+        },
+        onPvpRespawn: (p) => {
+          const localSid = client.getSessionId();
+          const eng = engineRef.current;
+          if (p.sessionId === localSid) {
+            setIsRespawningMp(false);
+            setPvpDeathInfo(null);
+            if (eng) {
+              const safe = eng.world.findSafeDryLandSpawn(p.x, p.z);
+              eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
+              eng.playerVel.set(0, 0, 0);
+              scratchRef.current.fallPeakY = safe.y + 1.6;
+            }
+            const protMs = p.spawnProtectionMs || 5000;
+            spawnProtectedUntilRef.current = Date.now() + protMs;
+            const protSec = Math.max(0, Math.ceil(protMs / 1000));
+            lastSpawnProtSecRef.current = protSec;
+            setSpawnProtectionSec(protSec);
+            setPlayerStats((prev) => ({
+              ...prev,
+              health: p.health,
+              hunger: p.hunger,
+              oxygen: prev.maxOxygen,
+            }));
+            setGameState('playing');
+            showToast(`🛡️ Respawned (${protSec}s spawn protection)`);
+            tryLockPointer();
+          } else {
+            const rState = remotePlayerStatesRef.current.get(p.sessionId);
+            if (rState) {
+              rState.isDead = false;
+              rState.health = p.health;
+              rState.isSpawnProtected = true;
+              rState.x = p.x;
+              rState.y = p.y;
+              rState.z = p.z;
+            }
+            const rModel = remotePlayersRef.current.get(p.sessionId);
+            if (rModel) {
+              rModel.triggerRespawn(p.x, p.y, p.z, p.health);
+            }
+          }
+        },
         onReconnected: (welcome) => {
           clearRemotePlayers();
+          setIsRespawningMp(false);
           setPlayerRole(welcome.role);
           setGameMode(welcome.gameMode);
           setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+          setPvpKills(welcome.kills ?? 0);
+          setPvpDeaths(welcome.deaths ?? 0);
+          setPlayerStats((prev) => ({
+            ...prev,
+            health: welcome.health ?? prev.health,
+            hunger: welcome.hunger ?? prev.hunger,
+          }));
+          if (welcome.isDead) {
+            setGameState('dead');
+          } else {
+            setPvpDeathInfo(null);
+            if (stateRefs.current.gameState === 'dead') {
+              setGameState('playing');
+            }
+          }
+          if (typeof welcome.spawnProtectionMs === 'number' && welcome.spawnProtectionMs > 0) {
+            spawnProtectedUntilRef.current = Date.now() + welcome.spawnProtectionMs;
+          }
           const eng = engineRef.current;
           if (eng) {
             eng.sky.setTimeOfDay(welcome.timeOfDay);
@@ -2887,6 +3181,14 @@ export default function App() {
         nextInv[4] = { id: 'oak_planks', count: 32 };
       }
       setInventory(nextInv);
+
+      setPvpKills(welcome.kills ?? 0);
+      setPvpDeaths(welcome.deaths ?? 0);
+      const joinProtMs = welcome.spawnProtectionMs ?? 5000;
+      spawnProtectedUntilRef.current = joinProtMs > 0 ? Date.now() + joinProtMs : 0;
+      const joinProtSec = Math.max(0, Math.ceil(joinProtMs / 1000));
+      lastSpawnProtSecRef.current = joinProtSec;
+      setSpawnProtectionSec(joinProtSec);
 
       setPlayerStats({
         health: welcome.health ?? 20,
@@ -2980,6 +3282,13 @@ export default function App() {
     setNetworkStatus('disconnected');
     setChatMessages([]);
     setOnlinePlayers([]);
+    setKillFeed([]);
+    setPvpKills(0);
+    setPvpDeaths(0);
+    setPvpDeathInfo(null);
+    setSpawnProtectionSec(0);
+    spawnProtectedUntilRef.current = 0;
+    lastSpawnProtSecRef.current = 0;
     setIsChatOpen(false);
     setIsPlayersOpen(false);
     setUnreadChatCount(0);
@@ -3351,6 +3660,11 @@ export default function App() {
                 showToast(err?.message || 'Retry failed — still attempting recovery...');
               });
             }}
+            localPvpKills={pvpKills}
+            localPvpDeaths={pvpDeaths}
+            spawnProtectionSec={spawnProtectionSec}
+            damageFlash={damageFlash}
+            killFeed={killFeed}
           />
 
           <TouchControls
@@ -3600,6 +3914,14 @@ export default function App() {
               setNetworkStatus('disconnected');
               setChatMessages([]);
               setOnlinePlayers([]);
+              setKillFeed([]);
+              setPvpKills(0);
+              setPvpDeaths(0);
+              setPvpDeathInfo(null);
+              setIsRespawningMp(false);
+              setSpawnProtectionSec(0);
+              spawnProtectedUntilRef.current = 0;
+              lastSpawnProtSecRef.current = 0;
               setIsChatOpen(false);
               setIsPlayersOpen(false);
               setUnreadChatCount(0);
@@ -3659,27 +3981,50 @@ export default function App() {
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-md p-4 text-white text-center">
           <div className="max-w-md w-full bg-stone-900 border-4 border-red-600 rounded-lg p-6 shadow-2xl">
             <h1 className="text-4xl font-extrabold text-red-500 mb-2 tracking-widest">YOU DIED!</h1>
-            <p className="text-stone-400 text-sm mb-6">Score: {playerStats.level * 100}</p>
+            {sessionMode === 'multiplayer' && pvpDeathInfo ? (
+              <div className="mb-5 space-y-1">
+                <p className="text-sm text-rose-200 font-semibold">
+                  Eliminated by <span className="text-amber-300 font-bold">{pvpDeathInfo.killerName}</span>
+                  {pvpDeathInfo.weaponName ? ` using ${pvpDeathInfo.weaponName}` : ''}
+                </p>
+                <p className="text-xs text-stone-400 font-mono">
+                  PvP Record: {pvpKills} Kills · {pvpDeaths} Deaths
+                </p>
+              </div>
+            ) : (
+              <p className="text-stone-400 text-sm mb-6">Score: {playerStats.level * 100}</p>
+            )}
             <button
+              disabled={sessionMode === 'multiplayer' && isRespawningMp}
               onClick={() => {
                 if (sessionMode === 'multiplayer') {
-                  const eng = engineRef.current;
-                  if (eng) {
-                    const safe = eng.world.findSafeDryLandSpawn(0, 0);
-                    eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
-                    eng.playerVel.set(0, 0, 0);
-                    scratchRef.current.fallPeakY = safe.y + 1.6;
+                  if (networkClientRef.current?.isConnected()) {
+                    setIsRespawningMp(true);
+                    networkClientRef.current.sendPvpRespawn();
+                  } else {
+                    const eng = engineRef.current;
+                    if (eng) {
+                      const safe = eng.world.findSafeDryLandSpawn(0, 0);
+                      eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
+                      eng.playerVel.set(0, 0, 0);
+                      scratchRef.current.fallPeakY = safe.y + 1.6;
+                    }
+                    setPvpDeathInfo(null);
+                    setPlayerStats((p) => ({ ...p, health: p.maxHealth, hunger: p.maxHunger, oxygen: p.maxOxygen }));
+                    setGameState('playing');
+                    tryLockPointer();
                   }
-                  setPlayerStats((p) => ({ ...p, health: p.maxHealth, hunger: p.maxHunger, oxygen: p.maxOxygen }));
-                  setGameState('playing');
-                  tryLockPointer();
                 } else {
                   handleStartGame(gameMode, engineRef.current?.world.seed || 42817);
                 }
               }}
-              className="w-full py-3 bg-red-700 hover:bg-red-600 border-2 border-red-400 rounded font-bold uppercase tracking-wider text-sm cursor-pointer"
+              className="w-full py-3 bg-red-700 hover:bg-red-600 disabled:opacity-60 border-2 border-red-400 rounded font-bold uppercase tracking-wider text-sm cursor-pointer"
             >
-              Respawn
+              {sessionMode === 'multiplayer'
+                ? isRespawningMp
+                  ? 'Respawning...'
+                  : 'Respawn in Global World'
+                : 'Respawn'}
             </button>
           </div>
         </div>

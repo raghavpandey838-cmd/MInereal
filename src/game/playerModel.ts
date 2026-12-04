@@ -6,12 +6,6 @@
 import * as THREE from 'three';
 import { ItemId, PlayerRole, RemotePlayerState } from './types';
 
-export interface PlayerModelOptions {
-  nickname?: string;
-  role?: PlayerRole;
-  isRemote?: boolean;
-}
-
 function createNametagSprite(nickname: string, role: PlayerRole): {
   sprite: THREE.Sprite;
   texture: THREE.CanvasTexture;
@@ -61,9 +55,73 @@ function createNametagSprite(nickname: string, role: PlayerRole): {
   });
 
   const sprite = new THREE.Sprite(material);
-  sprite.position.set(0, 2.2, 0);
+  sprite.position.set(0, 2.38, 0);
   sprite.scale.set(2.1, 0.46, 1);
   return { sprite, texture };
+}
+
+function drawHealthBarCanvas(
+  canvas: HTMLCanvasElement,
+  health: number,
+  maxHealth: number,
+  isDead: boolean,
+  isSpawnProtected: boolean
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const barW = 240;
+  const barH = 32;
+  const barX = (w - barW) * 0.5;
+  const barY = 12;
+
+  ctx.fillStyle = 'rgba(10, 15, 28, 0.84)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 8);
+  ctx.fill();
+
+  const ratio = isDead ? 0 : Math.max(0, Math.min(1, health / Math.max(1, maxHealth)));
+  if (ratio > 0) {
+    const innerPad = 4;
+    const fillW = Math.max(6, (barW - innerPad * 2) * ratio);
+    ctx.fillStyle = isSpawnProtected
+      ? '#38bdf8'
+      : ratio > 0.6
+      ? '#10b981'
+      : ratio > 0.3
+      ? '#f59e0b'
+      : '#ef4444';
+    ctx.beginPath();
+    ctx.roundRect(barX + innerPad, barY + innerPad, fillW, barH - innerPad * 2, 5);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = isDead
+    ? 'rgba(239, 68, 68, 0.9)'
+    : isSpawnProtected
+    ? 'rgba(56, 189, 248, 0.95)'
+    : 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 8);
+  ctx.stroke();
+
+  ctx.font = 'bold 18px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const text = isDead
+    ? 'DEFEATED'
+    : isSpawnProtected
+    ? `SHIELD ${Math.ceil(health)}/${maxHealth}`
+    : `${Math.ceil(health)}/${maxHealth} HP`;
+  ctx.fillStyle = '#000000';
+  ctx.fillText(text, w * 0.5 + 1.5, barY + barH * 0.5 + 1.5);
+  ctx.fillStyle = isDead ? '#fca5a5' : isSpawnProtected ? '#bae6fd' : '#ffffff';
+  ctx.fillText(text, w * 0.5, barY + barH * 0.5);
 }
 
 function shortestAngleDiff(from: number, to: number): number {
@@ -71,6 +129,12 @@ function shortestAngleDiff(from: number, to: number): number {
   if (diff > Math.PI) diff -= Math.PI * 2;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
+}
+
+export interface PlayerModelOptions {
+  nickname?: string;
+  role?: PlayerRole;
+  isRemote?: boolean;
 }
 
 export class PlayerModel {
@@ -86,13 +150,17 @@ export class PlayerModel {
   private helmetArmor: THREE.Mesh;
   private nametagSprite: THREE.Sprite | null = null;
   private nametagTexture: THREE.CanvasTexture | null = null;
+  private healthBarSprite: THREE.Sprite | null = null;
+  private healthBarCanvas: HTMLCanvasElement | null = null;
+  private healthBarTexture: THREE.CanvasTexture | null = null;
+  private flashMaterials: THREE.MeshStandardMaterial[] = [];
   private currentNickname = '';
   private currentRole: PlayerRole = 'player';
   public walkCycle: number = 0;
 
-  // Remote interpolation state
+  // Remote interpolation & PvP visual state
   private targetPos = new THREE.Vector3(0, 42, 0);
-  private currentPos = new THREE.Vector3(0, 42, 0);
+  public currentPos = new THREE.Vector3(0, 42, 0);
   private targetYaw = 0;
   private currentYaw = 0;
   private targetPitch = 0;
@@ -102,7 +170,14 @@ export class PlayerModel {
   private remoteMining = false;
   private remoteArmor = false;
   private remoteHelmet = false;
+  private remoteDead = false;
+  private remoteSpawnProtected = false;
+  private remoteHealth = 20;
+  private lastDrawnHealthKey = '';
   private hasRemoteSnapshot = false;
+  private hurtFlashTimer = 0;
+  private attackSwingTimer = 0;
+  private deathCollapseTimer = 0;
 
   constructor(scene: THREE.Scene, options?: PlayerModelOptions) {
     this.scene = scene;
@@ -121,6 +196,7 @@ export class PlayerModel {
       metalness: 0.78,
       roughness: 0.22,
     });
+    this.flashMaterials = [skinMat, hairMat, shirtMat, pantsMat, bootMat, armorMat];
 
     // Head with hair cap & eyes
     this.head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), skinMat);
@@ -202,7 +278,78 @@ export class PlayerModel {
       this.setNickname(options.nickname, options.role || 'player');
     }
 
+    if (options?.isRemote) {
+      this.initHealthBarSprite();
+    }
+
     this.scene.add(this.group);
+  }
+
+  private initHealthBarSprite(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 280;
+    canvas.height = 56;
+    drawHealthBarCanvas(canvas, 20, 20, false, false);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+    });
+
+    const sprite = new THREE.Sprite(material);
+    sprite.position.set(0, 2.04, 0);
+    sprite.scale.set(1.42, 0.28, 1);
+    this.healthBarCanvas = canvas;
+    this.healthBarTexture = texture;
+    this.healthBarSprite = sprite;
+    this.lastDrawnHealthKey = '20|0|0';
+    this.group.add(sprite);
+  }
+
+  public updateHealthBar(health: number, isDead: boolean, isSpawnProtected: boolean): void {
+    this.remoteHealth = health;
+    this.remoteDead = isDead;
+    this.remoteSpawnProtected = isSpawnProtected;
+
+    if (!this.healthBarCanvas || !this.healthBarTexture) return;
+    const key = `${Math.round(health * 10)}|${isDead ? 1 : 0}|${isSpawnProtected ? 1 : 0}`;
+    if (key === this.lastDrawnHealthKey) return;
+    this.lastDrawnHealthKey = key;
+
+    drawHealthBarCanvas(this.healthBarCanvas, health, 20, isDead, isSpawnProtected);
+    this.healthBarTexture.needsUpdate = true;
+  }
+
+  public triggerHurtFlash(): void {
+    this.hurtFlashTimer = 0.28;
+  }
+
+  public triggerAttackSwing(): void {
+    this.attackSwingTimer = 0.24;
+  }
+
+  public triggerDeath(): void {
+    this.remoteDead = true;
+    this.deathCollapseTimer = 0.85;
+    this.hurtFlashTimer = 0.35;
+    this.updateHealthBar(0, true, false);
+  }
+
+  public triggerRespawn(x: number, y: number, z: number, health: number = 20): void {
+    this.remoteDead = false;
+    this.deathCollapseTimer = 0;
+    this.hurtFlashTimer = 0;
+    this.group.rotation.z = 0;
+    this.currentPos.set(x, y, z);
+    this.targetPos.set(x, y, z);
+    this.updateHealthBar(health, false, true);
   }
 
   public setNickname(nickname: string, role: PlayerRole = 'player'): void {
@@ -236,6 +383,14 @@ export class PlayerModel {
       this.hasRemoteSnapshot = true;
     }
 
+    const wasDead = this.remoteDead;
+    if (!wasDead && remote.isDead) {
+      this.deathCollapseTimer = 0.85;
+    } else if (wasDead && !remote.isDead) {
+      this.deathCollapseTimer = 0;
+      this.group.rotation.z = 0;
+    }
+
     this.targetPos.set(remote.x, remote.y, remote.z);
     this.targetYaw = remote.yaw;
     this.targetPitch = remote.pitch;
@@ -244,10 +399,54 @@ export class PlayerModel {
     this.remoteMining = remote.isMining;
     this.remoteArmor = remote.hasArmor;
     this.remoteHelmet = remote.hasHelmet;
+
+    this.updateHealthBar(remote.health, remote.isDead, remote.isSpawnProtected);
   }
 
   public interpolateRemote(dt: number, nowMs: number): void {
     if (!this.hasRemoteSnapshot) return;
+
+    if (this.hurtFlashTimer > 0) {
+      this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - dt);
+    }
+    if (this.attackSwingTimer > 0) {
+      this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
+    }
+
+    // Apply hurt red flash or spawn protection shimmer to model materials
+    if (this.hurtFlashTimer > 0) {
+      const intensity = Math.min(0.85, this.hurtFlashTimer * 3.0);
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setHex(0xef4444);
+        mat.emissiveIntensity = intensity;
+      }
+    } else if (this.remoteSpawnProtected && !this.remoteDead) {
+      const pulse = 0.14 + Math.sin(nowMs * 0.012) * 0.1;
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setHex(0x38bdf8);
+        mat.emissiveIntensity = pulse;
+      }
+    } else {
+      for (const mat of this.flashMaterials) {
+        if (mat.emissiveIntensity !== 0) {
+          mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 0;
+        }
+      }
+    }
+
+    if (this.remoteDead) {
+      if (this.deathCollapseTimer > 0) {
+        this.deathCollapseTimer = Math.max(0, this.deathCollapseTimer - dt);
+        this.group.visible = true;
+        this.group.position.set(this.currentPos.x, this.currentPos.y - 0.18, this.currentPos.z);
+        this.group.rotation.z = THREE.MathUtils.lerp(this.group.rotation.z, Math.PI * 0.45, Math.min(1, dt * 12));
+      } else {
+        this.group.visible = false;
+      }
+      return;
+    }
+    this.group.rotation.z = 0;
 
     const distSq = this.currentPos.distanceToSquared(this.targetPos);
     if (distSq > 324) {
@@ -269,7 +468,7 @@ export class PlayerModel {
       this.currentPitch,
       this.remoteMoving,
       this.remoteSneaking,
-      this.remoteMining,
+      this.remoteMining || this.attackSwingTimer > 0,
       this.remoteArmor,
       this.remoteHelmet,
       true,
@@ -344,7 +543,7 @@ export class PlayerModel {
     }
 
     if (isMining) {
-      this.rightArm.rotation.x = -Math.sin(nowMs * 0.02) * 0.8 - 0.5;
+      this.rightArm.rotation.x = -Math.sin(nowMs * 0.024) * 0.9 - 0.55;
     }
 
     if (isSneaking) {
@@ -379,5 +578,12 @@ export class PlayerModel {
       this.nametagTexture = null;
     }
     this.nametagSprite = null;
+
+    if (this.healthBarTexture) {
+      this.healthBarTexture.dispose();
+      this.healthBarTexture = null;
+    }
+    this.healthBarSprite = null;
+    this.healthBarCanvas = null;
   }
 }

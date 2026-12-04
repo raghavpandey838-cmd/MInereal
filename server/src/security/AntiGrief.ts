@@ -25,6 +25,7 @@ interface ClientRateState {
   lastChatText: string;
   chatTimestamps: number[];
   lastTntAt: number;
+  lastAttackAt: number;
 }
 
 export class AntiGriefGuard {
@@ -44,6 +45,7 @@ export class AntiGriefGuard {
         lastChatText: '',
         chatTimestamps: [],
         lastTntAt: 0,
+        lastAttackAt: 0,
       };
       this.rateMap.set(sessionId, state);
     }
@@ -362,5 +364,77 @@ export class AntiGriefGuard {
       return requestedMode;
     }
     return 'survival';
+  }
+
+  public checkPvpAttackRate(sessionId: string, now: number = Date.now()): { ok: boolean; cooldownRemainingMs?: number } {
+    const state = this.getState(sessionId);
+    const elapsed = now - state.lastAttackAt;
+    if (elapsed < SERVER_CONFIG.pvp.attackCooldownMs) {
+      return {
+        ok: false,
+        cooldownRemainingMs: SERVER_CONFIG.pvp.attackCooldownMs - elapsed,
+      };
+    }
+    state.lastAttackAt = now;
+    return { ok: true };
+  }
+
+  public computeWeaponDamage(
+    heldItem: string,
+    isCrit: boolean,
+    targetHasArmor: boolean,
+    targetHasHelmet: boolean
+  ): number {
+    const id = (heldItem || '').trim().toLowerCase();
+    let baseDamage = SERVER_CONFIG.pvp.defaultDamage;
+
+    if (id === 'lightning_trident') baseDamage = 12;
+    else if (id === 'diamond_sword') baseDamage = 10;
+    else if (id === 'iron_sword') baseDamage = 8;
+    else if (id === 'stone_sword') baseDamage = 6;
+    else if (id === 'wooden_sword') baseDamage = 5;
+    else if (id === 'diamond_axe') baseDamage = 7;
+    else if (id === 'iron_axe') baseDamage = 6;
+    else if (id === 'stone_axe') baseDamage = 5;
+    else if (id === 'wooden_axe') baseDamage = 4;
+    else if (id.endsWith('_axe')) baseDamage = 5;
+    else if (id === 'diamond_pickaxe' || id === 'diamond_shovel') baseDamage = 4;
+    else if (id.includes('pickaxe') || id.includes('shovel')) baseDamage = 3;
+
+    const critDamage = isCrit ? Math.round(baseDamage * 1.5) : baseDamage;
+    let armorMultiplier = 1.0;
+    if (targetHasArmor) armorMultiplier -= 0.2;
+    if (targetHasHelmet) armorMultiplier -= 0.1;
+
+    const mitigated = Math.round(critDamage * armorMultiplier);
+    return Math.max(1, Math.min(SERVER_CONFIG.pvp.maxHitDamage, mitigated));
+  }
+
+  public getWeaponDisplayName(heldItem: string): string {
+    const id = (heldItem || '').trim().toLowerCase();
+    if (!id) return 'Fists';
+    const special: Record<string, string> = {
+      lightning_trident: 'Lightning Trident',
+      diamond_sword: 'Diamond Sword',
+      iron_sword: 'Iron Sword',
+      stone_sword: 'Stone Sword',
+      wooden_sword: 'Wooden Sword',
+      diamond_axe: 'Diamond Axe',
+      iron_axe: 'Iron Axe',
+      stone_axe: 'Stone Axe',
+      wooden_axe: 'Wooden Axe',
+      diamond_pickaxe: 'Diamond Pickaxe',
+      iron_pickaxe: 'Iron Pickaxe',
+      stone_pickaxe: 'Stone Pickaxe',
+      wooden_pickaxe: 'Wooden Pickaxe',
+      bow: 'Bow',
+      fire_staff: 'Hellfire Staff',
+    };
+    if (special[id]) return special[id];
+    return id
+      .split('_')
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
   }
 }

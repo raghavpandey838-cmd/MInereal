@@ -28,6 +28,10 @@ export class PlayerSchema extends Schema {
   @type('string') heldItem: string = '';
   @type('float32') health: number = 20;
   @type('float32') hunger: number = 20;
+  @type('uint32') kills: number = 0;
+  @type('uint32') deaths: number = 0;
+  @type('boolean') isDead: boolean = false;
+  @type('boolean') isSpawnProtected: boolean = false;
 }
 
 export class ChatMessageSchema extends Schema {

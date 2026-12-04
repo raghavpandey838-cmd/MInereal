@@ -24,6 +24,10 @@ interface WelcomePayload {
   spawn: { x: number; y: number; z: number; yaw: number; pitch: number };
   health: number;
   hunger: number;
+  kills?: number;
+  deaths?: number;
+  isDead?: boolean;
+  spawnProtectionMs?: number;
   inventoryJson: string | null;
   modifiedBlockCount: number;
 }
@@ -84,6 +88,29 @@ interface ChatBroadcast {
   isSystem?: boolean;
 }
 
+interface SmokePvpHit {
+  attackerSessionId: string;
+  targetSessionId: string;
+  damage: number;
+  newHealth: number;
+  weaponId: string;
+  isCrit: boolean;
+}
+
+interface SmokePvpDeath {
+  victimSessionId: string;
+  killerSessionId: string | null;
+  killerKills: number;
+  victimDeaths: number;
+  weaponName: string;
+}
+
+interface SmokePvpRespawn {
+  sessionId: string;
+  health: number;
+  spawnProtectionMs: number;
+}
+
 interface SmokePlayerState {
   sessionId: string;
   playerKey: string;
@@ -94,6 +121,11 @@ interface SmokePlayerState {
   y: number;
   z: number;
   isFlying: boolean;
+  health: number;
+  kills: number;
+  deaths: number;
+  isDead: boolean;
+  isSpawnProtected: boolean;
 }
 
 interface SmokeWorldState {
@@ -567,13 +599,122 @@ async function run(): Promise<void> {
     );
     console.log('   ✓ Global chat, 200-char cap, empty/spam guards, admin badge role, and live roster leave verified.');
 
+    // 9b) Server-authoritative PvP combat verification (spawn protection, self-attack block, cooldown, lethal hit, respawn)
+    const clientC = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const roomC = await clientC.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'Charlie',
+      playerKey: 'smoke_charlie_003',
+    });
+    const pvpHits: SmokePvpHit[] = [];
+    const pvpDeaths: SmokePvpDeath[] = [];
+    const pvpRespawns: SmokePvpRespawn[] = [];
+    let charlieWelcome: WelcomePayload | null = null;
+
+    roomC.onMessage('welcome', (w: WelcomePayload) => {
+      charlieWelcome = w;
+    });
+    roomA.onMessage('pvp_hit', (h: SmokePvpHit) => pvpHits.push(h));
+    roomA.onMessage('pvp_death', (d: SmokePvpDeath) => pvpDeaths.push(d));
+    roomC.onMessage('pvp_respawn', (r: SmokePvpRespawn) => pvpRespawns.push(r));
+
+    roomC.send('request_welcome');
+    await delay(120);
+    assert.ok(charlieWelcome && (charlieWelcome as WelcomePayload).spawnProtectionMs! > 0, 'Fresh join must grant spawn protection');
+
+    // Position Alice & Charlie within 2 blocks
+    roomA.send('move', {
+      x: 10,
+      y: 42,
+      z: 10,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'diamond_sword',
+    });
+    roomC.send('move', {
+      x: 11.5,
+      y: 42,
+      z: 10,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'wooden_sword',
+    });
+    await delay(120);
+
+    // Self-attack must never register
+    roomA.send('pvp_attack', { targetSessionId: roomA.sessionId, isCrit: true });
+    await delay(80);
+    assert.equal(pvpHits.length, 0, 'Self-attack must be blocked');
+
+    // Attacking newly spawned Charlie must be blocked by spawn protection
+    aliceErrors = [];
+    roomA.send('pvp_attack', { targetSessionId: roomC.sessionId, isCrit: false });
+    await delay(100);
+    assert.ok(
+      aliceErrors.some((e: string) => e.toLowerCase().includes('spawn protection')),
+      'Spawn protection must reject incoming PvP attacks'
+    );
+    assert.equal(pvpHits.length, 0, 'Protected player must take 0 damage');
+
+    // Charlie initiating an attack immediately ends Charlie's own spawn protection
+    roomC.send('pvp_attack', { targetSessionId: roomA.sessionId, isCrit: false });
+    await delay(100);
+    assert.equal(pvpHits.length, 1, 'Initiating attack should land and cancel attacker spawn protection');
+    assert.equal(pvpHits[0].damage, 5, 'Wooden sword base damage must be 5 server-side');
+
+    // Alice crit hits Charlie with diamond_sword (15 dmg) and spams duplicate immediately (must be cooled down)
+    pvpHits.length = 0;
+    roomA.send('pvp_attack', { targetSessionId: roomC.sessionId, isCrit: true });
+    roomA.send('pvp_attack', { targetSessionId: roomC.sessionId, isCrit: true });
+    await delay(120);
+    assert.equal(pvpHits.length, 1, 'Server attack cooldown must block duplicate rapid hits');
+    assert.equal(pvpHits[0].damage, 15, 'Diamond sword crit must deal 15 server-computed damage');
+    assert.equal(pvpHits[0].newHealth, 5);
+
+    // Anti-heal guard: Charlie cannot overwrite PvP damage via save_player_state during combat lock
+    roomC.send('save_player_state', { health: 20 });
+    await delay(100);
+    assert.equal(roomA.state.players.get(roomC.sessionId)?.health, 5, 'Cannot self-heal during combat lock');
+
+    // Wait cooldown (>500ms) and deal lethal blow
+    await delay(520);
+    roomA.send('pvp_attack', { targetSessionId: roomC.sessionId, isCrit: false });
+    await delay(150);
+    assert.equal(pvpDeaths.length, 1, 'Lethal blow must broadcast pvp_death');
+    assert.equal(pvpDeaths[0].killerSessionId, roomA.sessionId);
+    assert.equal(pvpDeaths[0].victimSessionId, roomC.sessionId);
+    assert.equal(pvpDeaths[0].killerKills, 1);
+    assert.equal(pvpDeaths[0].victimDeaths, 1);
+    assert.equal(roomA.state.players.get(roomC.sessionId)?.isDead, true);
+
+    // Dead player cannot attack or self-revive via save_player_state
+    const hitsBeforeDeadSwing = pvpHits.length;
+    roomC.send('pvp_attack', { targetSessionId: roomA.sessionId, isCrit: false });
+    roomC.send('save_player_state', { health: 20 });
+    await delay(100);
+    assert.equal(pvpHits.length, hitsBeforeDeadSwing, 'Dead player must not be able to attack');
+    assert.equal(roomA.state.players.get(roomC.sessionId)?.isDead, true, 'save_player_state must not revive dead player');
+
+    // Respawn in global world restores HP and grants spawn protection
+    roomC.send('pvp_respawn');
+    await delay(150);
+    assert.equal(pvpRespawns.length, 1, 'pvp_respawn must broadcast');
+    assert.equal(pvpRespawns[0].health, 20);
+    assert.ok(pvpRespawns[0].spawnProtectionMs > 0);
+    assert.equal(roomA.state.players.get(roomC.sessionId)?.isDead, false);
+
+    await roomC.leave();
+    await delay(100);
+    console.log('   ✓ Server-authoritative PvP combat (protection, cooldown, crit, anti-heal, kill K/D, respawn) verified.');
+
     // 10) Player state saving (health, hunger, 36-slot inventoryJson)
     const testInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
     testInv[0] = { id: 'diamond_pickaxe', count: 1, durability: 1400, maxDurability: 1561 };
     testInv[1] = { id: 'oak_planks', count: 48 };
     const serializedTestInv = JSON.stringify(testInv);
     roomA.send('save_player_state', {
-      health: 15,
+      health: 14,
       hunger: 17,
       inventoryJson: serializedTestInv,
     });
@@ -622,8 +763,10 @@ async function run(): Promise<void> {
     assert.ok(restartedWelcome);
     assert.equal(Math.round(restartedWelcome.spawn.x), 10);
     assert.equal(Math.round(restartedWelcome.spawn.z), 10);
-    assert.equal(restartedWelcome.health, 15, 'Persisted health must survive server restart');
+    assert.equal(restartedWelcome.health, 14, 'Persisted health must survive server restart');
     assert.equal(restartedWelcome.hunger, 17, 'Persisted hunger must survive server restart');
+    assert.equal(restartedWelcome.kills, 1, 'Persisted PvP kills must survive server restart');
+    assert.equal(restartedWelcome.deaths, 0, 'Persisted PvP deaths must survive server restart');
     assert.equal(restartedWelcome.inventoryJson, serializedTestInv, 'Persisted inventoryJson must survive server restart');
     assert.ok(restartedWelcome.modifiedBlockCount >= 140);
 
@@ -702,6 +845,8 @@ async function run(): Promise<void> {
       pitch: -0.2,
       health: 18,
       hunger: 19,
+      kills: 3,
+      deaths: 1,
       isFlying: true,
       inventoryJson: serializedTestInv,
       firstSeen: 1000,
@@ -752,6 +897,8 @@ async function run(): Promise<void> {
       assert.equal(resolvedTursoWelcome.gameMode, 'creative');
       assert.equal(resolvedTursoWelcome.isFlying, true);
       assert.equal(resolvedTursoWelcome.health, 18);
+      assert.equal(resolvedTursoWelcome.kills, 3);
+      assert.equal(resolvedTursoWelcome.deaths, 1);
       assert.equal(resolvedTursoWelcome.inventoryJson, serializedTestInv);
       assert.ok(Math.abs(resolvedTursoWelcome.timeOfDay - 0.75) < 0.01);
       assert.equal(tursoMods.length, 310, 'All 310 batched Turso blocks must reload cleanly');
