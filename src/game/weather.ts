@@ -17,6 +17,7 @@ export class WeatherSystem {
   public nextLightningTimer: number = 5.0;
   public windSpeed: number = 2.4;
   public windAngle: number = 0.4;
+  public disableLocalThunder: boolean = false;
   public onThunder?: () => void;
 
   constructor(scene: THREE.Scene) {
@@ -71,7 +72,7 @@ export class WeatherSystem {
   }
 
   public update(dt: number, playerPos: THREE.Vector3, _timeOfDay: number, isAboveGround: boolean) {
-    if (this.currentWeather === 'thunder') {
+    if (this.currentWeather === 'thunder' && !this.disableLocalThunder) {
       if (this.flashTimer > 0) {
         this.flashTimer -= dt;
         if (this.flashTimer <= 0) this.isLightningFlashing = false;

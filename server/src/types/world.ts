@@ -83,6 +83,74 @@ export const VALID_BLOCK_TYPES = new Set<number>(
 
 export type GameMode = 'survival' | 'creative' | 'adventure' | 'spectator' | 'hardcore';
 export type PlayerRole = 'player' | 'admin';
+export type WeatherType = 'clear' | 'rain' | 'thunder' | 'snow' | 'fog';
+export type VehicleType = 'car' | 'bike' | 'boat';
+
+export type MobType =
+  | 'pig'
+  | 'cow'
+  | 'sheep'
+  | 'chicken'
+  | 'zombie'
+  | 'skeleton'
+  | 'creeper'
+  | 'spider'
+  | 'enderman'
+  | 'ender_dragon'
+  | 'wither'
+  | 'warden'
+  | 'iron_golem';
+
+export type ProjectileKind =
+  | 'arrow'
+  | 'mob_arrow'
+  | 'player_fireball'
+  | 'dragon_fireball'
+  | 'wither_skull'
+  | 'sonic_boom'
+  | 'ender_pearl';
+
+export interface ItemStackData {
+  id: string;
+  count: number;
+  durability?: number;
+  maxDurability?: number;
+}
+
+export interface ContainerStateData {
+  x: number;
+  y: number;
+  z: number;
+  kind: 'chest' | 'furnace';
+  slots: (ItemStackData | null)[];
+  burnTime?: number;
+  maxBurnTime?: number;
+  cookTime?: number;
+  maxCookTime?: number;
+}
+
+export interface PersistedMobRecord {
+  id: string;
+  type: MobType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  health: number;
+  maxHealth: number;
+  isBoss: boolean;
+  updatedAt: number;
+}
+
+export interface PersistedVehicleRecord {
+  id: string;
+  type: VehicleType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  updatedAt: number;
+}
 
 export interface BlockDelta {
   x: number;
@@ -101,6 +169,15 @@ export interface MovePayload {
   isSneaking?: boolean;
   isMining?: boolean;
   isFlying?: boolean;
+  isSprinting?: boolean;
+  isDashing?: boolean;
+  isSwimming?: boolean;
+  isBlocking?: boolean;
+  isOverdrive?: boolean;
+  oxygen?: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
   heldItem?: string;
   hasArmor?: boolean;
   hasHelmet?: boolean;
@@ -144,10 +221,25 @@ export interface AdminModePayload {
   isFlying?: boolean;
 }
 
+export interface AdminWeatherPayload {
+  weather: WeatherType;
+}
+
+export interface AdminTimePayload {
+  timeOfDay: number;
+}
+
 export interface PlayerStateSavePayload {
   health?: number;
   hunger?: number;
+  oxygen?: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
+  clientInvSeq?: number;
   inventoryJson?: string;
+  waypointsJson?: string;
+  advancementsJson?: string;
 }
 
 export interface PersistedPlayerRecord {
@@ -162,10 +254,16 @@ export interface PersistedPlayerRecord {
   pitch: number;
   health: number;
   hunger: number;
+  oxygen?: number;
   kills: number;
   deaths: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
   isFlying: boolean;
   inventoryJson: string | null;
+  waypointsJson?: string | null;
+  advancementsJson?: string | null;
   firstSeen: number;
   lastSeen: number;
 }
@@ -195,6 +293,7 @@ export interface PvpHitBroadcast {
   newHealth: number;
   maxHealth: number;
   isCrit: boolean;
+  blocked?: boolean;
   knockbackX: number;
   knockbackZ: number;
   timestamp: number;
@@ -231,3 +330,105 @@ export interface PveHealthDeltaPayload {
   cause?: string;
 }
 
+export interface ContainerOpenPayload {
+  x: number;
+  y: number;
+  z: number;
+  kind: 'chest' | 'furnace';
+}
+
+export interface ContainerClosePayload {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ContainerActionPayload {
+  x: number;
+  y: number;
+  z: number;
+  action:
+    | 'chest_click'
+    | 'chest_move'
+    | 'chest_swap_with_inv'
+    | 'chest_deposit'
+    | 'furnace_insert'
+    | 'furnace_take'
+    | 'furnace_collect';
+  slots?: (ItemStackData | null)[];
+  slotIndex?: number;
+  fromIndex?: number;
+  chestSlotIndex?: number;
+  targetSlot?: 'input' | 'fuel' | 'output' | 'chest' | 'inv';
+  item?: ItemStackData | null;
+  isRightClick?: boolean;
+  shiftKey?: boolean;
+}
+
+export interface ItemDropPayload {
+  slotIndex: number;
+  count?: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+}
+
+export interface MobAttackPayload {
+  mobId: string;
+  isCrit?: boolean;
+}
+
+export interface MobSpawnPayload {
+  type: MobType;
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
+export interface ProjectileFirePayload {
+  kind: ProjectileKind;
+  ox: number;
+  oy: number;
+  oz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+export interface TridentStrikePayload {
+  tx: number;
+  ty: number;
+  tz: number;
+}
+
+export interface AbilityUsePayload {
+  kind: 'dash' | 'grapple' | 'overdrive' | 'eat';
+  tx?: number;
+  ty?: number;
+  tz?: number;
+  itemId?: string;
+  slotIndex?: number;
+}
+
+export interface VehicleSpawnPayload {
+  type: VehicleType;
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
+export interface VehicleMountPayload {
+  vehicleId?: string;
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
+export interface VehicleUpdatePayload {
+  vehicleId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+}

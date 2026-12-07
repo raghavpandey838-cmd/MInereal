@@ -4,9 +4,21 @@
  */
 
 import * as THREE from 'three';
-import { MobEntity, MobType, ArrowEntity, EnderPearlEntity, DragonFireballEntity, GameMode, BlockType } from './types';
+import {
+  MobEntity,
+  MobType,
+  ArrowEntity,
+  EnderPearlEntity,
+  DragonFireballEntity,
+  GameMode,
+  BlockType,
+  RemoteMobState,
+  RemoteProjectileState,
+  RemoteItemDropState,
+} from './types';
 import { VoxelWorld } from './world';
 import { PhysicsEngine } from './physics';
+import { TextureManager } from './textures';
 
 interface ParticleItem {
   x: number;
@@ -92,6 +104,8 @@ const LIGHTNING_MAT = new THREE.MeshBasicMaterial({ color: 0x99f6e4 });
 const GRAPPLE_MAT = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
+const ITEM_DROP_GEOM = new THREE.BoxGeometry(0.32, 0.32, 0.32);
+
 export class EntityManager {
   public scene: THREE.Scene;
   public mobs: Map<
@@ -109,11 +123,32 @@ export class EntityManager {
       armL: THREE.Object3D | null;
       armR: THREE.Object3D | null;
       halo: THREE.Object3D | null;
+      targetX?: number;
+      targetY?: number;
+      targetZ?: number;
+      targetYaw?: number;
+      lastHurtSeq?: number;
     }
   > = new Map();
   public arrows: Map<string, { entity: ArrowEntity; mesh: THREE.Mesh }> = new Map();
   public enderPearls: Map<string, { entity: EnderPearlEntity; mesh: THREE.Mesh }> = new Map();
   public fireballs: Map<string, { entity: DragonFireballEntity; mesh: THREE.Mesh }> = new Map();
+  public remoteProjectiles: Map<
+    string,
+    { state: RemoteProjectileState; mesh: THREE.Mesh; targetX: number; targetY: number; targetZ: number; age: number }
+  > = new Map();
+  public itemDrops: Map<
+    string,
+    {
+      state: RemoteItemDropState;
+      mesh: THREE.Mesh;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
+      bobPhase: number;
+    }
+  > = new Map();
+  private itemDropMaterials: Map<string, THREE.MeshStandardMaterial> = new Map();
   public primedTNTs: Map<string, PrimedTNT> = new Map();
   public fallingBlocks: Map<string, FallingBlock> = new Map();
   private transientFX: TransientFX[] = [];
@@ -460,17 +495,227 @@ export class EntityManager {
     return group;
   }
 
-  public spawnInitialPack(world: VoxelWorld, px: number, pz: number, _mode: GameMode) {
+  public clearAll() {
     this.mobs.forEach(({ mesh }) => this.scene.remove(mesh));
     this.mobs.clear();
     this.arrows.forEach(({ mesh }) => this.scene.remove(mesh));
     this.arrows.clear();
     this.fireballs.forEach(({ mesh }) => this.scene.remove(mesh));
     this.fireballs.clear();
+    this.enderPearls.forEach(({ mesh }) => this.scene.remove(mesh));
+    this.enderPearls.clear();
+    this.remoteProjectiles.forEach(({ mesh }) => this.scene.remove(mesh));
+    this.remoteProjectiles.clear();
+    this.itemDrops.forEach(({ mesh }) => this.scene.remove(mesh));
+    this.itemDrops.clear();
     this.primedTNTs.forEach((t) => this.scene.remove(t.mesh));
     this.primedTNTs.clear();
     this.fallingBlocks.forEach((f) => this.scene.remove(f.mesh));
     this.fallingBlocks.clear();
+    for (const fx of this.transientFX) {
+      this.scene.remove(fx.obj);
+    }
+    this.transientFX.length = 0;
+  }
+
+  private getItemDropMaterial(itemId: string): THREE.MeshStandardMaterial {
+    const existing = this.itemDropMaterials.get(itemId);
+    if (existing) return existing;
+    const iconUrl = TextureManager.getItemIcon(itemId);
+    const tex = new THREE.TextureLoader().load(iconUrl);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.55,
+      metalness: 0.1,
+    });
+    this.itemDropMaterials.set(itemId, mat);
+    return mat;
+  }
+
+  public upsertRemoteMob(rm: RemoteMobState): void {
+    let entry = this.mobs.get(rm.id);
+    if (!entry) {
+      const entity: MobEntity = {
+        id: rm.id,
+        type: rm.type,
+        x: rm.x,
+        y: rm.y,
+        z: rm.z,
+        vx: rm.vx,
+        vy: rm.vy,
+        vz: rm.vz,
+        yaw: rm.yaw,
+        pitch: 0,
+        health: rm.health,
+        maxHealth: rm.maxHealth,
+        isHostile: rm.isHostile,
+        attackCooldown: 0,
+        stateTimer: 0,
+      };
+      const mesh = this.createMobMesh(rm.type);
+      mesh.position.set(rm.x, rm.y, rm.z);
+      mesh.rotation.y = rm.yaw;
+      this.scene.add(mesh);
+      entry = {
+        entity,
+        mesh,
+        hurtTimer: 0,
+        walkPhase: Math.random() * 6,
+        wasInWater: false,
+        legL: mesh.getObjectByName('legL') || null,
+        legR: mesh.getObjectByName('legR') || null,
+        wingL: mesh.getObjectByName('wingL') || null,
+        wingR: mesh.getObjectByName('wingR') || null,
+        armL: mesh.getObjectByName('armL') || null,
+        armR: mesh.getObjectByName('armR') || null,
+        halo: mesh.getObjectByName('halo') || null,
+        targetX: rm.x,
+        targetY: rm.y,
+        targetZ: rm.z,
+        targetYaw: rm.yaw,
+        lastHurtSeq: rm.hurtSeq,
+      };
+      this.mobs.set(rm.id, entry);
+      return;
+    }
+
+    if (rm.hurtSeq > (entry.lastHurtSeq ?? 0)) {
+      entry.lastHurtSeq = rm.hurtSeq;
+      entry.hurtTimer = 0.22;
+      this.spawnParticleBurst(entry.entity.x, entry.entity.y + 0.9, entry.entity.z, '#ef4444', 10);
+    }
+
+    entry.entity.health = rm.health;
+    entry.entity.maxHealth = rm.maxHealth;
+    entry.entity.vx = rm.vx;
+    entry.entity.vy = rm.vy;
+    entry.entity.vz = rm.vz;
+    entry.targetX = rm.x;
+    entry.targetY = rm.y;
+    entry.targetZ = rm.z;
+    entry.targetYaw = rm.yaw;
+  }
+
+  public removeRemoteMob(id: string): void {
+    const entry = this.mobs.get(id);
+    if (!entry) return;
+    if (entry.entity.health <= 0) {
+      this.spawnParticleBurst(entry.entity.x, entry.entity.y + 1.1, entry.entity.z, '#facc15', 16);
+    }
+    this.scene.remove(entry.mesh);
+    this.mobs.delete(id);
+  }
+
+  public upsertRemoteProjectile(rp: RemoteProjectileState): void {
+    let entry = this.remoteProjectiles.get(rp.id);
+    if (!entry) {
+      let mesh: THREE.Mesh;
+      if (rp.kind === 'ender_pearl') {
+        mesh = new THREE.Mesh(PEARL_GEOM, PEARL_MAT);
+      } else if (rp.kind === 'sonic_boom') {
+        mesh = new THREE.Mesh(SONIC_BOOM_GEOM, SONIC_BOOM_MAT);
+        mesh.lookAt(rp.x + rp.vx, rp.y + rp.vy, rp.z + rp.vz);
+      } else if (
+        rp.kind === 'player_fireball' ||
+        rp.kind === 'wither_skull' ||
+        rp.kind === 'dragon_fireball'
+      ) {
+        const mat =
+          rp.kind === 'player_fireball'
+            ? PLAYER_FIREBALL_MAT
+            : rp.kind === 'wither_skull'
+            ? WITHER_SKULL_MAT
+            : DRAGON_FIREBALL_MAT;
+        mesh = new THREE.Mesh(FIREBALL_GEOM, mat);
+      } else {
+        mesh = new THREE.Mesh(ARROW_GEOM, rp.fromPlayer ? ARROW_PLAYER_MAT : ARROW_MOB_MAT);
+        const spd = Math.hypot(rp.vx, rp.vy, rp.vz);
+        if (spd > 0.1) {
+          this.scratchDir.set(rp.vx / spd, rp.vy / spd, rp.vz / spd);
+          mesh.quaternion.setFromUnitVectors(UP_AXIS, this.scratchDir);
+        }
+      }
+      mesh.position.set(rp.x, rp.y, rp.z);
+      mesh.castShadow = true;
+      this.scene.add(mesh);
+      entry = {
+        state: { ...rp },
+        mesh,
+        targetX: rp.x,
+        targetY: rp.y,
+        targetZ: rp.z,
+        age: 0,
+      };
+      this.remoteProjectiles.set(rp.id, entry);
+      if (rp.kind === 'sonic_boom') this.onSonicBoom?.();
+      else if (rp.kind === 'player_fireball' || rp.kind === 'wither_skull' || rp.kind === 'dragon_fireball') {
+        this.onFireballShoot?.();
+      }
+      return;
+    }
+
+    entry.state = { ...rp };
+    entry.targetX = rp.x;
+    entry.targetY = rp.y;
+    entry.targetZ = rp.z;
+  }
+
+  public removeRemoteProjectile(id: string): void {
+    const entry = this.remoteProjectiles.get(id);
+    if (!entry) return;
+    if (entry.state.kind === 'ender_pearl') {
+      this.spawnParticleBurst(entry.state.x, entry.state.y, entry.state.z, '#a855f7', 14);
+    } else if (
+      entry.state.kind === 'player_fireball' ||
+      entry.state.kind === 'wither_skull' ||
+      entry.state.kind === 'dragon_fireball'
+    ) {
+      this.spawnParticleBurst(entry.state.x, entry.state.y, entry.state.z, '#f97316', 18);
+      this.onExplosion?.(entry.state.x, entry.state.y, entry.state.z);
+    } else {
+      this.spawnParticleBurst(entry.state.x, entry.state.y, entry.state.z, '#d6d3d1', 4);
+    }
+    this.scene.remove(entry.mesh);
+    this.remoteProjectiles.delete(id);
+  }
+
+  public upsertRemoteItemDrop(rd: RemoteItemDropState): void {
+    let entry = this.itemDrops.get(rd.id);
+    if (!entry) {
+      const mat = this.getItemDropMaterial(rd.itemId);
+      const mesh = new THREE.Mesh(ITEM_DROP_GEOM, mat);
+      mesh.position.set(rd.x, rd.y + 0.2, rd.z);
+      mesh.castShadow = true;
+      this.scene.add(mesh);
+      entry = {
+        state: { ...rd },
+        mesh,
+        targetX: rd.x,
+        targetY: rd.y,
+        targetZ: rd.z,
+        bobPhase: Math.random() * Math.PI * 2,
+      };
+      this.itemDrops.set(rd.id, entry);
+      return;
+    }
+    entry.state = { ...rd };
+    entry.targetX = rd.x;
+    entry.targetY = rd.y;
+    entry.targetZ = rd.z;
+  }
+
+  public removeRemoteItemDrop(id: string): void {
+    const entry = this.itemDrops.get(id);
+    if (!entry) return;
+    this.scene.remove(entry.mesh);
+    this.itemDrops.delete(id);
+  }
+
+  public spawnInitialPack(world: VoxelWorld, px: number, pz: number, _mode: GameMode) {
+    this.clearAll();
 
     const hostiles: MobEntity['type'][] = ['creeper', 'spider', 'zombie', 'skeleton'];
     hostiles.forEach((type, idx) => {
@@ -498,15 +743,13 @@ export class EntityManager {
   }
 
   public spawnFallingBlock(world: VoxelWorld, bx: number, by: number, bz: number, blockType: BlockType) {
+    if (this.isMultiplayer) return;
     if (blockType !== BlockType.SAND && blockType !== BlockType.GRAVEL) return;
     const below = world.getBlock(bx, by - 1, bz);
     if (below !== BlockType.AIR && below !== BlockType.WATER) return;
 
     world.setBlock(bx, by, bz, BlockType.AIR);
     world.rebuildDirtyChunks();
-    if (this.isMultiplayer && this.onBlocksChanged) {
-      this.onBlocksChanged([{ x: bx, y: by, z: bz, type: BlockType.AIR, oldType: blockType }], 'gravity');
-    }
 
     const id = Math.random().toString(36).substring(2, 9);
     const mat = blockType === BlockType.SAND ? SAND_FALL_MAT : GRAVEL_FALL_MAT;
@@ -621,7 +864,7 @@ export class EntityManager {
     if (this.onExplosion) this.onExplosion(x + 0.5, y + 0.5, z + 0.5);
     this.spawnParticleBurst(x + 0.5, y + 0.5, z + 0.5, '#f97316', 28);
 
-    if (playerPos && onPlayerDamage) {
+    if (!this.isMultiplayer && playerPos && onPlayerDamage) {
       const dist = Math.hypot(playerPos.x - (x + 0.5), playerPos.y - (y + 0.5), playerPos.z - (z + 0.5));
       if (dist < radius * 2.1) {
         const scale = Math.max(0, 1 - dist / (radius * 2.1));
@@ -758,38 +1001,35 @@ export class EntityManager {
 
     this.spawnParticleBurst(tx, ty + 0.5, tz, '#67e8f9', 22);
 
-    // Shock nearby hostile/target mobs without hurting friendly Iron Golems
-    const hitTargets: { id: string; dir: THREE.Vector3 }[] = [];
-    this.mobs.forEach(({ entity }, id) => {
-      if (entity.type === 'iron_golem') return;
-      const d = Math.hypot(entity.x - tx, entity.y - ty, entity.z - tz);
-      if (d < 5.2) {
-        hitTargets.push({
-          id,
-          dir: new THREE.Vector3(entity.x - tx, 1, entity.z - tz).normalize(),
-        });
+    // In singleplayer, apply local mob shock, TNT ignition, and close-range self shock; in multiplayer the server handles authoritative damage
+    if (!this.isMultiplayer) {
+      const hitTargets: { id: string; dir: THREE.Vector3 }[] = [];
+      this.mobs.forEach(({ entity }, id) => {
+        if (entity.type === 'iron_golem') return;
+        const d = Math.hypot(entity.x - tx, entity.y - ty, entity.z - tz);
+        if (d < 5.2) {
+          hitTargets.push({
+            id,
+            dir: new THREE.Vector3(entity.x - tx, 1, entity.z - tz).normalize(),
+          });
+        }
+      });
+      for (const h of hitTargets) {
+        this.damageMob(h.id, 22, h.dir);
       }
-    });
-    for (const h of hitTargets) {
-      this.damageMob(h.id, 22, h.dir);
-    }
 
-    // Small surface scorch blast only if non-bedrock and far enough from player
-    const distP = Math.hypot(playerPos.x - tx, playerPos.y - ty, playerPos.z - tz);
-    if (distP > 3.0) {
-      const bx = Math.floor(tx);
-      const by = Math.floor(ty);
-      const bz = Math.floor(tz);
-      const hitBlock = world.getBlock(bx, by, bz);
-      if (hitBlock === BlockType.TNT) {
-        if (this.isMultiplayer && this.onTntIgniteRequested) {
-          this.onTntIgniteRequested(bx, by, bz);
-        } else {
+      const distP = Math.hypot(playerPos.x - tx, playerPos.y - ty, playerPos.z - tz);
+      if (distP > 3.0) {
+        const bx = Math.floor(tx);
+        const by = Math.floor(ty);
+        const bz = Math.floor(tz);
+        const hitBlock = world.getBlock(bx, by, bz);
+        if (hitBlock === BlockType.TNT) {
           this.igniteTNT(world, bx, by, bz);
         }
+      } else if (distP < 2.2) {
+        onPlayerDamage(4);
       }
-    } else if (distP < 2.2) {
-      onPlayerDamage(4);
     }
   }
 
@@ -866,7 +1106,7 @@ export class EntityManager {
       tnt.mesh.material = flash ? TNT_MAT_FLASH : TNT_MAT_RED;
 
       if (tnt.fuse <= 0) {
-        if (!tnt.remoteOnly) {
+        if (!tnt.remoteOnly && !this.isMultiplayer) {
           this.explodeAt(world, tnt.x, tnt.y + 0.5, tnt.z, 4.2, playerPos, onPlayerDamage);
         }
         this.scene.remove(tnt.mesh);
@@ -874,7 +1114,88 @@ export class EntityManager {
       }
     });
 
-    // Update Mobs
+    // Interpolate 3D Item Drops (used in multiplayer)
+    this.itemDrops.forEach((entry) => {
+      entry.bobPhase += dt * 3.2;
+      const alpha = 1 - Math.exp(-14 * dt);
+      entry.state.x = THREE.MathUtils.lerp(entry.state.x, entry.targetX, alpha);
+      entry.state.y = THREE.MathUtils.lerp(entry.state.y, entry.targetY, alpha);
+      entry.state.z = THREE.MathUtils.lerp(entry.state.z, entry.targetZ, alpha);
+      const bobOffset = Math.sin(entry.bobPhase) * 0.09 + 0.22;
+      entry.mesh.position.set(entry.state.x, entry.state.y + bobOffset, entry.state.z);
+      entry.mesh.rotation.y += dt * 2.2;
+    });
+
+    // Multiplayer mode: interpolate authoritative server mobs & projectiles and skip local AI
+    if (this.isMultiplayer) {
+      const alpha = 1 - Math.exp(-14 * dt);
+      this.mobs.forEach((entry) => {
+        const { entity, mesh } = entry;
+        if (entry.hurtTimer > 0) {
+          entry.hurtTimer = Math.max(0, entry.hurtTimer - dt);
+          mesh.scale.setScalar(1 + entry.hurtTimer * 0.35);
+        } else if (mesh.scale.x !== 1) {
+          mesh.scale.setScalar(1);
+        }
+        if (entry.targetX !== undefined && entry.targetY !== undefined && entry.targetZ !== undefined) {
+          entity.x = THREE.MathUtils.lerp(entity.x, entry.targetX, alpha);
+          entity.y = THREE.MathUtils.lerp(entity.y, entry.targetY, alpha);
+          entity.z = THREE.MathUtils.lerp(entity.z, entry.targetZ, alpha);
+        }
+        if (entry.targetYaw !== undefined) {
+          const diff = Math.atan2(Math.sin(entry.targetYaw - entity.yaw), Math.cos(entry.targetYaw - entity.yaw));
+          entity.yaw += diff * alpha;
+        }
+        mesh.position.set(entity.x, entity.y, entity.z);
+        mesh.rotation.y = entity.yaw;
+
+        if (entity.type === 'ender_dragon') {
+          entry.walkPhase += dt * 5.0;
+          if (entry.wingL) entry.wingL.rotation.z = Math.sin(entry.walkPhase) * 0.38;
+          if (entry.wingR) entry.wingR.rotation.z = -Math.sin(entry.walkPhase) * 0.38;
+        } else if (entity.type === 'wither') {
+          entry.walkPhase += dt * 4.2;
+          if (entry.halo) entry.halo.rotation.y += dt * (entity.health < entity.maxHealth * 0.5 ? 5.2 : 2.6);
+        } else {
+          const horizSpeed = Math.hypot(entity.vx, entity.vz);
+          if (horizSpeed > 0.25) {
+            entry.walkPhase += dt * horizSpeed * 3.0;
+            const swing = Math.sin(entry.walkPhase) * 0.45;
+            if (entry.legL) entry.legL.rotation.x = swing;
+            if (entry.legR) entry.legR.rotation.x = -swing;
+            if (entry.armL) entry.armL.rotation.x = -swing * 0.8;
+            if (entry.armR) entry.armR.rotation.x = swing * 0.8;
+          }
+        }
+      });
+
+      this.remoteProjectiles.forEach((entry) => {
+        entry.age += dt;
+        // Extrapolate smoothly between 20Hz patches and blend towards authoritative target
+        entry.state.x = THREE.MathUtils.lerp(entry.state.x + entry.state.vx * dt, entry.targetX, alpha);
+        entry.state.y = THREE.MathUtils.lerp(entry.state.y + entry.state.vy * dt, entry.targetY, alpha);
+        entry.state.z = THREE.MathUtils.lerp(entry.state.z + entry.state.vz * dt, entry.targetZ, alpha);
+        entry.mesh.position.set(entry.state.x, entry.state.y, entry.state.z);
+        if (entry.state.kind === 'sonic_boom') {
+          entry.mesh.scale.setScalar(1 + entry.age * 0.35);
+        } else if (
+          entry.state.kind === 'player_fireball' ||
+          entry.state.kind === 'wither_skull' ||
+          entry.state.kind === 'dragon_fireball'
+        ) {
+          entry.mesh.rotation.y += dt * 6;
+        } else if (entry.state.kind === 'arrow' || entry.state.kind === 'mob_arrow') {
+          const spd = Math.hypot(entry.state.vx, entry.state.vy, entry.state.vz);
+          if (spd > 0.2) {
+            this.scratchDir.set(entry.state.vx / spd, entry.state.vy / spd, entry.state.vz / spd);
+            entry.mesh.quaternion.setFromUnitVectors(UP_AXIS, this.scratchDir);
+          }
+        }
+      });
+      return;
+    }
+
+    // Update Mobs (Singleplayer)
     this.mobs.forEach((entry, id) => {
       const { entity, mesh } = entry;
 

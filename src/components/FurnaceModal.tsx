@@ -5,9 +5,9 @@
 
 import React, { useState, useEffect } from 'react';
 import { X, Flame } from 'lucide-react';
-import { ItemStack } from '../game/types';
+import { ContainerStateInbound, ItemStack } from '../game/types';
 import { getItemIcon } from '../game/textures';
-import { getItemDisplayName } from '../game/constants';
+import { ITEM_MAX_DURABILITY, getItemDisplayName } from '../game/constants';
 import { SMELTING_RECIPES, FUEL_VALUES } from '../game/recipes';
 import { sounds } from '../game/audio';
 
@@ -16,6 +16,11 @@ interface FurnaceModalProps {
   onClose: () => void;
   inventory: (ItemStack | null)[];
   onUpdateInventory: (newInv: (ItemStack | null)[]) => void;
+  isMultiplayer?: boolean;
+  serverContainer?: ContainerStateInbound | null;
+  onServerFurnaceInsert?: (invSlotIdx: number, targetSlot: 'input' | 'fuel') => void;
+  onServerFurnaceTake?: (targetSlot: 'input' | 'fuel') => void;
+  onServerFurnaceCollect?: () => void;
 }
 
 const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
@@ -23,36 +28,45 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
   onClose,
   inventory,
   onUpdateInventory,
+  isMultiplayer = false,
+  serverContainer = null,
+  onServerFurnaceInsert,
+  onServerFurnaceTake,
+  onServerFurnaceCollect,
 }) => {
-  const [inputSlot, setInputSlot] = useState<ItemStack | null>(null);
-  const [fuelSlot, setFuelSlot] = useState<ItemStack | null>(null);
-  const [outputSlot, setOutputSlot] = useState<ItemStack | null>(null);
-  const [burnProgress, setBurnProgress] = useState<number>(0);
-  const [cookProgress, setCookProgress] = useState<number>(0);
+  const [localInputSlot, setLocalInputSlot] = useState<ItemStack | null>(null);
+  const [localFuelSlot, setLocalFuelSlot] = useState<ItemStack | null>(null);
+  const [localOutputSlot, setLocalOutputSlot] = useState<ItemStack | null>(null);
+  const [localBurnProgress, setLocalBurnProgress] = useState<number>(0);
+  const [localCookProgress, setLocalCookProgress] = useState<number>(0);
   const [selectedSlotIndex, setSelectedSlotIndex] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setSelectedSlotIndex(null);
+      return;
+    }
+    if (isMultiplayer) return;
 
     const interval = setInterval(() => {
-      const recipe = inputSlot ? SMELTING_RECIPES.find((r) => r.input === inputSlot.id) : null;
+      const recipe = localInputSlot ? SMELTING_RECIPES.find((r) => r.input === localInputSlot.id) : null;
 
-      if (recipe && (fuelSlot || burnProgress > 0)) {
-        if (burnProgress <= 0 && fuelSlot) {
-          setFuelSlot((f) => (!f || f.count <= 1 ? null : { ...f, count: f.count - 1 }));
-          setBurnProgress(100);
+      if (recipe && (localFuelSlot || localBurnProgress > 0)) {
+        if (localBurnProgress <= 0 && localFuelSlot) {
+          setLocalFuelSlot((f) => (!f || f.count <= 1 ? null : { ...f, count: f.count - 1 }));
+          setLocalBurnProgress(100);
         }
 
-        if (burnProgress > 0) {
-          setBurnProgress((b) => Math.max(0, b - 5));
-          setCookProgress((c) => {
+        if (localBurnProgress > 0) {
+          setLocalBurnProgress((b) => Math.max(0, b - 5));
+          setLocalCookProgress((c) => {
             if (c >= 100) {
-              setOutputSlot((out) => {
+              setLocalOutputSlot((out) => {
                 if (!out) return { id: recipe.output, count: 1 };
                 if (out.id === recipe.output) return { ...out, count: out.count + 1 };
                 return out;
               });
-              setInputSlot((inp) => (!inp || inp.count <= 1 ? null : { ...inp, count: inp.count - 1 }));
+              setLocalInputSlot((inp) => (!inp || inp.count <= 1 ? null : { ...inp, count: inp.count - 1 }));
               sounds.playPop();
               return 0;
             }
@@ -60,14 +74,30 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
           });
         }
       } else {
-        setCookProgress((c) => Math.max(0, c - 10));
+        setLocalCookProgress((c) => Math.max(0, c - 10));
       }
     }, 400);
 
     return () => clearInterval(interval);
-  }, [isOpen, inputSlot, fuelSlot, burnProgress]);
+  }, [isOpen, isMultiplayer, localInputSlot, localFuelSlot, localBurnProgress]);
 
   if (!isOpen) return null;
+
+  const inputSlot = isMultiplayer ? serverContainer?.slots?.[0] ?? null : localInputSlot;
+  const fuelSlot = isMultiplayer ? serverContainer?.slots?.[1] ?? null : localFuelSlot;
+  const outputSlot = isMultiplayer ? serverContainer?.slots?.[2] ?? null : localOutputSlot;
+  const burnProgress = isMultiplayer
+    ? serverContainer?.maxBurnTime
+      ? Math.round(((serverContainer.burnTime ?? 0) / serverContainer.maxBurnTime) * 100)
+      : (serverContainer?.burnTime ?? 0) > 0
+      ? 100
+      : 0
+    : localBurnProgress;
+  const cookProgress = isMultiplayer
+    ? serverContainer?.maxCookTime
+      ? Math.min(100, Math.round(((serverContainer.cookTime ?? 0) / serverContainer.maxCookTime) * 100))
+      : 0
+    : localCookProgress;
 
   const handleInvSlotClick = (slotIdx: number) => {
     const item = inventory[slotIdx];
@@ -80,7 +110,15 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
       const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       const target = newInv[slotIdx];
-      if (source && target && source.id === target.id && selectedSlotIndex !== slotIdx) {
+      if (
+        source &&
+        target &&
+        source.id === target.id &&
+        selectedSlotIndex !== slotIdx &&
+        !source.maxDurability &&
+        !target.maxDurability &&
+        !ITEM_MAX_DURABILITY[source.id]
+      ) {
         const add = Math.min(64 - target.count, source.count);
         target.count += add;
         source.count -= add;
@@ -96,22 +134,34 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
   };
 
   const handlePlaceInInput = () => {
+    if (isMultiplayer) {
+      if (selectedSlotIndex !== null && inventory[selectedSlotIndex]) {
+        onServerFurnaceInsert?.(selectedSlotIndex, 'input');
+        setSelectedSlotIndex(null);
+        sounds.playPop();
+      } else if (inputSlot && onServerFurnaceTake) {
+        onServerFurnaceTake('input');
+        sounds.playPop();
+      }
+      return;
+    }
+
     if (selectedSlotIndex !== null) {
       const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       if (source) {
-        newInv[selectedSlotIndex] = inputSlot;
-        setInputSlot(source);
+        newInv[selectedSlotIndex] = localInputSlot;
+        setLocalInputSlot(source);
         setSelectedSlotIndex(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
-    } else if (inputSlot) {
+    } else if (localInputSlot) {
       const newInv = inventory.map((s) => (s ? { ...s } : null));
       const emptyIdx = newInv.findIndex((s) => s === null);
       if (emptyIdx !== -1) {
-        newInv[emptyIdx] = inputSlot;
-        setInputSlot(null);
+        newInv[emptyIdx] = localInputSlot;
+        setLocalInputSlot(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
@@ -119,22 +169,37 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
   };
 
   const handlePlaceInFuel = () => {
+    if (isMultiplayer) {
+      if (selectedSlotIndex !== null && inventory[selectedSlotIndex]) {
+        const src = inventory[selectedSlotIndex]!;
+        if (FUEL_VALUES[src.id]) {
+          onServerFurnaceInsert?.(selectedSlotIndex, 'fuel');
+          setSelectedSlotIndex(null);
+          sounds.playPop();
+        }
+      } else if (fuelSlot && onServerFurnaceTake) {
+        onServerFurnaceTake('fuel');
+        sounds.playPop();
+      }
+      return;
+    }
+
     if (selectedSlotIndex !== null) {
       const newInv = inventory.map((s) => (s ? { ...s } : null));
       const source = newInv[selectedSlotIndex];
       if (source && FUEL_VALUES[source.id]) {
-        newInv[selectedSlotIndex] = fuelSlot;
-        setFuelSlot(source);
+        newInv[selectedSlotIndex] = localFuelSlot;
+        setLocalFuelSlot(source);
         setSelectedSlotIndex(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
-    } else if (fuelSlot) {
+    } else if (localFuelSlot) {
       const newInv = inventory.map((s) => (s ? { ...s } : null));
       const emptyIdx = newInv.findIndex((s) => s === null);
       if (emptyIdx !== -1) {
-        newInv[emptyIdx] = fuelSlot;
-        setFuelSlot(null);
+        newInv[emptyIdx] = localFuelSlot;
+        setLocalFuelSlot(null);
         onUpdateInventory(newInv);
         sounds.playPop();
       }
@@ -143,11 +208,17 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
 
   const handleCollectOutput = () => {
     if (!outputSlot) return;
+    if (isMultiplayer) {
+      onServerFurnaceCollect?.();
+      sounds.playCraft();
+      return;
+    }
+
     const newInv = inventory.map((s) => (s ? { ...s } : null));
     const stackIdx = newInv.findIndex((s) => s && s.id === outputSlot.id && s.count + outputSlot.count <= 64);
     if (stackIdx !== -1) {
       newInv[stackIdx]!.count += outputSlot.count;
-      setOutputSlot(null);
+      setLocalOutputSlot(null);
       onUpdateInventory(newInv);
       sounds.playCraft();
       return;
@@ -155,7 +226,7 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
     const emptyIdx = newInv.findIndex((s) => s === null);
     if (emptyIdx !== -1) {
       newInv[emptyIdx] = outputSlot;
-      setOutputSlot(null);
+      setLocalOutputSlot(null);
       onUpdateInventory(newInv);
       sounds.playCraft();
     }
@@ -173,7 +244,9 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
         <div className="flex justify-between items-center px-4 py-3 bg-stone-950 border-b border-stone-800">
           <div className="flex items-center gap-2">
             <Flame className="w-5 h-5 text-orange-400" />
-            <h2 className="font-bold text-sm uppercase tracking-wider text-white">Smelting Furnace</h2>
+            <h2 className="font-bold text-sm uppercase tracking-wider text-white">
+              Smelting Furnace{isMultiplayer ? ' · Shared Live' : ''}
+            </h2>
           </div>
           <button onClick={onClose} className="p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer">
             <X className="w-5 h-5" />
@@ -284,7 +357,4 @@ const FurnaceModalInner: React.FC<FurnaceModalProps> = ({
   );
 };
 
-export const FurnaceModal = React.memo(
-  FurnaceModalInner,
-  (prev, next) => !prev.isOpen && !next.isOpen
-);
+export const FurnaceModal = React.memo(FurnaceModalInner);

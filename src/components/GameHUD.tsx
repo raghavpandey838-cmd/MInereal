@@ -230,7 +230,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                     <Swords className="w-3 h-3" />
                     PvP: {localPvpKills}K / {localPvpDeaths}D
                   </span>
-                  {spawnProtectionSec > 0 && (
+                  {spawnProtectionSec > 0 && playerRole !== 'admin' && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-sky-900/75 border border-sky-400/60 text-sky-200 text-[9px] font-bold">
                       <Shield className="w-2.5 h-2.5" />
                       SHIELD {spawnProtectionSec}s

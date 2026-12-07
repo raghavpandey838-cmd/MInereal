@@ -12,6 +12,7 @@ import {
   GameMode,
   PlayerRole,
   VALID_BLOCK_TYPES,
+  WeatherType,
 } from '../types/world.js';
 
 interface ClientRateState {
@@ -26,7 +27,14 @@ interface ClientRateState {
   chatTimestamps: number[];
   lastTntAt: number;
   lastAttackAt: number;
+  lastProjectileAt: number;
+  lastTridentAt: number;
+  lastDashAt: number;
+  lastGrappleAt: number;
+  lastOverdriveAt: number;
 }
+
+const VALID_WEATHERS = new Set<WeatherType>(['clear', 'rain', 'thunder', 'snow', 'fog']);
 
 export class AntiGriefGuard {
   private rateMap = new Map<string, ClientRateState>();
@@ -46,6 +54,11 @@ export class AntiGriefGuard {
         chatTimestamps: [],
         lastTntAt: 0,
         lastAttackAt: 0,
+        lastProjectileAt: 0,
+        lastTridentAt: 0,
+        lastDashAt: 0,
+        lastGrappleAt: 0,
+        lastOverdriveAt: 0,
       };
       this.rateMap.set(sessionId, state);
     }
@@ -93,6 +106,12 @@ export class AntiGriefGuard {
     const b = Buffer.from(expected, 'utf8');
     if (a.length !== b.length) return false;
     return crypto.timingSafeEqual(a, b);
+  }
+
+  public sanitizeWeather(raw: unknown): WeatherType | null {
+    if (typeof raw !== 'string') return null;
+    const w = raw.trim().toLowerCase() as WeatherType;
+    return VALID_WEATHERS.has(w) ? w : null;
   }
 
   public sanitizeChatMessage(rawText: unknown): string | null {
@@ -242,7 +261,6 @@ export class AntiGriefGuard {
         continue;
       }
 
-      // Bedrock protection: y === 0 is indestructible for all; bedrock placement banned for normal players
       if (item.y === 0) {
         recordReject(item.x, item.y, item.z, 'Bedrock floor at y=0 cannot be modified.');
         continue;
@@ -252,7 +270,6 @@ export class AntiGriefGuard {
         continue;
       }
 
-      // Source-specific type restrictions for normal players to prevent spoofing
       if (!isAdmin && source === 'gravity') {
         if (item.type !== BlockType.AIR && item.type !== BlockType.SAND && item.type !== BlockType.GRAVEL) {
           recordReject(item.x, item.y, item.z, 'Invalid falling block type.');
@@ -272,7 +289,6 @@ export class AntiGriefGuard {
         }
       }
 
-      // TNT placement restriction for non-admins near world spawn
       if (!isAdmin && item.type === BlockType.TNT) {
         const distFromSpawn = Math.hypot(item.x, item.z);
         if (distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius) {
@@ -286,7 +302,6 @@ export class AntiGriefGuard {
         }
       }
 
-      // Reach sanity check for non-admin actions (with bounded propagation margin for vein/gravity/fluid)
       if (!isAdmin && !options.allowLongRange) {
         const dx = item.x + 0.5 - playerPos.x;
         const dy = item.y + 0.5 - (playerPos.y + 1.6);
@@ -379,11 +394,50 @@ export class AntiGriefGuard {
     return { ok: true };
   }
 
+  public checkProjectileRate(sessionId: string, now: number = Date.now()): boolean {
+    const state = this.getState(sessionId);
+    if (now - state.lastProjectileAt < 250) return false;
+    state.lastProjectileAt = now;
+    return true;
+  }
+
+  public checkTridentRate(sessionId: string, now: number = Date.now()): boolean {
+    const state = this.getState(sessionId);
+    if (now - state.lastTridentAt < 1400) return false;
+    state.lastTridentAt = now;
+    return true;
+  }
+
+  public checkAbilityRate(
+    sessionId: string,
+    kind: 'dash' | 'grapple' | 'overdrive' | 'eat',
+    now: number = Date.now()
+  ): boolean {
+    const state = this.getState(sessionId);
+    if (kind === 'dash') {
+      if (now - state.lastDashAt < 1600) return false;
+      state.lastDashAt = now;
+      return true;
+    }
+    if (kind === 'grapple') {
+      if (now - state.lastGrappleAt < 1000) return false;
+      state.lastGrappleAt = now;
+      return true;
+    }
+    if (kind === 'overdrive') {
+      if (now - state.lastOverdriveAt < 3000) return false;
+      state.lastOverdriveAt = now;
+      return true;
+    }
+    return true;
+  }
+
   public computeWeaponDamage(
     heldItem: string,
     isCrit: boolean,
     targetHasArmor: boolean,
-    targetHasHelmet: boolean
+    targetHasHelmet: boolean,
+    targetIsBlocking = false
   ): number {
     const id = (heldItem || '').trim().toLowerCase();
     let baseDamage = SERVER_CONFIG.pvp.defaultDamage;
@@ -406,7 +460,10 @@ export class AntiGriefGuard {
     if (targetHasArmor) armorMultiplier -= 0.2;
     if (targetHasHelmet) armorMultiplier -= 0.1;
 
-    const mitigated = Math.round(critDamage * armorMultiplier);
+    let mitigated = Math.round(critDamage * armorMultiplier);
+    if (targetIsBlocking) {
+      mitigated = Math.max(1, Math.floor(mitigated * 0.35));
+    }
     return Math.max(1, Math.min(SERVER_CONFIG.pvp.maxHitDamage, mitigated));
   }
 

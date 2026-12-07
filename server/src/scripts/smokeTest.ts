@@ -18,17 +18,25 @@ interface WelcomePayload {
   roomId: string;
   worldSeed: number;
   timeOfDay: number;
+  weather?: string;
   role: PlayerRole;
   gameMode: GameMode;
   isFlying: boolean;
   spawn: { x: number; y: number; z: number; yaw: number; pitch: number };
   health: number;
   hunger: number;
+  oxygen?: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
   kills?: number;
   deaths?: number;
   isDead?: boolean;
   spawnProtectionMs?: number;
+  ackedClientInvSeq?: number;
   inventoryJson: string | null;
+  waypointsJson?: string | null;
+  advancementsJson?: string | null;
   modifiedBlockCount: number;
 }
 
@@ -95,6 +103,7 @@ interface SmokePvpHit {
   newHealth: number;
   weaponId: string;
   isCrit: boolean;
+  blocked?: boolean;
 }
 
 interface SmokePvpDeath {
@@ -111,6 +120,37 @@ interface SmokePvpRespawn {
   spawnProtectionMs: number;
 }
 
+interface SmokeContainerState {
+  x: number;
+  y: number;
+  z: number;
+  kind: 'chest' | 'furnace';
+  slots: ({ id: string; count: number } | null)[];
+  burnTime?: number;
+  cookTime?: number;
+}
+
+interface SmokeMobState {
+  id: string;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  health: number;
+  maxHealth: number;
+}
+
+interface SmokeVehicleState {
+  id: string;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  driverSessionId: string;
+}
+
 interface SmokePlayerState {
   sessionId: string;
   playerKey: string;
@@ -121,6 +161,10 @@ interface SmokePlayerState {
   y: number;
   z: number;
   isFlying: boolean;
+  isSprinting?: boolean;
+  isBlocking?: boolean;
+  isSwimming?: boolean;
+  armor?: number;
   health: number;
   kills: number;
   deaths: number;
@@ -128,8 +172,21 @@ interface SmokePlayerState {
   isSpawnProtected: boolean;
 }
 
+interface SmokeItemDropState {
+  id: string;
+  itemId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
 interface SmokeWorldState {
   players: Map<string, SmokePlayerState>;
+  mobs: Map<string, SmokeMobState>;
+  projectiles: Map<string, unknown>;
+  itemDrops: Map<string, SmokeItemDropState>;
+  vehicles: Map<string, SmokeVehicleState>;
+  weather: string;
   onlineCount: number;
   chatMessages: Iterable<ChatBroadcast>;
 }
@@ -708,15 +765,844 @@ async function run(): Promise<void> {
     await delay(100);
     console.log('   ✓ Server-authoritative PvP combat (protection, cooldown, crit, anti-heal, kill K/D, respawn) verified.');
 
-    // 10) Player state saving (health, hunger, 36-slot inventoryJson)
+    // 9c) ADMIN ZERO TIMED SPAWN PROTECTION + SHIELD BLOCKING + EXTENDED FLAGS
+    const clientAdminZero = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const roomAdminZero = await clientAdminZero.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'AdminZero',
+      playerKey: 'smoke_admin_zero_004',
+      adminPasscode: TEST_ADMIN_PASSCODE,
+    });
+    let adminZeroWelcome: WelcomePayload | null = null;
+    const adminZeroRespawns: SmokePvpRespawn[] = [];
+    const adminZeroInvs: string[] = [];
+    const adminZeroContainers: SmokeContainerState[] = [];
+    roomAdminZero.onMessage('welcome', (w: WelcomePayload) => {
+      adminZeroWelcome = w;
+    });
+    roomAdminZero.onMessage('pvp_respawn', (r: SmokePvpRespawn) => adminZeroRespawns.push(r));
+    roomAdminZero.onMessage('inventory_sync', (m: { inventoryJson: string }) => adminZeroInvs.push(m.inventoryJson));
+    roomAdminZero.onMessage('container_state', (c: SmokeContainerState) => adminZeroContainers.push(c));
+
+    roomAdminZero.send('request_welcome');
+    await delay(140);
+    const resolvedAdminWelcome = adminZeroWelcome as WelcomePayload | null;
+    assert.ok(resolvedAdminWelcome, 'AdminZero should receive welcome');
+    assert.equal(resolvedAdminWelcome.role, 'admin');
+    assert.equal(resolvedAdminWelcome.gameMode, 'survival');
+    assert.equal(
+      resolvedAdminWelcome.spawnProtectionMs,
+      0,
+      'Admin must NEVER receive timed spawn protection on join'
+    );
+    assert.equal(
+      roomA.state.players.get(roomAdminZero.sessionId)?.isSpawnProtected,
+      false,
+      'Admin schema isSpawnProtected must be false immediately on join'
+    );
+
+    // Move AdminZero right next to Alice (within <1s of join!) and immediately attack
+    await delay(520); // Ensure Alice's melee cooldown is clear
+    roomA.send('move', {
+      x: 10,
+      y: 42,
+      z: 10,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'diamond_sword',
+    });
+    roomAdminZero.send('move', {
+      x: 11.5,
+      y: 42,
+      z: 10,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'wooden_sword',
+      isSprinting: true,
+      isSwimming: true,
+      armor: 6,
+    });
+    await delay(100);
+    const adminRemoteView = roomA.state.players.get(roomAdminZero.sessionId);
+    assert.equal(adminRemoteView?.isSprinting, true);
+    assert.equal(adminRemoteView?.isSwimming, true);
+    assert.equal(adminRemoteView?.armor, 6);
+
+    aliceErrors = [];
+    pvpHits.length = 0;
+    pvpDeaths.length = 0;
+    roomA.send('pvp_attack', { targetSessionId: roomAdminZero.sessionId, isCrit: true });
+    await delay(120);
+    assert.equal(
+      aliceErrors.some((e) => e.toLowerCase().includes('spawn protection')),
+      false,
+      'Attacking freshly joined Admin must NOT trigger spawn protection rejection'
+    );
+    assert.equal(pvpHits.length, 1, 'Freshly joined Admin in survival must be immediately attackable');
+    assert.equal(pvpHits[0].damage, 15);
+    assert.equal(pvpHits[0].newHealth, 5);
+
+    // Shield blocking reduces incoming melee damage
+    roomAdminZero.send('move', {
+      x: 11.5,
+      y: 42,
+      z: 10,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'shield',
+      isBlocking: true,
+    });
+    await delay(540);
+    assert.equal(roomA.state.players.get(roomAdminZero.sessionId)?.isBlocking, true);
+    pvpHits.length = 0;
+    roomA.send('pvp_attack', { targetSessionId: roomAdminZero.sessionId, isCrit: false });
+    await delay(120);
+    assert.equal(pvpHits.length, 1);
+    assert.equal(pvpHits[0].blocked, true, 'Shield block must register on hit');
+    assert.equal(pvpHits[0].damage, 3, 'Blocking with shield must mitigate diamond sword 10 dmg -> 3 dmg');
+    assert.equal(pvpHits[0].newHealth, 2);
+
+    // Admin toggles mode creative -> survival -> still zero spawn protection, then dies & respawns with 0ms protection
+    roomAdminZero.send('admin_mode', { gameMode: 'creative', isFlying: true });
+    await delay(80);
+    roomAdminZero.send('admin_mode', { gameMode: 'survival', isFlying: false });
+    await delay(80);
+    assert.equal(roomA.state.players.get(roomAdminZero.sessionId)?.isSpawnProtected, false);
+
+    await delay(520);
+    roomA.send('pvp_attack', { targetSessionId: roomAdminZero.sessionId, isCrit: false });
+    await delay(120);
+    assert.equal(pvpDeaths.length, 1, 'Lethal blow against Admin must trigger pvp_death');
+
+    roomAdminZero.send('pvp_respawn');
+    await delay(140);
+    assert.equal(adminZeroRespawns.length, 1);
+    assert.equal(
+      adminZeroRespawns[0].spawnProtectionMs,
+      0,
+      'Admin pvp_respawn MUST have 0ms spawn protection'
+    );
+    assert.equal(
+      roomA.state.players.get(roomAdminZero.sessionId)?.isSpawnProtected,
+      false,
+      'Admin isSpawnProtected must remain false after respawn'
+    );
+
+    // Alice moves right next to AdminZero's respawn point and immediately attacks (<1s after respawn!)
+    const adminRespawnedState = roomA.state.players.get(roomAdminZero.sessionId)!;
+    roomA.send('move', {
+      x: adminRespawnedState.x + 1.5,
+      y: adminRespawnedState.y,
+      z: adminRespawnedState.z,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'diamond_sword',
+    });
+    await delay(540);
+    pvpHits.length = 0;
+    aliceErrors = [];
+    roomA.send('pvp_attack', { targetSessionId: roomAdminZero.sessionId, isCrit: false });
+    await delay(120);
+    assert.equal(pvpHits.length, 1, 'Respawned Admin must be immediately attackable with ZERO spawn protection');
+    console.log('   ✓ Admin zero timed spawn protection (join, mode toggle, respawn) & shield blocking verified.');
+
+    // 9d) Shared Weather, Containers (Chest & Furnace), Mobs, Item Drops, Projectiles & Vehicles
+    roomA.send('move', { x: 10, y: 42, z: 10, yaw: 0, pitch: 0, isMoving: false, heldItem: 'diamond_sword' });
+    await delay(80);
+
+    // Weather (admin-only)
+    aliceErrors = [];
+    roomA.send('admin_weather', { weather: 'rain' });
+    await delay(80);
+    assert.ok(aliceErrors.some((e) => e.toLowerCase().includes('admin')));
+    roomAdminZero.send('admin_weather', { weather: 'rain' });
+    await delay(100);
+    assert.equal(roomA.state.weather, 'rain', 'Admin weather change must sync across clients');
+
+    // Seed Alice's inventory for container + drop + pearl checks
+    const aliceContainers: SmokeContainerState[] = [];
+    const aliceInvs: string[] = [];
+    const alicePickups: { itemId: string; count: number }[] = [];
+    const aliceMobHits: { mobId: string; killed: boolean; mobType?: string }[] = [];
+    const aliceTeleports: { x: number; y: number; z: number; cause?: string }[] = [];
+    const aliceXpSyncs: { level: number; experience: number }[] = [];
+    roomA.onMessage('container_state', (c: SmokeContainerState) => aliceContainers.push(c));
+    roomA.onMessage('inventory_sync', (m: { inventoryJson: string }) => aliceInvs.push(m.inventoryJson));
+    roomA.onMessage('item_pickup', (p: { itemId: string; count: number }) => alicePickups.push(p));
+    roomA.onMessage('mob_hit', (h: { mobId: string; killed: boolean; mobType?: string }) => aliceMobHits.push(h));
+    roomA.onMessage('player_teleport', (t: { x: number; y: number; z: number; cause?: string }) => aliceTeleports.push(t));
+    roomA.onMessage('xp_sync', (x: { level: number; experience: number }) => aliceXpSyncs.push(x));
+
     const testInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
     testInv[0] = { id: 'diamond_pickaxe', count: 1, durability: 1400, maxDurability: 1561 };
     testInv[1] = { id: 'oak_planks', count: 48 };
+    testInv[2] = { id: 'iron_ore', count: 2 };
+    testInv[3] = { id: 'coal', count: 2 };
+    testInv[4] = { id: 'ender_pearl', count: 2 };
+    testInv[5] = { id: 'diamond', count: 5 };
     const serializedTestInv = JSON.stringify(testInv);
     roomA.send('save_player_state', {
       health: 14,
       hunger: 17,
+      oxygen: 15,
+      armor: 12,
+      level: 7,
+      experience: 45,
       inventoryJson: serializedTestInv,
+      waypointsJson: JSON.stringify([{ name: 'Base', x: 10, y: 42, z: 10 }]),
+      advancementsJson: JSON.stringify(['stone_age']),
+    });
+    await delay(120);
+
+    // Shared Chest sync + rejected legacy set_slots + atomic chest_deposit & chest_click
+    roomAdminZero.send('move', { x: 11, y: 42, z: 11, yaw: 0, pitch: 0, isMoving: false });
+    await delay(60);
+    roomA.send('container_open', { x: 11, y: 42, z: 10, kind: 'chest' });
+    await delay(80);
+    aliceErrors = [];
+    const chestSlots: (Record<string, unknown> | null)[] = new Array(27).fill(null);
+    chestSlots[0] = { id: 'diamond', count: 64 };
+    roomA.send('container_action', { x: 11, y: 42, z: 10, action: 'set_slots', slots: chestSlots });
+    await delay(100);
+    assert.ok(
+      aliceErrors.some((e) => e.toLowerCase().includes('disabled')),
+      'Direct client container set_slots override MUST be rejected'
+    );
+    roomA.send('container_action', { x: 11, y: 42, z: 10, action: 'chest_deposit', slotIndex: 5 });
+    await delay(100);
+    roomAdminZero.send('container_open', { x: 11, y: 42, z: 10, kind: 'chest' });
+    await delay(100);
+    const adminSeenChest = adminZeroContainers.filter((c) => c.x === 11 && c.y === 42 && c.z === 10).pop();
+    assert.ok(adminSeenChest && adminSeenChest.slots[0]?.id === 'diamond' && adminSeenChest.slots[0]?.count === 5);
+
+    aliceContainers.length = 0;
+    adminZeroInvs.length = 0;
+    roomAdminZero.send('container_action', { x: 11, y: 42, z: 10, action: 'chest_click', slotIndex: 0 });
+    await delay(120);
+    assert.ok(adminZeroInvs.some((j) => j.includes('"diamond"')), 'chest_click must grant diamond via inventory_sync');
+    const alicePostClickChest = aliceContainers.filter((c) => c.x === 11 && c.y === 42 && c.z === 10).pop();
+    assert.equal(alicePostClickChest?.slots[0], null, 'Chest slot must clear for all viewers');
+    roomA.send('container_close', { x: 11, y: 42, z: 10 });
+    roomAdminZero.send('container_close', { x: 11, y: 42, z: 10 });
+
+    // Shared Furnace smelting + collection
+    roomA.send('container_open', { x: 12, y: 42, z: 10, kind: 'furnace' });
+    await delay(80);
+    roomA.send('container_action', {
+      x: 12,
+      y: 42,
+      z: 10,
+      action: 'furnace_insert',
+      slotIndex: 2,
+      targetSlot: 'input',
+    });
+    await delay(80);
+    roomA.send('container_action', {
+      x: 12,
+      y: 42,
+      z: 10,
+      action: 'furnace_insert',
+      slotIndex: 3,
+      targetSlot: 'fuel',
+    });
+    let smeltedFurnace: SmokeContainerState | undefined;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      await delay(200); // Wait for server 4.0s smelt cycle (tolerant of tick jitter)
+      smeltedFurnace = aliceContainers.filter((c) => c.x === 12 && c.y === 42 && c.z === 10).pop();
+      if (smeltedFurnace?.slots[2]?.id === 'iron_ingot') break;
+    }
+    assert.equal(smeltedFurnace?.slots[2]?.id, 'iron_ingot', 'Server furnace tick must smelt iron_ore -> iron_ingot');
+    aliceInvs.length = 0;
+    roomA.send('container_action', { x: 12, y: 42, z: 10, action: 'furnace_collect' });
+    await delay(120);
+    assert.ok(aliceInvs.some((j) => j.includes('"iron_ingot"')), 'furnace_collect must sync iron_ingot to player');
+    roomA.send('container_close', { x: 12, y: 42, z: 10 });
+
+    // Mobs spawn, kill -> drop -> auto pickup + item_drop C2S
+    roomAdminZero.send('spawn_mob', { type: 'pig', x: 10, y: 42, z: 13 });
+    roomAdminZero.send('spawn_mob', { type: 'cow', x: 24, y: 42, z: 24 });
+    await delay(140);
+    let spawnedPig: SmokeMobState | undefined;
+    roomA.state.mobs.forEach((m) => {
+      if (m.type === 'pig' && Math.hypot(m.x - 10, m.z - 13) < 3) spawnedPig = m;
+    });
+    assert.ok(spawnedPig, 'Admin-spawned pig must appear in room state');
+    roomA.send('move', {
+      x: spawnedPig.x,
+      y: spawnedPig.y,
+      z: spawnedPig.z - 1.2,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'diamond_sword',
+    });
+    await delay(540);
+    roomA.send('mob_attack', { mobId: spawnedPig.id, isCrit: false });
+    await delay(720); // Wait for drop pickup cooldown (>=650ms)
+    let beefDrop: SmokeItemDropState | undefined;
+    roomA.state.itemDrops.forEach((d) => {
+      if (d.itemId === 'raw_beef') beefDrop = d;
+    });
+    if (beefDrop && alicePickups.length === 0) {
+      roomA.send('move', {
+        x: beefDrop.x,
+        y: Math.max(1, beefDrop.y - 0.5),
+        z: beefDrop.z,
+        yaw: 0,
+        pitch: 0,
+        isMoving: true,
+        heldItem: 'diamond_sword',
+      });
+      await delay(200);
+    }
+    assert.ok(aliceMobHits.some((h) => h.mobId === spawnedPig!.id && h.killed), 'Mob kill must broadcast mob_hit killed=true');
+    assert.ok(alicePickups.some((p) => p.itemId === 'raw_beef'), 'Mob death item drop must be collectible via item_pickup');
+
+    const dropsBeforeC2S = roomA.state.itemDrops.size;
+    roomA.send('item_drop', { slotIndex: 1, count: 1, dx: 0, dy: 0.4, dz: 1 });
+    await delay(120);
+    assert.ok(roomA.state.itemDrops.size > dropsBeforeC2S, 'item_drop must spawn shared ItemDropSchema');
+
+    // Ender Pearl projectile -> server-authoritative player_teleport
+    roomA.send('move', {
+      x: 10,
+      y: spawnedPig.y,
+      z: 12,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'ender_pearl',
+    });
+    await delay(80);
+    roomA.send('projectile_fire', {
+      kind: 'ender_pearl',
+      ox: 10,
+      oy: spawnedPig.y + 1.5,
+      oz: 12,
+      dx: 0,
+      dy: -1,
+      dz: 0.3,
+    });
+    await delay(650);
+    assert.ok(
+      aliceTeleports.some((t) => t.cause === 'ender_pearl'),
+      'Ender pearl impact must trigger authoritative player_teleport'
+    );
+
+    // Shared Vehicles (spawn, mount, update, dismount)
+    roomAdminZero.send('vehicle_spawn', { type: 'car', x: 15, y: 42, z: 15 });
+    await delay(140);
+    let spawnedCar: SmokeVehicleState | undefined;
+    roomA.state.vehicles.forEach((v) => {
+      if (v.type === 'car') spawnedCar = v;
+    });
+    assert.ok(spawnedCar, 'Admin-spawned car must appear in shared vehicles');
+    roomA.send('move', { x: spawnedCar.x, y: spawnedCar.y, z: spawnedCar.z, yaw: 0, pitch: 0, isMoving: false });
+    await delay(80);
+    roomA.send('vehicle_mount', { vehicleId: spawnedCar.id });
+    await delay(80);
+    assert.equal(roomA.state.vehicles.get(spawnedCar.id)?.driverSessionId, roomA.sessionId);
+    roomA.send('vehicle_update', {
+      vehicleId: spawnedCar.id,
+      x: 16.5,
+      y: spawnedCar.y,
+      z: 15.5,
+      yaw: 0.7,
+      speed: 5.5,
+    });
+    await delay(100);
+    const updatedCar = roomAdminZero.state.vehicles.get(spawnedCar.id);
+    assert.ok(updatedCar && Math.abs(updatedCar.x - 16.5) < 0.01 && Math.abs(updatedCar.speed - 5.5) < 0.01);
+    roomA.send('vehicle_mount', {}); // Dismount & persist
+    await delay(100);
+    assert.equal(roomA.state.vehicles.get(spawnedCar.id)?.driverSessionId, '');
+    assert.ok(
+      aliceXpSyncs.some((x) => x.level === 7 && x.experience >= 48),
+      'Mob kill must immediately sync server-awarded XP via xp_sync'
+    );
+    // Park Alice well outside initial pack aggro radius while 9e regression tests run so idle mob attacks do not interfere with section 10 restart checks
+    roomA.send('move', { x: 240, y: 42, z: 240, yaw: 0, pitch: 0, isMoving: false });
+    await delay(60);
+
+    // 9e) Phase 1 Regression Tests: Container concurrency, container destruction, single explosion damage, ranged/trident kills & XP protection
+    const regClient1 = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const regClient2 = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const regRoom1 = await regClient1.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'RegOne',
+      playerKey: 'smoke_reg_001',
+    });
+    const regRoom2 = await regClient2.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'RegTwo',
+      playerKey: 'smoke_reg_002',
+    });
+
+    const reg1Containers: SmokeContainerState[] = [];
+    const reg2Containers: SmokeContainerState[] = [];
+    const reg1Closed: { x: number; y: number; z: number; reason?: string }[] = [];
+    const reg2Closed: { x: number; y: number; z: number; reason?: string }[] = [];
+    const reg1Invs: { inventoryJson: string; ackedClientInvSeq?: number }[] = [];
+    const reg2Invs: { inventoryJson: string; ackedClientInvSeq?: number }[] = [];
+    const reg1XpSyncs: { level: number; experience: number }[] = [];
+    const regBossDefeats: { bossType: string; killerName: string }[] = [];
+    const regMobHits: { mobId: string; attackerSessionId: string; killed: boolean }[] = [];
+
+    regRoom1.onMessage('container_state', (c: SmokeContainerState) => reg1Containers.push(c));
+    regRoom2.onMessage('container_state', (c: SmokeContainerState) => reg2Containers.push(c));
+    regRoom1.onMessage('container_closed', (c: { x: number; y: number; z: number; reason?: string }) => reg1Closed.push(c));
+    regRoom2.onMessage('container_closed', (c: { x: number; y: number; z: number; reason?: string }) => reg2Closed.push(c));
+    regRoom1.onMessage('inventory_sync', (m: { inventoryJson: string; ackedClientInvSeq?: number }) => reg1Invs.push(m));
+    regRoom2.onMessage('inventory_sync', (m: { inventoryJson: string; ackedClientInvSeq?: number }) => reg2Invs.push(m));
+    regRoom1.onMessage('xp_sync', (x: { level: number; experience: number }) => reg1XpSyncs.push(x));
+    regRoom1.onMessage('boss_defeated', (b: { bossType: string; killerName: string }) => regBossDefeats.push(b));
+    regRoom1.onMessage('mob_hit', (h: { mobId: string; attackerSessionId: string; killed: boolean }) => regMobHits.push(h));
+
+    regRoom1.send('move', { x: 60, y: 42, z: 62, yaw: 0, pitch: 0, isMoving: false, heldItem: 'bow' });
+    regRoom2.send('move', { x: 61, y: 42, z: 62, yaw: 0, pitch: 0, isMoving: false, heldItem: 'lightning_trident' });
+    await delay(100);
+
+    // Seed inventories for atomic concurrent container checks
+    const reg1SeedInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
+    reg1SeedInv[0] = { id: 'diamond', count: 10 };
+    reg1SeedInv[1] = { id: 'iron_ore', count: 4 };
+    reg1SeedInv[2] = { id: 'coal', count: 2 };
+    reg1SeedInv[5] = { id: 'emerald', count: 3 };
+    regRoom1.send('save_player_state', {
+      clientInvSeq: 4,
+      inventoryJson: JSON.stringify(reg1SeedInv),
+    });
+
+    const reg2SeedInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
+    reg2SeedInv[0] = { id: 'diamond', count: 6 };
+    reg2SeedInv[5] = { id: 'gold_ingot', count: 4 };
+    regRoom2.send('save_player_state', {
+      clientInvSeq: 2,
+      inventoryJson: JSON.stringify(reg2SeedInv),
+    });
+    await delay(100);
+
+    // Place shared chest & furnace and run concurrent atomic container actions
+    regRoom1.send('block_update', { x: 60, y: 42, z: 60, type: BlockType.CHEST });
+    regRoom1.send('block_update', { x: 61, y: 42, z: 60, type: BlockType.FURNACE });
+    await delay(100);
+
+    regRoom1.send('container_open', { x: 60, y: 42, z: 60, kind: 'chest' });
+    regRoom2.send('container_open', { x: 60, y: 42, z: 60, kind: 'chest' });
+    await delay(100);
+
+    // Concurrent deposits + slot move + swap
+    regRoom1.send('container_action', { x: 60, y: 42, z: 60, action: 'chest_deposit', slotIndex: 0 });
+    regRoom2.send('container_action', { x: 60, y: 42, z: 60, action: 'chest_deposit', slotIndex: 0 });
+    regRoom1.send('container_action', { x: 60, y: 42, z: 60, action: 'chest_move', fromIndex: 0, slotIndex: 1 });
+    regRoom2.send('container_action', {
+      x: 60,
+      y: 42,
+      z: 60,
+      action: 'chest_swap_with_inv',
+      slotIndex: 5,
+      chestSlotIndex: 1,
+    });
+    await delay(160);
+
+    const latestReg1Inv = reg1Invs.length > 0 ? (JSON.parse(reg1Invs[reg1Invs.length - 1].inventoryJson) as ({ id: string; count: number } | null)[]) : reg1SeedInv as ({ id: string; count: number } | null)[];
+    const latestReg2Inv = reg2Invs.length > 0 ? (JSON.parse(reg2Invs[reg2Invs.length - 1].inventoryJson) as ({ id: string; count: number } | null)[]) : reg2SeedInv as ({ id: string; count: number } | null)[];
+    const latestChestState = reg1Containers.filter((c) => c.x === 60 && c.y === 42 && c.z === 60).pop();
+    const countItem = (arr: ({ id: string; count: number } | null)[] | undefined, id: string) =>
+      (arr || []).reduce((acc, s) => (s && s.id === id ? acc + s.count : acc), 0);
+    const totalDiamonds =
+      countItem(latestReg1Inv, 'diamond') +
+      countItem(latestReg2Inv, 'diamond') +
+      countItem(latestChestState?.slots, 'diamond');
+    assert.equal(totalDiamonds, 16, 'Concurrent atomic chest operations must conserve all 16 diamonds');
+    assert.equal(
+      reg1Invs[reg1Invs.length - 1]?.ackedClientInvSeq,
+      4,
+      'inventory_sync must carry ackedClientInvSeq to prevent stale client rejection'
+    );
+
+    // Atomic furnace insert + take conservation (test input then fuel so 400ms smelt tick cannot consume fuel mid-check)
+    regRoom1.send('container_open', { x: 61, y: 42, z: 60, kind: 'furnace' });
+    await delay(80);
+    regRoom1.send('container_action', { x: 61, y: 42, z: 60, action: 'furnace_insert', slotIndex: 1, targetSlot: 'input' });
+    regRoom1.send('container_action', { x: 61, y: 42, z: 60, action: 'furnace_take', targetSlot: 'input' });
+    regRoom1.send('container_action', { x: 61, y: 42, z: 60, action: 'furnace_insert', slotIndex: 2, targetSlot: 'fuel' });
+    regRoom1.send('container_action', { x: 61, y: 42, z: 60, action: 'furnace_take', targetSlot: 'fuel' });
+    await delay(120);
+    const postFurnaceInv = JSON.parse(reg1Invs[reg1Invs.length - 1].inventoryJson) as ({ id: string; count: number } | null)[];
+    assert.equal(countItem(postFurnaceInv, 'iron_ore'), 4, 'furnace_take must return all iron_ore cleanly');
+    assert.equal(countItem(postFurnaceInv, 'coal'), 2, 'furnace_take must return all coal cleanly');
+    regRoom1.send('container_close', { x: 61, y: 42, z: 60 });
+
+    // Container destruction cleanup -> emits container_closed, spawns drops, rejects subsequent actions
+    reg1Closed.length = 0;
+    reg2Closed.length = 0;
+    const dropsBeforeBreakChest = regRoom1.state.itemDrops.size;
+    regRoom1.send('block_update', { x: 60, y: 42, z: 60, type: BlockType.AIR });
+    await delay(140);
+    assert.ok(
+      reg1Closed.some((c) => c.x === 60 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'Container breaker/viewer must receive container_closed'
+    );
+    assert.ok(
+      reg2Closed.some((c) => c.x === 60 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'Remote container viewer must receive container_closed when chest is destroyed'
+    );
+    assert.ok(regRoom1.state.itemDrops.size > dropsBeforeBreakChest, 'Destroyed chest must drop contained items');
+
+    const reg2InvsBeforeDestroyedClick = reg2Invs.length;
+    reg2Closed.length = 0;
+    regRoom2.send('container_action', { x: 60, y: 42, z: 60, action: 'chest_click', slotIndex: 0 });
+    await delay(100);
+    assert.equal(reg2Invs.length, reg2InvsBeforeDestroyedClick, 'Destroyed container action must not grant phantom items');
+    assert.ok(
+      reg2Closed.some((c) => c.x === 60 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'Action on destroyed container must respond with container_closed'
+    );
+
+    // WorldEdit container destruction (both AIR 'clear' and non-AIR 'fill' overwrite)
+    regRoom1.send('block_update', { x: 63, y: 42, z: 60, type: BlockType.CHEST });
+    regRoom1.send('block_update', { x: 64, y: 42, z: 60, type: BlockType.FURNACE });
+    await delay(100);
+    regRoom1.send('container_open', { x: 63, y: 42, z: 60, kind: 'chest' });
+    regRoom2.send('container_open', { x: 63, y: 42, z: 60, kind: 'chest' });
+    regRoom2.send('container_open', { x: 64, y: 42, z: 60, kind: 'furnace' });
+    await delay(100);
+    regRoom1.send('container_action', { x: 63, y: 42, z: 60, action: 'chest_deposit', slotIndex: 5 });
+    regRoom1.send('container_action', { x: 64, y: 42, z: 60, action: 'furnace_insert', slotIndex: 1, targetSlot: 'fuel' });
+    await delay(100);
+
+    reg1Closed.length = 0;
+    reg2Closed.length = 0;
+    const dropsBeforeWorldEditContainers = regRoom1.state.itemDrops.size;
+    roomAdminZero.send('worldedit', {
+      action: 'clear',
+      pos1: { x: 63, y: 42, z: 60 },
+      pos2: { x: 63, y: 42, z: 60 },
+    });
+    roomAdminZero.send('worldedit', {
+      action: 'fill',
+      pos1: { x: 64, y: 42, z: 60 },
+      pos2: { x: 64, y: 42, z: 60 },
+      blockType: BlockType.STONE,
+    });
+    await delay(160);
+    assert.ok(
+      reg2Closed.some((c) => c.x === 63 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'WorldEdit clear over chest must close all viewer modals'
+    );
+    assert.ok(
+      reg2Closed.some((c) => c.x === 64 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'WorldEdit non-AIR fill over furnace must close all viewer modals'
+    );
+    assert.ok(
+      regRoom1.state.itemDrops.size >= dropsBeforeWorldEditContainers + 2,
+      'WorldEdit container destruction must drop stored contents into the world'
+    );
+    reg2Closed.length = 0;
+    regRoom2.send('container_action', { x: 64, y: 42, z: 60, action: 'furnace_take', targetSlot: 'fuel' });
+    await delay(100);
+    assert.ok(
+      reg2Closed.some((c) => c.x === 64 && c.y === 42 && c.z === 60 && c.reason === 'destroyed'),
+      'Obsolete WorldEdit-overwritten container must remain deleted'
+    );
+
+    // Single explosion damage verification (both TNT blast and explosive fireball projectile)
+    roomAdminZero.send('admin_mode', { gameMode: 'survival', isFlying: false });
+    roomAdminZero.send('pve_health', { kind: 'heal', amount: 16, cause: 'golden_apple' });
+    regRoom1.send('move', { x: 82, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'tnt' });
+    roomAdminZero.send('move', { x: 81, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'wooden_sword' });
+    await delay(100);
+    regRoom1.send('block_update', { x: 80, y: 42, z: 80, type: BlockType.TNT });
+    await delay(80);
+    pvpHits.length = 0;
+    aliceTntExplosions = [];
+    regRoom1.send('tnt_ignite', { x: 80, y: 42, z: 80 });
+    await delay(2750);
+    const adminTntHits = pvpHits.filter((h) => h.targetSessionId === roomAdminZero.sessionId && h.weaponId === 'explosion');
+    assert.equal(adminTntHits.length, 1, 'TNT explosion must deal single authoritative hit per victim');
+
+    // Direct explosive fireball hit must also deal exactly 1 explosion hit (no double hit)
+    if (roomA.state.players.get(roomAdminZero.sessionId)?.isDead) {
+      roomAdminZero.send('pvp_respawn');
+      await delay(100);
+    } else {
+      roomAdminZero.send('pve_health', { kind: 'heal', amount: 16, cause: 'golden_apple' });
+    }
+    roomAdminZero.send('move', { x: 86, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'wooden_sword' });
+    regRoom1.send('move', { x: 84, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'fire_staff' });
+    await delay(120);
+    pvpHits.length = 0;
+    regRoom1.send('projectile_fire', { kind: 'player_fireball', ox: 84, oy: 42.9, oz: 80, dx: 1, dy: 0, dz: 0 });
+    await delay(450);
+    const adminFireballHits = pvpHits.filter((h) => h.targetSessionId === roomAdminZero.sessionId);
+    assert.equal(adminFireballHits.length, 1, 'Direct explosive fireball hit must deal exactly 1 explosion hit (no double damage)');
+
+    // Ranged arrow mob kill -> broadcasts mob_hit(killed=true) + xp_sync + XP downgrade protection
+    roomAdminZero.send('admin_mode', { gameMode: 'creative', isFlying: true });
+    roomAdminZero.send('spawn_mob', { type: 'chicken', x: 70, y: 42, z: 70 });
+    await delay(140);
+    let targetChicken: SmokeMobState | undefined;
+    regRoom1.state.mobs.forEach((m) => {
+      if (m.type === 'chicken' && Math.hypot(m.x - 70, m.z - 70) < 3) targetChicken = m;
+    });
+    assert.ok(targetChicken, 'Spawned chicken must exist');
+    regRoom1.send('move', { x: targetChicken.x - 1.5, y: targetChicken.y, z: targetChicken.z, yaw: 0, pitch: 0, isMoving: false, heldItem: 'bow' });
+    await delay(300);
+    regMobHits.length = 0;
+    reg1XpSyncs.length = 0;
+    regRoom1.send('projectile_fire', {
+      kind: 'arrow',
+      ox: targetChicken.x - 1.5,
+      oy: targetChicken.y + 1.0,
+      oz: targetChicken.z,
+      dx: 1,
+      dy: 0,
+      dz: 0,
+    });
+    await delay(450);
+    const chickenKillHits = regMobHits.filter((h) => h.mobId === targetChicken!.id && h.killed);
+    assert.equal(chickenKillHits.length, 1, 'Arrow kill must emit exactly 1 mob_hit killed=true');
+    assert.ok(reg1XpSyncs.some((x) => x.experience >= 3), 'Ranged arrow kill must emit xp_sync');
+
+    // Attempt stale XP downgrade via save_player_state -> must NOT overwrite server-awarded XP
+    regRoom1.send('save_player_state', { level: 1, experience: 0 });
+    await delay(100);
+    await regRoom1.leave();
+    const regRejoinClient = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const regRoom1Rejoined = await regRejoinClient.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'RegOne',
+      playerKey: 'smoke_reg_001',
+    });
+    let reg1RejoinedWelcome: WelcomePayload | null = null;
+    regRoom1Rejoined.onMessage('welcome', (w: WelcomePayload) => {
+      reg1RejoinedWelcome = w;
+    });
+    regRoom1Rejoined.send('request_welcome');
+    await delay(120);
+    assert.ok(
+      reg1RejoinedWelcome && ((reg1RejoinedWelcome as WelcomePayload).experience ?? 0) >= 3,
+      'Stale save_player_state must never downgrade server-awarded XP'
+    );
+
+    // Boss kill via trident_strike -> single boss_defeated & mob_hit(killed=true)
+    roomAdminZero.send('spawn_mob', { type: 'warden', x: 75, y: 42, z: 75 });
+    await delay(140);
+    let spawnedWarden: SmokeMobState | undefined;
+    regRoom1Rejoined.state.mobs.forEach((m) => {
+      if (m.type === 'warden' && Math.hypot(m.x - 75, m.z - 75) < 4) spawnedWarden = m;
+    });
+    assert.ok(spawnedWarden, 'Spawned warden boss must exist');
+    assert.equal(spawnedWarden.maxHealth, 260, 'Warden boss maxHealth must match singleplayer (260 HP)');
+    regRoom1Rejoined.send('move', {
+      x: spawnedWarden.x + 2.8,
+      y: spawnedWarden.y,
+      z: spawnedWarden.z,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'lightning_trident',
+    });
+    roomAdminZero.send('move', {
+      x: spawnedWarden.x - 2.8,
+      y: spawnedWarden.y,
+      z: spawnedWarden.z,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'lightning_trident',
+    });
+    await delay(550);
+    // Bring warden down from 260 HP to 8 HP using 7 rounds * 2 lightning_trident crits (36*7=252), then finish with trident_strike (14)
+    for (let i = 0; i < 7; i++) {
+      regRoom1Rejoined.send('mob_attack', { mobId: spawnedWarden.id, isCrit: true });
+      roomAdminZero.send('mob_attack', { mobId: spawnedWarden.id, isCrit: true });
+      await delay(540);
+    }
+    await delay(140);
+
+    regBossDefeats.length = 0;
+    const wardenKilledHits: { mobId: string; killed: boolean }[] = [];
+    regRoom1Rejoined.onMessage('mob_hit', (h: { mobId: string; killed: boolean }) => {
+      if (h.mobId === spawnedWarden!.id && h.killed) wardenKilledHits.push(h);
+    });
+    const wardenBossDefs: { bossType: string; killerName: string }[] = [];
+    regRoom1Rejoined.onMessage('boss_defeated', (b: { bossType: string; killerName: string }) => wardenBossDefs.push(b));
+
+    regRoom1Rejoined.send('trident_strike', {
+      tx: spawnedWarden.x,
+      ty: spawnedWarden.y,
+      tz: spawnedWarden.z,
+    });
+    await delay(200);
+    assert.equal(wardenKilledHits.length, 1, 'trident_strike boss kill must broadcast exactly 1 mob_hit(killed=true)');
+    assert.equal(wardenBossDefs.length, 1, 'trident_strike boss kill must broadcast exactly 1 boss_defeated');
+    assert.equal(wardenBossDefs[0].bossType, 'warden');
+
+    // 9f) Phase 2 Parity & Sync Tests: Mob explosion splash vs direct-hit exclusion, fluid queue, vehicle teleport reject, oxygen/seq welcome, Wither/Golem
+    // Direct explosive fireball hit on Cow + Splash damage on nearby Chicken (Cow gets 1 hit, Chicken gets splash hit)
+    roomAdminZero.send('spawn_mob', { type: 'cow', x: 140, y: 42, z: 140 });
+    roomAdminZero.send('spawn_mob', { type: 'chicken', x: 142, y: 42, z: 140 });
+    await delay(140);
+    let fbCow: SmokeMobState | undefined;
+    let fbChicken: SmokeMobState | undefined;
+    regRoom1Rejoined.state.mobs.forEach((m) => {
+      if (m.type === 'cow' && Math.hypot(m.x - 140, m.z - 140) < 3) fbCow = m;
+      if (m.type === 'chicken' && Math.hypot(m.x - 142, m.z - 140) < 3) fbChicken = m;
+    });
+    assert.ok(fbCow && fbChicken, 'Fireball splash test mobs must spawn');
+    const fbMobHits: { mobId: string; damage: number; killed: boolean }[] = [];
+    regRoom1Rejoined.onMessage('mob_hit', (h: { mobId: string; damage: number; killed: boolean }) => {
+      if (h.mobId === fbCow!.id || h.mobId === fbChicken!.id) fbMobHits.push(h);
+    });
+    regRoom1Rejoined.send('move', {
+      x: fbCow.x - 2.2,
+      y: fbCow.y,
+      z: fbCow.z,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      heldItem: 'fire_staff',
+    });
+    await delay(100);
+    regRoom1Rejoined.send('projectile_fire', {
+      kind: 'player_fireball',
+      ox: fbCow.x - 2.2,
+      oy: fbCow.y + 0.9,
+      oz: fbCow.z,
+      dx: 1,
+      dy: 0,
+      dz: 0,
+    });
+    await delay(420);
+    const directCowHits = fbMobHits.filter((h) => h.mobId === fbCow!.id);
+    const splashChickenHits = fbMobHits.filter((h) => h.mobId === fbChicken!.id);
+    assert.equal(directCowHits.length, 1, 'Direct fireball hit on mob must apply exactly 1 hit (no direct+splash double damage)');
+    assert.ok(splashChickenHits.length >= 1, 'Nearby mob within fireball explosion radius must take splash damage');
+
+    // Fluid queue non-blocking check: LAVA + WATER placed together -> WATER still spreads promptly across ticks
+    const fluidBatches: BlockDelta[] = [];
+    roomAdminZero.onMessage('block_batch', (b: BlockBatchBroadcast) => {
+      if (b.source === 'fluid') fluidBatches.push(...b.changes);
+    });
+    roomAdminZero.send('move', { x: 160, y: 45, z: 160, yaw: 0, pitch: 0, isMoving: false });
+    await delay(80);
+    roomAdminZero.send('block_batch', {
+      source: 'worldedit',
+      changes: [
+        { x: 160, y: 44, z: 160, type: BlockType.STONE },
+        { x: 161, y: 44, z: 160, type: BlockType.STONE },
+        { x: 162, y: 44, z: 160, type: BlockType.STONE },
+        { x: 163, y: 44, z: 160, type: BlockType.STONE },
+        { x: 160, y: 45, z: 160, type: BlockType.LAVA },
+        { x: 162, y: 45, z: 160, type: BlockType.WATER },
+      ],
+    });
+    await delay(950);
+    assert.ok(
+      fluidBatches.some((c) => c.type === BlockType.WATER && Math.abs(c.x - 162) <= 2 && Math.abs(c.z - 160) <= 2),
+      'Water must continue flowing even while Lava is queued in ServerSimulation fluidQueue'
+    );
+
+    // Wither 300 HP & Iron Golem 120 HP targeting hostile Zombie
+    roomAdminZero.send('spawn_mob', { type: 'wither', x: 180, y: 46, z: 180 });
+    roomAdminZero.send('spawn_mob', { type: 'iron_golem', x: 185, y: 42, z: 185 });
+    roomAdminZero.send('spawn_mob', { type: 'zombie', x: 186.2, y: 42, z: 185 });
+    await delay(200);
+    let witherMob: SmokeMobState | undefined;
+    let golemMob: SmokeMobState | undefined;
+    let zombieMob: SmokeMobState | undefined;
+    roomAdminZero.state.mobs.forEach((m) => {
+      if (m.type === 'wither' && Math.hypot(m.x - 180, m.z - 180) < 5) witherMob = m;
+      if (m.type === 'iron_golem' && Math.hypot(m.x - 185, m.z - 185) < 5) golemMob = m;
+      if (m.type === 'zombie' && Math.hypot(m.x - 186.2, m.z - 185) < 5) zombieMob = m;
+    });
+    assert.equal(witherMob?.maxHealth, 300, 'Wither maxHealth must match singleplayer (300 HP)');
+    assert.equal(golemMob?.maxHealth, 120, 'Iron Golem maxHealth must match singleplayer (120 HP)');
+    const zombieInitialHp = zombieMob?.health ?? 20;
+    await delay(950);
+    const zombieAfterGolem = zombieMob ? roomAdminZero.state.mobs.get(zombieMob.id) : undefined;
+    assert.ok(
+      !zombieAfterGolem || zombieAfterGolem.health < zombieInitialHp,
+      'Iron Golem must actively attack nearby hostile mobs on server simulation'
+    );
+
+    // Vehicle teleport guard (stepDist > 12 rejected)
+    if (spawnedCar) {
+      regRoom1Rejoined.send('move', {
+        x: spawnedCar.x,
+        y: spawnedCar.y,
+        z: spawnedCar.z,
+        yaw: 0,
+        pitch: 0,
+        isMoving: false,
+      });
+      await delay(80);
+      regRoom1Rejoined.send('vehicle_mount', { vehicleId: spawnedCar.id });
+      await delay(80);
+      const validX = roomAdminZero.state.vehicles.get(spawnedCar.id)?.x ?? spawnedCar.x;
+      regRoom1Rejoined.send('vehicle_update', {
+        vehicleId: spawnedCar.id,
+        x: validX + 45,
+        y: spawnedCar.y,
+        z: spawnedCar.z,
+        yaw: 0,
+        speed: 10,
+      });
+      await delay(100);
+      const afterTeleportVeh = roomAdminZero.state.vehicles.get(spawnedCar.id);
+      assert.ok(
+        afterTeleportVeh && Math.abs(afterTeleportVeh.x - validX) < 1,
+        'Excessive vehicle_update teleport step (>12m) must be rejected by server'
+      );
+      regRoom1Rejoined.send('vehicle_mount', {});
+      await delay(80);
+    }
+
+    // Oxygen + ackedClientInvSeq persistence in welcome
+    regRoom1Rejoined.send('save_player_state', { oxygen: 11, clientInvSeq: 9 });
+    await delay(100);
+    await regRoom1Rejoined.leave();
+    const oxVerifyClient = new Client(`http://127.0.0.1:${TEST_PORT}`);
+    const oxRoom = await oxVerifyClient.joinOrCreate<SmokeWorldState>('global_world', {
+      nickname: 'RegOne',
+      playerKey: 'smoke_reg_001',
+    });
+    let oxWelcome: WelcomePayload | null = null;
+    oxRoom.onMessage('welcome', (w: WelcomePayload) => {
+      oxWelcome = w;
+    });
+    oxRoom.send('request_welcome');
+    await delay(120);
+    const resolvedOxWelcome = oxWelcome as WelcomePayload | null;
+    assert.equal(resolvedOxWelcome?.oxygen, 11, 'Welcome payload must restore persisted oxygen');
+    assert.equal(resolvedOxWelcome?.ackedClientInvSeq, 9, 'Welcome payload must include last ackedClientInvSeq');
+    await oxRoom.leave();
+
+    await regRoom2.leave();
+    await delay(100);
+    console.log('   ✓ Phase 1 regressions verified (container concurrency/cleanup, single explosion hit, ranged/trident boss kills, XP protection).');
+
+    await roomAdminZero.leave();
+    await delay(100);
+    console.log('   ✓ Shared weather, chests, furnaces, mobs, item drops, ender pearl, and vehicles verified.');
+
+    // 10) Player state saving (health, hunger, armor, xp/level, waypoints, advancements, 36-slot inventoryJson)
+    const persistedWaypoints = JSON.stringify([{ name: 'Base', x: 10, y: 42, z: 10 }]);
+    const persistedAdvancements = JSON.stringify(['stone_age', 'iron_tools']);
+    roomA.send('pve_health', { kind: 'heal', amount: 16, cause: 'golden_apple' });
+    roomA.send('move', { x: 10, y: 42, z: 10, yaw: 0, pitch: 0, isMoving: false });
+    await delay(80);
+    roomA.send('save_player_state', {
+      health: 14,
+      hunger: 17,
+      armor: 12,
+      level: 7,
+      experience: 45,
+      inventoryJson: serializedTestInv,
+      waypointsJson: persistedWaypoints,
+      advancementsJson: persistedAdvancements,
     });
     await delay(120);
 
@@ -765,10 +1651,41 @@ async function run(): Promise<void> {
     assert.equal(Math.round(restartedWelcome.spawn.z), 10);
     assert.equal(restartedWelcome.health, 14, 'Persisted health must survive server restart');
     assert.equal(restartedWelcome.hunger, 17, 'Persisted hunger must survive server restart');
-    assert.equal(restartedWelcome.kills, 1, 'Persisted PvP kills must survive server restart');
+    assert.equal(restartedWelcome.armor, 12, 'Persisted armor must survive server restart');
+    assert.equal(restartedWelcome.level, 7, 'Persisted level must survive server restart');
+    assert.ok((restartedWelcome.experience ?? 0) >= 48, 'Stale save_player_state (45) must not downgrade pig-kill XP (48)');
+    assert.equal(restartedWelcome.weather, 'rain', 'Persisted global weather must survive server restart');
+    assert.equal(restartedWelcome.waypointsJson, persistedWaypoints, 'Persisted waypointsJson must survive restart');
+    assert.equal(
+      restartedWelcome.advancementsJson,
+      persistedAdvancements,
+      'Persisted advancementsJson must survive restart'
+    );
+    assert.equal(restartedWelcome.kills, 2, 'Persisted PvP kills must survive server restart');
     assert.equal(restartedWelcome.deaths, 0, 'Persisted PvP deaths must survive server restart');
     assert.equal(restartedWelcome.inventoryJson, serializedTestInv, 'Persisted inventoryJson must survive server restart');
     assert.ok(restartedWelcome.modifiedBlockCount >= 140);
+
+    // Verify persistent mobs, vehicles, and containers survived restart
+    let hasPersistedCow = false;
+    roomA2.state.mobs.forEach((m) => {
+      if (m.type === 'cow') hasPersistedCow = true;
+    });
+    assert.equal(hasPersistedCow, true, 'Persisted mobs must survive server restart');
+
+    let hasPersistedCar = false;
+    roomA2.state.vehicles.forEach((v) => {
+      if (v.type === 'car' && Math.abs(v.x - 16.5) < 0.01) hasPersistedCar = true;
+    });
+    assert.equal(hasPersistedCar, true, 'Persisted vehicle coordinates must survive server restart');
+
+    let restartedContainer: SmokeContainerState | null = null;
+    roomA2.onMessage('container_state', (c: SmokeContainerState) => {
+      restartedContainer = c;
+    });
+    roomA2.send('container_open', { x: 12, y: 42, z: 10, kind: 'furnace' });
+    await delay(120);
+    assert.ok(restartedContainer && (restartedContainer as SmokeContainerState).kind === 'furnace', 'Persisted container metadata must survive server restart');
 
     roomA2.send('request_chunk_mods', {
       chunks: [
@@ -806,7 +1723,7 @@ async function run(): Promise<void> {
       restartedChat.some((m: ChatBroadcast) => m.senderName === 'AdminBob' && m.role === 'admin' && m.message.length === 200),
       'Persisted admin chat history (<= 200 chars) must survive server restart'
     );
-    console.log('   ✓ SQLite persistence verified across restart (blocks, vitals, inventory, chat history).');
+    console.log('   ✓ SQLite persistence verified across restart (blocks, vitals, inventory, mobs, vehicles, weather, chat history).');
 
     await roomA2.leave();
     await server.shutdown();

@@ -160,6 +160,17 @@ export type WeatherType = 'clear' | 'rain' | 'thunder' | 'snow' | 'fog';
 
 export type SeasonType = 'spring' | 'summer' | 'autumn' | 'winter';
 
+export type VehicleType = 'car' | 'bike' | 'boat';
+
+export type ProjectileKind =
+  | 'arrow'
+  | 'mob_arrow'
+  | 'player_fireball'
+  | 'dragon_fireball'
+  | 'wither_skull'
+  | 'sonic_boom'
+  | 'ender_pearl';
+
 export interface PlayerStats {
   health: number;
   maxHealth: number;
@@ -317,7 +328,7 @@ export interface BlockChange {
 
 export interface GameSettings {
   fov: number;
-  renderDistance: number; // in chunks
+  renderDistance: number;
   graphicsPreset: 'low' | 'medium' | 'high' | 'ultra' | 'cinematic';
   soundVolume: number;
   musicVolume: number;
@@ -355,6 +366,11 @@ export interface RemotePlayerState {
   isSneaking: boolean;
   isMining: boolean;
   isFlying: boolean;
+  isSprinting?: boolean;
+  isDashing?: boolean;
+  isSwimming?: boolean;
+  isBlocking?: boolean;
+  isOverdrive?: boolean;
   hasArmor: boolean;
   hasHelmet: boolean;
   heldItem: string;
@@ -363,6 +379,69 @@ export interface RemotePlayerState {
   deaths: number;
   isDead: boolean;
   isSpawnProtected: boolean;
+}
+
+export interface RemoteMobState {
+  id: string;
+  type: MobType;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  health: number;
+  maxHealth: number;
+  isHostile: boolean;
+  hurtSeq: number;
+}
+
+export interface RemoteProjectileState {
+  id: string;
+  kind: ProjectileKind;
+  ownerSessionId: string;
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+export interface RemoteItemDropState {
+  id: string;
+  itemId: string;
+  count: number;
+  durability: number;
+  maxDurability: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface RemoteVehicleState {
+  id: string;
+  type: VehicleType;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  driverSessionId: string;
+}
+
+export interface ContainerStateInbound {
+  x: number;
+  y: number;
+  z: number;
+  kind: 'chest' | 'furnace';
+  slots: (ItemStack | null)[];
+  burnTime?: number;
+  maxBurnTime?: number;
+  cookTime?: number;
+  maxCookTime?: number;
 }
 
 export interface MoveOutboundPayload {
@@ -375,6 +454,12 @@ export interface MoveOutboundPayload {
   isSneaking: boolean;
   isMining: boolean;
   isFlying: boolean;
+  isSprinting?: boolean;
+  isDashing?: boolean;
+  isSwimming?: boolean;
+  isBlocking?: boolean;
+  oxygen?: number;
+  armor?: number;
   heldItem: string;
   hasArmor: boolean;
   hasHelmet: boolean;
@@ -385,6 +470,7 @@ export interface WelcomeSnapshot {
   roomId: string;
   worldSeed: number;
   timeOfDay: number;
+  weather?: WeatherType;
   role: PlayerRole;
   gameMode: GameMode;
   isFlying: boolean;
@@ -397,11 +483,18 @@ export interface WelcomeSnapshot {
   };
   health: number;
   hunger: number;
+  oxygen?: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
   kills?: number;
   deaths?: number;
   isDead?: boolean;
   spawnProtectionMs?: number;
+  ackedClientInvSeq?: number;
   inventoryJson: string | null;
+  waypointsJson?: string | null;
+  advancementsJson?: string | null;
   modifiedBlockCount?: number;
 }
 
@@ -462,6 +555,7 @@ export interface PvpHitInboundPayload {
   newHealth: number;
   maxHealth: number;
   isCrit: boolean;
+  blocked?: boolean;
   knockbackX: number;
   knockbackZ: number;
   timestamp: number;
@@ -490,6 +584,53 @@ export interface PvpRespawnInboundPayload {
   z: number;
   spawnProtectionMs: number;
   timestamp: number;
+}
+
+export interface LightningFxInboundPayload {
+  tx: number;
+  ty: number;
+  tz: number;
+  actorSessionId?: string;
+}
+
+export interface PlayerFxInboundPayload {
+  sessionId: string;
+  kind: 'dash' | 'grapple' | 'overdrive' | 'eat';
+  x: number;
+  y: number;
+  z: number;
+  tx?: number;
+  ty?: number;
+  tz?: number;
+}
+
+export interface MobHitInboundPayload {
+  mobId: string;
+  mobType?: MobType;
+  attackerSessionId: string;
+  damage: number;
+  killed: boolean;
+  newHealth: number;
+}
+
+export interface BossDefeatedInboundPayload {
+  bossType: MobType;
+  killerName: string;
+  dropItem?: string;
+}
+
+export interface ItemPickupInboundPayload {
+  itemId: string;
+  count: number;
+  durability?: number;
+  maxDurability?: number;
+}
+
+export interface ContainerClosedInboundPayload {
+  x: number;
+  y: number;
+  z: number;
+  reason?: string;
 }
 
 export interface KillFeedEntry {

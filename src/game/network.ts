@@ -10,20 +10,36 @@ import {
   BlockNetworkSource,
   BlockRejectInboundPayload,
   BlockType,
+  BossDefeatedInboundPayload,
   ChunkModsInboundPayload,
   ConnectionStatus,
+  ContainerClosedInboundPayload,
+  ContainerStateInbound,
   GameMode,
   GlobalChatMessage,
+  ItemPickupInboundPayload,
+  ItemStack,
+  LightningFxInboundPayload,
+  MobHitInboundPayload,
+  MobType,
   MoveOutboundPayload,
   NetworkBlockDelta,
   OnlinePlayerEntry,
+  PlayerFxInboundPayload,
   PlayerRole,
+  ProjectileKind,
   PvpDeathInboundPayload,
   PvpHitInboundPayload,
   PvpRespawnInboundPayload,
+  RemoteItemDropState,
+  RemoteMobState,
   RemotePlayerState,
+  RemoteProjectileState,
+  RemoteVehicleState,
   TntExplodeInboundPayload,
   TntPrimedInboundPayload,
+  VehicleType,
+  WeatherType,
   WelcomeSnapshot,
 } from './types';
 
@@ -53,14 +69,74 @@ interface ServerPlayerSchemaLike {
   isSneaking: boolean;
   isMining: boolean;
   isFlying: boolean;
+  isSprinting?: boolean;
+  isDashing?: boolean;
+  isSwimming?: boolean;
+  isBlocking?: boolean;
+  isOverdrive?: boolean;
   hasArmor: boolean;
   hasHelmet: boolean;
   heldItem: string;
   health?: number;
+  oxygen?: number;
+  armor?: number;
+  level?: number;
+  experience?: number;
   kills?: number;
   deaths?: number;
   isDead?: boolean;
   isSpawnProtected?: boolean;
+}
+
+interface ServerMobSchemaLike {
+  id: string;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  health: number;
+  maxHealth: number;
+  isHostile: boolean;
+  hurtSeq: number;
+}
+
+interface ServerProjectileSchemaLike {
+  id: string;
+  kind: string;
+  ownerSessionId: string;
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+interface ServerItemDropSchemaLike {
+  id: string;
+  itemId: string;
+  count: number;
+  durability: number;
+  maxDurability: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface ServerVehicleSchemaLike {
+  id: string;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  driverSessionId: string;
 }
 
 interface ServerChatMessageSchemaLike {
@@ -74,8 +150,13 @@ interface ServerChatMessageSchemaLike {
 interface ServerWorldStateLike {
   worldSeed: number;
   timeOfDay: number;
+  weather?: string;
   onlineCount: number;
   players: Map<string, ServerPlayerSchemaLike>;
+  mobs?: Map<string, ServerMobSchemaLike>;
+  projectiles?: Map<string, ServerProjectileSchemaLike>;
+  itemDrops?: Map<string, ServerItemDropSchemaLike>;
+  vehicles?: Map<string, ServerVehicleSchemaLike>;
   chatMessages?: Iterable<ServerChatMessageSchemaLike>;
 }
 
@@ -91,6 +172,7 @@ export interface MultiplayerHandlers {
   onChatHistory?: (messages: GlobalChatMessage[]) => void;
   onChatMessage?: (message: GlobalChatMessage) => void;
   onTimeSync?: (timeOfDay: number) => void;
+  onWeatherSync?: (weather: WeatherType) => void;
   onReconnected?: (welcome: WelcomeSnapshot) => void;
   onBlockBatch?: (changes: NetworkBlockDelta[], source?: BlockNetworkSource) => void;
   onBlockRollback?: (changes: NetworkBlockDelta[], reason?: string) => void;
@@ -100,6 +182,28 @@ export interface MultiplayerHandlers {
   onPvpHit?: (payload: PvpHitInboundPayload) => void;
   onPvpDeath?: (payload: PvpDeathInboundPayload) => void;
   onPvpRespawn?: (payload: PvpRespawnInboundPayload) => void;
+  onMobAdd?: (mob: RemoteMobState) => void;
+  onMobUpdate?: (mob: RemoteMobState) => void;
+  onMobRemove?: (id: string) => void;
+  onProjectileAdd?: (proj: RemoteProjectileState) => void;
+  onProjectileUpdate?: (proj: RemoteProjectileState) => void;
+  onProjectileRemove?: (id: string) => void;
+  onItemDropAdd?: (drop: RemoteItemDropState) => void;
+  onItemDropUpdate?: (drop: RemoteItemDropState) => void;
+  onItemDropRemove?: (id: string) => void;
+  onVehicleAdd?: (vehicle: RemoteVehicleState) => void;
+  onVehicleUpdate?: (vehicle: RemoteVehicleState) => void;
+  onVehicleRemove?: (id: string) => void;
+  onContainerState?: (container: ContainerStateInbound) => void;
+  onContainerClosed?: (payload: ContainerClosedInboundPayload) => void;
+  onInventorySync?: (inventoryJson: string, ackedClientInvSeq?: number, reason?: string) => void;
+  onLocalProgressionSync?: (level: number, experience: number) => void;
+  onPlayerTeleport?: (x: number, y: number, z: number, cause?: string) => void;
+  onLightningFx?: (payload: LightningFxInboundPayload) => void;
+  onPlayerFx?: (payload: PlayerFxInboundPayload) => void;
+  onMobHit?: (payload: MobHitInboundPayload) => void;
+  onBossDefeated?: (payload: BossDefeatedInboundPayload) => void;
+  onItemPickup?: (payload: ItemPickupInboundPayload) => void;
 }
 
 function getOrCreatePlayerKey(): string {
@@ -260,8 +364,22 @@ export class MultiplayerClient {
   private lastSentMove: MoveOutboundPayload | null = null;
   private lastPlayerStateSentAt = 0;
   private lastSentPlayerStateSig = '';
+  private pendingPlayerStatePayload: {
+    health?: number;
+    hunger?: number;
+    oxygen?: number;
+    armor?: number;
+    level?: number;
+    experience?: number;
+    clientInvSeq?: number;
+    inventoryJson?: string;
+    waypointsJson?: string;
+    advancementsJson?: string;
+  } | null = null;
+  private pendingPlayerStateTimer: ReturnType<typeof setTimeout> | null = null;
   private detachCallbacks: (() => void)[] = [];
   private playerChangeDetachers = new Map<string, () => void>();
+  private entityChangeDetachers = new Map<string, () => void>();
   private welcomeWaiters: {
     resolve: (payload: WelcomeSnapshot) => void;
     reject: (err: Error) => void;
@@ -418,6 +536,7 @@ export class MultiplayerClient {
       }
     }
 
+    this.clearPendingPlayerStateTimer();
     this.requestedChunks.clear();
     this.pendingEdits.clear();
     this.lastAppliedSeq.clear();
@@ -659,7 +778,13 @@ export class MultiplayerClient {
         throw new Error(`Unexpected room "${room.roomId}" instead of "${PUBLIC_ROOM_ID}".`);
       }
 
-      // Fresh server room session: clear stale block seq & chunk caches so restarted server seq=1 is never skipped
+      // Fresh server room session: clear stale block seq & chunk caches; preserve pending player state across reconnects
+      if (!isReconnect) {
+        this.clearPendingPlayerStateTimer();
+      } else if (this.pendingPlayerStateTimer !== null) {
+        globalThis.clearTimeout(this.pendingPlayerStateTimer);
+        this.pendingPlayerStateTimer = null;
+      }
       this.room = room;
       this.localSessionId = room.sessionId;
       this.reconnectAttempts = 0;
@@ -667,6 +792,8 @@ export class MultiplayerClient {
       this.pendingEdits.clear();
       this.lastAppliedSeq.clear();
       this.lastSentMove = null;
+      this.lastSentPlayerStateSig = '';
+      this.lastPlayerStateSentAt = 0;
 
       // Short seat-token recovery for transient socket blips; full rejoin handles server restarts
       room.reconnection.enabled = true;
@@ -752,6 +879,22 @@ export class MultiplayerClient {
         this.handlers.onPlayerJoin?.(toRemoteSnapshot(sid, p));
       }
     });
+
+    if (state.weather) {
+      this.handlers.onWeatherSync?.(state.weather as WeatherType);
+    }
+    state.mobs?.forEach((m, id) => {
+      this.handlers.onMobAdd?.(toRemoteMob(id, m));
+    });
+    state.projectiles?.forEach((pr, id) => {
+      this.handlers.onProjectileAdd?.(toRemoteProjectile(id, pr));
+    });
+    state.itemDrops?.forEach((d, id) => {
+      this.handlers.onItemDropAdd?.(toRemoteItemDrop(id, d));
+    });
+    state.vehicles?.forEach((v, id) => {
+      this.handlers.onVehicleAdd?.(toRemoteVehicle(id, v));
+    });
   }
 
   private emitRosterSnapshot(room: Room<any, ServerWorldStateLike>): void {
@@ -761,10 +904,11 @@ export class MultiplayerClient {
 
     const roster: OnlinePlayerEntry[] = [];
     playersMap.forEach((p, sid) => {
+      const role: PlayerRole = p.role === 'admin' ? 'admin' : 'player';
       roster.push({
         sessionId: sid,
         nickname: p.nickname || 'Player',
-        role: p.role === 'admin' ? 'admin' : 'player',
+        role,
         gameMode: (p.gameMode as GameMode) || 'survival',
         isFlying: Boolean(p.isFlying),
         isLocal: sid === this.localSessionId,
@@ -772,7 +916,7 @@ export class MultiplayerClient {
         kills: typeof p.kills === 'number' && Number.isFinite(p.kills) ? p.kills : 0,
         deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
         isDead: Boolean(p.isDead),
-        isSpawnProtected: Boolean(p.isSpawnProtected),
+        isSpawnProtected: role === 'admin' ? false : Boolean(p.isSpawnProtected),
       });
     });
 
@@ -829,7 +973,11 @@ export class MultiplayerClient {
       const detachChange = $(player).onChange(() => {
         if (this.room !== room) return;
         this.emitRosterSnapshot(room);
-        if (sessionId !== this.localSessionId) {
+        if (sessionId === this.localSessionId) {
+          if (typeof player.level === 'number' && typeof player.experience === 'number') {
+            this.handlers.onLocalProgressionSync?.(player.level, player.experience);
+          }
+        } else {
           this.handlers.onPlayerUpdate?.(toRemoteSnapshot(sessionId, player));
         }
       });
@@ -875,6 +1023,104 @@ export class MultiplayerClient {
       }
     });
     this.detachCallbacks.push(detachOnline);
+
+    const detachWeather = $(room.state).listen('weather', (value) => {
+      if (this.room !== room) return;
+      if (typeof value === 'string' && value) {
+        this.handlers.onWeatherSync?.(value as WeatherType);
+      }
+    });
+    this.detachCallbacks.push(detachWeather);
+
+    const reqCallbacks = $(room.state as Required<ServerWorldStateLike>);
+
+    if (room.state.mobs) {
+      const detachMobAdd = reqCallbacks.mobs.onAdd((mob, id) => {
+        if (this.room !== room) return;
+        const key = `mob:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        const detachCh = $(mob).onChange(() => {
+          if (this.room !== room) return;
+          this.handlers.onMobUpdate?.(toRemoteMob(id, mob));
+        });
+        this.entityChangeDetachers.set(key, detachCh);
+        this.handlers.onMobAdd?.(toRemoteMob(id, mob));
+      }, false);
+      const detachMobRemove = reqCallbacks.mobs.onRemove((_mob, id) => {
+        const key = `mob:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        this.entityChangeDetachers.delete(key);
+        if (this.room !== room) return;
+        this.handlers.onMobRemove?.(id);
+      });
+      this.detachCallbacks.push(detachMobAdd, detachMobRemove);
+    }
+
+    if (room.state.projectiles) {
+      const detachProjAdd = reqCallbacks.projectiles.onAdd((proj, id) => {
+        if (this.room !== room) return;
+        const key = `proj:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        const detachCh = $(proj).onChange(() => {
+          if (this.room !== room) return;
+          this.handlers.onProjectileUpdate?.(toRemoteProjectile(id, proj));
+        });
+        this.entityChangeDetachers.set(key, detachCh);
+        this.handlers.onProjectileAdd?.(toRemoteProjectile(id, proj));
+      }, false);
+      const detachProjRemove = reqCallbacks.projectiles.onRemove((_proj, id) => {
+        const key = `proj:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        this.entityChangeDetachers.delete(key);
+        if (this.room !== room) return;
+        this.handlers.onProjectileRemove?.(id);
+      });
+      this.detachCallbacks.push(detachProjAdd, detachProjRemove);
+    }
+
+    if (room.state.itemDrops) {
+      const detachDropAdd = reqCallbacks.itemDrops.onAdd((drop, id) => {
+        if (this.room !== room) return;
+        const key = `drop:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        const detachCh = $(drop).onChange(() => {
+          if (this.room !== room) return;
+          this.handlers.onItemDropUpdate?.(toRemoteItemDrop(id, drop));
+        });
+        this.entityChangeDetachers.set(key, detachCh);
+        this.handlers.onItemDropAdd?.(toRemoteItemDrop(id, drop));
+      }, false);
+      const detachDropRemove = reqCallbacks.itemDrops.onRemove((_drop, id) => {
+        const key = `drop:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        this.entityChangeDetachers.delete(key);
+        if (this.room !== room) return;
+        this.handlers.onItemDropRemove?.(id);
+      });
+      this.detachCallbacks.push(detachDropAdd, detachDropRemove);
+    }
+
+    if (room.state.vehicles) {
+      const detachVehAdd = reqCallbacks.vehicles.onAdd((veh, id) => {
+        if (this.room !== room) return;
+        const key = `veh:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        const detachCh = $(veh).onChange(() => {
+          if (this.room !== room) return;
+          this.handlers.onVehicleUpdate?.(toRemoteVehicle(id, veh));
+        });
+        this.entityChangeDetachers.set(key, detachCh);
+        this.handlers.onVehicleAdd?.(toRemoteVehicle(id, veh));
+      }, false);
+      const detachVehRemove = reqCallbacks.vehicles.onRemove((_veh, id) => {
+        const key = `veh:${id}`;
+        this.entityChangeDetachers.get(key)?.();
+        this.entityChangeDetachers.delete(key);
+        if (this.room !== room) return;
+        this.handlers.onVehicleRemove?.(id);
+      });
+      this.detachCallbacks.push(detachVehAdd, detachVehRemove);
+    }
 
     room.onMessage('welcome', (payload: WelcomeSnapshot) => {
       if (this.room !== room) return;
@@ -964,12 +1210,17 @@ export class MultiplayerClient {
         }
 
         const pending = this.pendingEdits.get(key);
-        if (pending && payload.source !== 'tnt') {
+        const isServerAuthSource =
+          payload.source === 'tnt' ||
+          payload.source === 'gravity' ||
+          payload.source === 'fluid' ||
+          payload.source === 'worldedit';
+        if (pending && !isServerAuthSource) {
           // Remote player edit landed before our unacked optimistic edit: update fallback and await our ack/reject
           pending.oldType = c.type;
           continue;
         }
-        if (pending && payload.source === 'tnt') {
+        if (pending && isServerAuthSource) {
           this.pendingEdits.delete(key);
         }
 
@@ -1056,6 +1307,75 @@ export class MultiplayerClient {
       if (payload) this.handlers.onPvpRespawn?.(payload);
     });
 
+    room.onMessage('container_state', (payload: ContainerStateInbound) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onContainerState?.(payload);
+    });
+
+    room.onMessage('container_closed', (payload: ContainerClosedInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onContainerClosed?.(payload);
+    });
+
+    room.onMessage(
+      'inventory_sync',
+      (payload: { inventoryJson?: string; ackedClientInvSeq?: number; reason?: string }) => {
+        if (this.room !== room) return;
+        if (typeof payload?.inventoryJson === 'string') {
+          this.handlers.onInventorySync?.(
+            payload.inventoryJson,
+            payload.ackedClientInvSeq,
+            payload.reason
+          );
+        }
+      }
+    );
+
+    room.onMessage('xp_sync', (payload: { level?: number; experience?: number }) => {
+      if (this.room !== room) return;
+      if (
+        payload &&
+        typeof payload.level === 'number' &&
+        Number.isFinite(payload.level) &&
+        typeof payload.experience === 'number' &&
+        Number.isFinite(payload.experience)
+      ) {
+        this.handlers.onLocalProgressionSync?.(payload.level, payload.experience);
+      }
+    });
+
+    room.onMessage('player_teleport', (payload: { x: number; y: number; z: number; cause?: string }) => {
+      if (this.room !== room) return;
+      if (payload && Number.isFinite(payload.x) && Number.isFinite(payload.y) && Number.isFinite(payload.z)) {
+        this.handlers.onPlayerTeleport?.(payload.x, payload.y, payload.z, payload.cause);
+      }
+    });
+
+    room.onMessage('lightning_fx', (payload: LightningFxInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onLightningFx?.(payload);
+    });
+
+    room.onMessage('player_fx', (payload: PlayerFxInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onPlayerFx?.(payload);
+    });
+
+    room.onMessage('mob_hit', (payload: MobHitInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onMobHit?.(payload);
+    });
+
+    room.onMessage('boss_defeated', (payload: BossDefeatedInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onBossDefeated?.(payload);
+    });
+
+    room.onMessage('item_pickup', (payload: ItemPickupInboundPayload) => {
+      if (this.room !== room) return;
+      if (payload) this.handlers.onItemPickup?.(payload);
+    });
+
     room.onDrop(() => {
       if (this.room !== room) return;
       this.clearKeepAliveTimer();
@@ -1070,6 +1390,7 @@ export class MultiplayerClient {
       // Same server room instance preserved: keep lastAppliedSeq intact so in-flight seq ordering holds
       this.requestedChunks.clear();
       this.setStatus('connected', null);
+      this.flushPendingPlayerState();
       this.startKeepAliveTimer();
 
       const welcomePromise = this.waitForWelcome(room);
@@ -1184,6 +1505,14 @@ export class MultiplayerClient {
     }
   }
 
+  private clearPendingPlayerStateTimer(): void {
+    if (this.pendingPlayerStateTimer !== null) {
+      globalThis.clearTimeout(this.pendingPlayerStateTimer);
+      this.pendingPlayerStateTimer = null;
+    }
+    this.pendingPlayerStatePayload = null;
+  }
+
   private clearReconnectTimer(): void {
     if (this.reconnectTimer !== null) {
       globalThis.clearTimeout(this.reconnectTimer);
@@ -1209,6 +1538,15 @@ export class MultiplayerClient {
       }
     });
     this.playerChangeDetachers.clear();
+
+    this.entityChangeDetachers.forEach((detach) => {
+      try {
+        detach();
+      } catch {
+        // Ignore already-detached callback
+      }
+    });
+    this.entityChangeDetachers.clear();
   }
 
   public sendMove(payload: MoveOutboundPayload): void {
@@ -1230,6 +1568,10 @@ export class MultiplayerClient {
       payload.isSneaking !== prev.isSneaking ||
       payload.isMining !== prev.isMining ||
       payload.isFlying !== prev.isFlying ||
+      Boolean(payload.isSprinting) !== Boolean(prev.isSprinting) ||
+      Boolean(payload.isDashing) !== Boolean(prev.isDashing) ||
+      Boolean(payload.isSwimming) !== Boolean(prev.isSwimming) ||
+      Boolean(payload.isBlocking) !== Boolean(prev.isBlocking) ||
       payload.hasArmor !== prev.hasArmor ||
       payload.hasHelmet !== prev.hasHelmet ||
       payload.heldItem !== prev.heldItem;
@@ -1354,6 +1696,108 @@ export class MultiplayerClient {
     this.room.send('pve_health', { kind, amount, cause });
   }
 
+  public sendContainerOpen(x: number, y: number, z: number, kind: 'chest' | 'furnace'): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('container_open', { x, y, z, kind });
+  }
+
+  public sendContainerClose(x: number, y: number, z: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('container_close', { x, y, z });
+  }
+
+  public sendContainerAction(payload: {
+    x: number;
+    y: number;
+    z: number;
+    action:
+      | 'chest_click'
+      | 'chest_move'
+      | 'chest_swap_with_inv'
+      | 'chest_deposit'
+      | 'furnace_insert'
+      | 'furnace_take'
+      | 'furnace_collect';
+    slotIndex?: number;
+    fromIndex?: number;
+    chestSlotIndex?: number;
+    targetSlot?: 'input' | 'fuel' | 'output' | 'chest' | 'inv';
+  }): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('container_action', payload);
+  }
+
+  public sendItemDrop(
+    slotIndex: number,
+    count: number = 1,
+    dir?: { dx: number; dy: number; dz: number }
+  ): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('item_drop', { slotIndex, count, dx: dir?.dx, dy: dir?.dy, dz: dir?.dz });
+  }
+
+  public sendMobAttack(mobId: string, isCrit: boolean = false): void {
+    if (!this.room || this.status !== 'connected') return;
+    if (!mobId) return;
+    this.room.send('mob_attack', { mobId, isCrit });
+  }
+
+  public sendSpawnMob(type: MobType, pos?: { x: number; y: number; z: number }): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('spawn_mob', { type, x: pos?.x, y: pos?.y, z: pos?.z });
+  }
+
+  public sendProjectileFire(
+    kind: ProjectileKind,
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number
+  ): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('projectile_fire', { kind, ox, oy, oz, dx, dy, dz });
+  }
+
+  public sendTridentStrike(tx: number, ty: number, tz: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('trident_strike', { tx, ty, tz });
+  }
+
+  public sendAbilityUse(
+    kind: 'dash' | 'grapple' | 'overdrive' | 'eat',
+    extra?: { tx?: number; ty?: number; tz?: number; itemId?: string; slotIndex?: number }
+  ): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('ability_use', { kind, ...extra });
+  }
+
+  public sendVehicleSpawn(type: VehicleType, pos?: { x: number; y: number; z: number }): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('vehicle_spawn', { type, x: pos?.x, y: pos?.y, z: pos?.z });
+  }
+
+  public sendVehicleMount(vehicleId?: string): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('vehicle_mount', { vehicleId });
+  }
+
+  public sendVehicleUpdate(vehicleId: string, x: number, y: number, z: number, yaw: number, speed: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('vehicle_update', { vehicleId, x, y, z, yaw, speed });
+  }
+
+  public sendAdminWeather(weather: WeatherType): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('admin_weather', { weather });
+  }
+
+  public sendAdminTime(timeOfDay: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('admin_time', { timeOfDay });
+  }
+
   public sendChat(rawText: string): boolean {
     if (!this.room || this.status !== 'connected') return false;
     const cleaned = rawText
@@ -1365,11 +1809,43 @@ export class MultiplayerClient {
     return true;
   }
 
+  public hasPendingPlayerState(): boolean {
+    return this.pendingPlayerStatePayload !== null;
+  }
+
+  public flushPendingPlayerState(): boolean {
+    if (this.pendingPlayerStateTimer !== null) {
+      globalThis.clearTimeout(this.pendingPlayerStateTimer);
+      this.pendingPlayerStateTimer = null;
+    }
+    if (!this.pendingPlayerStatePayload) return false;
+    if (!this.room || this.status !== 'connected') return false;
+    const pending = this.pendingPlayerStatePayload;
+    this.pendingPlayerStatePayload = null;
+
+    const sig = `${pending.health ?? ''}|${pending.hunger ?? ''}|${pending.oxygen ?? ''}|${pending.armor ?? ''}|${pending.level ?? ''}|${pending.experience ?? ''}|${pending.clientInvSeq ?? ''}|${pending.inventoryJson ?? ''}|${pending.waypointsJson ?? ''}|${pending.advancementsJson ?? ''}`;
+    this.lastPlayerStateSentAt = performance.now();
+    this.lastSentPlayerStateSig = sig;
+    this.room.send('save_player_state', pending);
+    return true;
+  }
+
   public sendPlayerState(
-    payload: { health?: number; hunger?: number; inventoryJson?: string },
+    payload: {
+      health?: number;
+      hunger?: number;
+      oxygen?: number;
+      armor?: number;
+      level?: number;
+      experience?: number;
+      clientInvSeq?: number;
+      inventoryJson?: string;
+      waypointsJson?: string;
+      advancementsJson?: string;
+    },
     immediate: boolean = false
   ): void {
-    if (!this.room || this.status !== 'connected') return;
+    if (!this.shouldStayConnected) return;
 
     const health =
       typeof payload.health === 'number' && Number.isFinite(payload.health)
@@ -1379,26 +1855,94 @@ export class MultiplayerClient {
       typeof payload.hunger === 'number' && Number.isFinite(payload.hunger)
         ? Math.max(0, Math.min(20, payload.hunger))
         : undefined;
+    const oxygen =
+      typeof payload.oxygen === 'number' && Number.isFinite(payload.oxygen)
+        ? Math.max(0, Math.min(20, Math.round(payload.oxygen)))
+        : undefined;
+    const armor =
+      typeof payload.armor === 'number' && Number.isFinite(payload.armor)
+        ? Math.max(0, Math.min(20, Math.round(payload.armor)))
+        : undefined;
+    const level =
+      typeof payload.level === 'number' && Number.isFinite(payload.level)
+        ? Math.max(1, Math.min(999, Math.floor(payload.level)))
+        : undefined;
+    const experience =
+      typeof payload.experience === 'number' && Number.isFinite(payload.experience)
+        ? Math.max(0, Math.floor(payload.experience))
+        : undefined;
+    const clientInvSeq =
+      typeof payload.clientInvSeq === 'number' && Number.isFinite(payload.clientInvSeq)
+        ? Math.max(0, Math.floor(payload.clientInvSeq))
+        : undefined;
     const inventoryJson =
       typeof payload.inventoryJson === 'string' && payload.inventoryJson.length <= 32768
         ? payload.inventoryJson
         : undefined;
+    const waypointsJson =
+      typeof payload.waypointsJson === 'string' && payload.waypointsJson.length <= 32768
+        ? payload.waypointsJson
+        : undefined;
+    const advancementsJson =
+      typeof payload.advancementsJson === 'string' && payload.advancementsJson.length <= 32768
+        ? payload.advancementsJson
+        : undefined;
 
-    const sig = `${health ?? ''}|${hunger ?? ''}|${inventoryJson ?? ''}`;
-    if (sig === this.lastSentPlayerStateSig) return;
+    const cleanPayload = {
+      health,
+      hunger,
+      oxygen,
+      armor,
+      level,
+      experience,
+      clientInvSeq,
+      inventoryJson,
+      waypointsJson,
+      advancementsJson,
+    };
+
+    const sig = `${health ?? ''}|${hunger ?? ''}|${oxygen ?? ''}|${armor ?? ''}|${level ?? ''}|${experience ?? ''}|${clientInvSeq ?? ''}|${inventoryJson ?? ''}|${waypointsJson ?? ''}|${advancementsJson ?? ''}`;
+    if (sig === this.lastSentPlayerStateSig && !this.pendingPlayerStatePayload) return;
+
+    if (!this.room || this.status !== 'connected') {
+      this.pendingPlayerStatePayload = cleanPayload;
+      if (this.pendingPlayerStateTimer !== null) {
+        globalThis.clearTimeout(this.pendingPlayerStateTimer);
+        this.pendingPlayerStateTimer = null;
+      }
+      return;
+    }
 
     const now = performance.now();
-    if (!immediate && now - this.lastPlayerStateSentAt < 4000) return;
+    const minIntervalMs = 1500;
+    if (!immediate && now - this.lastPlayerStateSentAt < minIntervalMs) {
+      this.pendingPlayerStatePayload = cleanPayload;
+      if (this.pendingPlayerStateTimer === null) {
+        const delayMs = Math.max(50, Math.ceil(minIntervalMs - (now - this.lastPlayerStateSentAt)));
+        this.pendingPlayerStateTimer = globalThis.setTimeout(() => {
+          this.pendingPlayerStateTimer = null;
+          this.flushPendingPlayerState();
+        }, delayMs);
+      }
+      return;
+    }
 
+    if (this.pendingPlayerStateTimer !== null) {
+      globalThis.clearTimeout(this.pendingPlayerStateTimer);
+      this.pendingPlayerStateTimer = null;
+    }
+    this.pendingPlayerStatePayload = null;
     this.lastPlayerStateSentAt = now;
     this.lastSentPlayerStateSig = sig;
-    this.room.send('save_player_state', { health, hunger, inventoryJson });
+    this.room.send('save_player_state', cleanPayload);
   }
 
   public async disconnect(): Promise<void> {
+    this.flushPendingPlayerState();
     this.connectionGeneration++;
     this.shouldStayConnected = false;
     this.activeConnectKey = null;
+    this.clearPendingPlayerStateTimer();
     this.detachNetworkListeners();
     this.abortInFlightOperations();
 
@@ -1436,10 +1980,11 @@ export class MultiplayerClient {
 }
 
 function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemotePlayerState {
+  const role: PlayerRole = p.role === 'admin' ? 'admin' : 'player';
   return {
     sessionId,
     nickname: p.nickname || 'Player',
-    role: p.role === 'admin' ? 'admin' : 'player',
+    role,
     gameMode: (p.gameMode as GameMode) || 'survival',
     x: Number.isFinite(p.x) ? p.x : 0,
     y: Number.isFinite(p.y) ? p.y : 42,
@@ -1450,6 +1995,11 @@ function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemoteP
     isSneaking: Boolean(p.isSneaking),
     isMining: Boolean(p.isMining),
     isFlying: Boolean(p.isFlying),
+    isSprinting: Boolean(p.isSprinting),
+    isDashing: Boolean(p.isDashing),
+    isSwimming: Boolean(p.isSwimming),
+    isBlocking: Boolean(p.isBlocking),
+    isOverdrive: Boolean(p.isOverdrive),
     hasArmor: Boolean(p.hasArmor),
     hasHelmet: Boolean(p.hasHelmet),
     heldItem: p.heldItem || '',
@@ -1457,6 +2007,65 @@ function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemoteP
     kills: typeof p.kills === 'number' && Number.isFinite(p.kills) ? p.kills : 0,
     deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
     isDead: Boolean(p.isDead),
-    isSpawnProtected: Boolean(p.isSpawnProtected),
+    isSpawnProtected: role === 'admin' ? false : Boolean(p.isSpawnProtected),
+  };
+}
+
+function toRemoteMob(id: string, m: ServerMobSchemaLike): RemoteMobState {
+  return {
+    id,
+    type: (m.type as MobType) || 'pig',
+    x: Number.isFinite(m.x) ? m.x : 0,
+    y: Number.isFinite(m.y) ? m.y : 35,
+    z: Number.isFinite(m.z) ? m.z : 0,
+    vx: Number.isFinite(m.vx) ? m.vx : 0,
+    vy: Number.isFinite(m.vy) ? m.vy : 0,
+    vz: Number.isFinite(m.vz) ? m.vz : 0,
+    yaw: Number.isFinite(m.yaw) ? m.yaw : 0,
+    health: Number.isFinite(m.health) ? m.health : 10,
+    maxHealth: Number.isFinite(m.maxHealth) ? m.maxHealth : 10,
+    isHostile: Boolean(m.isHostile),
+    hurtSeq: typeof m.hurtSeq === 'number' ? m.hurtSeq : 0,
+  };
+}
+
+function toRemoteProjectile(id: string, pr: ServerProjectileSchemaLike): RemoteProjectileState {
+  return {
+    id,
+    kind: (pr.kind as ProjectileKind) || 'arrow',
+    ownerSessionId: pr.ownerSessionId || '',
+    fromPlayer: Boolean(pr.fromPlayer),
+    x: Number.isFinite(pr.x) ? pr.x : 0,
+    y: Number.isFinite(pr.y) ? pr.y : 35,
+    z: Number.isFinite(pr.z) ? pr.z : 0,
+    vx: Number.isFinite(pr.vx) ? pr.vx : 0,
+    vy: Number.isFinite(pr.vy) ? pr.vy : 0,
+    vz: Number.isFinite(pr.vz) ? pr.vz : 0,
+  };
+}
+
+function toRemoteItemDrop(id: string, d: ServerItemDropSchemaLike): RemoteItemDropState {
+  return {
+    id,
+    itemId: d.itemId || 'dirt',
+    count: typeof d.count === 'number' ? d.count : 1,
+    durability: typeof d.durability === 'number' ? d.durability : 0,
+    maxDurability: typeof d.maxDurability === 'number' ? d.maxDurability : 0,
+    x: Number.isFinite(d.x) ? d.x : 0,
+    y: Number.isFinite(d.y) ? d.y : 35,
+    z: Number.isFinite(d.z) ? d.z : 0,
+  };
+}
+
+function toRemoteVehicle(id: string, v: ServerVehicleSchemaLike): RemoteVehicleState {
+  return {
+    id,
+    type: (v.type as VehicleType) || 'car',
+    x: Number.isFinite(v.x) ? v.x : 0,
+    y: Number.isFinite(v.y) ? v.y : 35,
+    z: Number.isFinite(v.z) ? v.z : 0,
+    yaw: Number.isFinite(v.yaw) ? v.yaw : 0,
+    speed: Number.isFinite(v.speed) ? v.speed : 0,
+    driverSessionId: v.driverSessionId || '',
   };
 }

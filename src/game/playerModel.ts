@@ -131,6 +131,24 @@ function shortestAngleDiff(from: number, to: number): number {
   return diff;
 }
 
+const HELD_BLOCK_MAT = new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.75 });
+const HELD_WOOD_MAT = new THREE.MeshStandardMaterial({ color: 0x854d0e, roughness: 0.85 });
+const HELD_STONE_MAT = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.8 });
+const HELD_IRON_MAT = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.65, roughness: 0.25 });
+const HELD_DIAMOND_MAT = new THREE.MeshStandardMaterial({ color: 0x22d3ee, metalness: 0.45, roughness: 0.2 });
+const HELD_TRIDENT_MAT = new THREE.MeshStandardMaterial({
+  color: 0x38bdf8,
+  emissive: 0x0284c7,
+  emissiveIntensity: 0.9,
+  metalness: 0.7,
+});
+const HELD_FIRE_MAT = new THREE.MeshStandardMaterial({
+  color: 0xf97316,
+  emissive: 0xea580c,
+  emissiveIntensity: 1.3,
+});
+const HELD_SHIELD_MAT = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.65, roughness: 0.35 });
+
 export interface PlayerModelOptions {
   nickname?: string;
   role?: PlayerRole;
@@ -148,6 +166,8 @@ export class PlayerModel {
   public rightLeg: THREE.Mesh;
   private chestArmor: THREE.Mesh;
   private helmetArmor: THREE.Mesh;
+  private heldItemGroup: THREE.Group;
+  private currentHeldItemKey = '';
   private nametagSprite: THREE.Sprite | null = null;
   private nametagTexture: THREE.CanvasTexture | null = null;
   private healthBarSprite: THREE.Sprite | null = null;
@@ -158,7 +178,7 @@ export class PlayerModel {
   private currentRole: PlayerRole = 'player';
   public walkCycle: number = 0;
 
-  // Remote interpolation & PvP visual state
+  // Remote interpolation & visual state
   private targetPos = new THREE.Vector3(0, 42, 0);
   public currentPos = new THREE.Vector3(0, 42, 0);
   private targetYaw = 0;
@@ -168,6 +188,10 @@ export class PlayerModel {
   private remoteMoving = false;
   private remoteSneaking = false;
   private remoteMining = false;
+  private remoteSprinting = false;
+  private remoteBlocking = false;
+  private remoteOverdrive = false;
+  private remoteSwimming = false;
   private remoteArmor = false;
   private remoteHelmet = false;
   private remoteDead = false;
@@ -198,7 +222,6 @@ export class PlayerModel {
     });
     this.flashMaterials = [skinMat, hairMat, shirtMat, pantsMat, bootMat, armorMat];
 
-    // Head with hair cap & eyes
     this.head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), skinMat);
     this.head.position.set(0, 1.48, 0);
     this.head.castShadow = true;
@@ -228,7 +251,6 @@ export class PlayerModel {
 
     this.group.add(this.head);
 
-    // Torso & Chestplate
     this.body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.75, 0.26), shirtMat);
     this.body.position.set(0, 0.86, 0);
     this.body.castShadow = true;
@@ -240,7 +262,6 @@ export class PlayerModel {
 
     this.group.add(this.body);
 
-    // Arms with shirt sleeves
     this.leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.75, 0.22), skinMat);
     this.leftArm.position.set(-0.36, 0.86, 0);
     this.leftArm.castShadow = true;
@@ -255,9 +276,12 @@ export class PlayerModel {
     const sleeveR = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.24, 0.235), shirtMat);
     sleeveR.position.set(0, 0.25, 0);
     this.rightArm.add(sleeveR);
+
+    this.heldItemGroup = new THREE.Group();
+    this.heldItemGroup.position.set(0.02, -0.34, 0.18);
+    this.rightArm.add(this.heldItemGroup);
     this.group.add(this.rightArm);
 
-    // Legs with boots
     this.leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.75, 0.24), pantsMat);
     this.leftLeg.position.set(-0.13, 0.38, 0);
     this.leftLeg.castShadow = true;
@@ -283,6 +307,86 @@ export class PlayerModel {
     }
 
     this.scene.add(this.group);
+  }
+
+  private setHeldItemMesh(itemId: string): void {
+    const clean = (itemId || '').trim().toLowerCase();
+    if (clean === this.currentHeldItemKey) return;
+    this.currentHeldItemKey = clean;
+
+    while (this.heldItemGroup.children.length > 0) {
+      const child = this.heldItemGroup.children[0] as THREE.Mesh;
+      this.heldItemGroup.remove(child);
+      child.geometry?.dispose();
+    }
+
+    if (!clean) return;
+
+    if (clean === 'shield') {
+      const shieldPlate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.08), HELD_SHIELD_MAT);
+      shieldPlate.position.set(0.08, 0.05, 0.14);
+      this.heldItemGroup.add(shieldPlate);
+      return;
+    }
+
+    if (clean === 'bow') {
+      const arc = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.14), HELD_WOOD_MAT);
+      arc.position.set(0, 0.05, 0.16);
+      this.heldItemGroup.add(arc);
+      return;
+    }
+
+    if (
+      clean.includes('sword') ||
+      clean.includes('pickaxe') ||
+      clean.includes('axe') ||
+      clean.includes('shovel') ||
+      clean === 'lightning_trident' ||
+      clean === 'fire_staff' ||
+      clean === 'grappling_hook'
+    ) {
+      const mat =
+        clean === 'lightning_trident'
+          ? HELD_TRIDENT_MAT
+          : clean === 'fire_staff'
+          ? HELD_FIRE_MAT
+          : clean.includes('diamond')
+          ? HELD_DIAMOND_MAT
+          : clean.includes('iron') || clean === 'grappling_hook'
+          ? HELD_IRON_MAT
+          : clean.includes('stone')
+          ? HELD_STONE_MAT
+          : HELD_WOOD_MAT;
+
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), HELD_WOOD_MAT);
+      handle.rotation.x = Math.PI * 0.28;
+      handle.position.set(0, 0.02, 0.12);
+      this.heldItemGroup.add(handle);
+
+      const headGeom =
+        clean.includes('pickaxe') || clean === 'lightning_trident'
+          ? new THREE.BoxGeometry(0.32, 0.08, 0.08)
+          : new THREE.BoxGeometry(0.1, 0.48, 0.08);
+      const blade = new THREE.Mesh(headGeom, mat);
+      blade.rotation.x = Math.PI * 0.28;
+      blade.position.set(0, 0.14, 0.28);
+      this.heldItemGroup.add(blade);
+      return;
+    }
+
+    const blockMat =
+      clean === 'nether_star' || clean === 'glowstone'
+        ? HELD_FIRE_MAT
+        : clean.includes('diamond')
+        ? HELD_DIAMOND_MAT
+        : clean.includes('iron')
+        ? HELD_IRON_MAT
+        : clean.includes('wood') || clean.includes('plank')
+        ? HELD_WOOD_MAT
+        : HELD_BLOCK_MAT;
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), blockMat);
+    cube.position.set(0, 0, 0.1);
+    this.heldItemGroup.add(cube);
   }
 
   private initHealthBarSprite(): void {
@@ -314,16 +418,17 @@ export class PlayerModel {
   }
 
   public updateHealthBar(health: number, isDead: boolean, isSpawnProtected: boolean): void {
+    const effectiveProtected = this.currentRole === 'admin' ? false : isSpawnProtected;
     this.remoteHealth = health;
     this.remoteDead = isDead;
-    this.remoteSpawnProtected = isSpawnProtected;
+    this.remoteSpawnProtected = effectiveProtected;
 
     if (!this.healthBarCanvas || !this.healthBarTexture) return;
-    const key = `${Math.round(health * 10)}|${isDead ? 1 : 0}|${isSpawnProtected ? 1 : 0}`;
+    const key = `${Math.round(health * 10)}|${isDead ? 1 : 0}|${effectiveProtected ? 1 : 0}`;
     if (key === this.lastDrawnHealthKey) return;
     this.lastDrawnHealthKey = key;
 
-    drawHealthBarCanvas(this.healthBarCanvas, health, 20, isDead, isSpawnProtected);
+    drawHealthBarCanvas(this.healthBarCanvas, health, 20, isDead, effectiveProtected);
     this.healthBarTexture.needsUpdate = true;
   }
 
@@ -342,14 +447,22 @@ export class PlayerModel {
     this.updateHealthBar(0, true, false);
   }
 
-  public triggerRespawn(x: number, y: number, z: number, health: number = 20): void {
+  public triggerRespawn(
+    x: number,
+    y: number,
+    z: number,
+    health: number = 20,
+    isSpawnProtected?: boolean
+  ): void {
     this.remoteDead = false;
     this.deathCollapseTimer = 0;
     this.hurtFlashTimer = 0;
     this.group.rotation.z = 0;
     this.currentPos.set(x, y, z);
     this.targetPos.set(x, y, z);
-    this.updateHealthBar(health, false, true);
+    const effectiveProtected =
+      this.currentRole === 'admin' ? false : isSpawnProtected ?? false;
+    this.updateHealthBar(health, false, effectiveProtected);
   }
 
   public setNickname(nickname: string, role: PlayerRole = 'player'): void {
@@ -397,10 +510,16 @@ export class PlayerModel {
     this.remoteMoving = remote.isMoving;
     this.remoteSneaking = remote.isSneaking;
     this.remoteMining = remote.isMining;
+    this.remoteSprinting = Boolean(remote.isSprinting || remote.isDashing);
+    this.remoteBlocking = Boolean(remote.isBlocking);
+    this.remoteOverdrive = Boolean(remote.isOverdrive);
+    this.remoteSwimming = Boolean(remote.isSwimming);
     this.remoteArmor = remote.hasArmor;
     this.remoteHelmet = remote.hasHelmet;
+    this.setHeldItemMesh(remote.heldItem);
 
-    this.updateHealthBar(remote.health, remote.isDead, remote.isSpawnProtected);
+    const effectiveProtected = remote.role === 'admin' ? false : remote.isSpawnProtected;
+    this.updateHealthBar(remote.health, remote.isDead, effectiveProtected);
   }
 
   public interpolateRemote(dt: number, nowMs: number): void {
@@ -413,14 +532,19 @@ export class PlayerModel {
       this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
     }
 
-    // Apply hurt red flash or spawn protection shimmer to model materials
     if (this.hurtFlashTimer > 0) {
       const intensity = Math.min(0.85, this.hurtFlashTimer * 3.0);
       for (const mat of this.flashMaterials) {
         mat.emissive.setHex(0xef4444);
         mat.emissiveIntensity = intensity;
       }
-    } else if (this.remoteSpawnProtected && !this.remoteDead) {
+    } else if (this.remoteOverdrive && !this.remoteDead) {
+      const pulse = 0.25 + Math.sin(nowMs * 0.015) * 0.12;
+      for (const mat of this.flashMaterials) {
+        mat.emissive.setHex(0xfbbf24);
+        mat.emissiveIntensity = pulse;
+      }
+    } else if (this.remoteSpawnProtected && this.currentRole !== 'admin' && !this.remoteDead) {
       const pulse = 0.14 + Math.sin(nowMs * 0.012) * 0.1;
       for (const mat of this.flashMaterials) {
         mat.emissive.setHex(0x38bdf8);
@@ -450,7 +574,6 @@ export class PlayerModel {
 
     const distSq = this.currentPos.distanceToSquared(this.targetPos);
     if (distSq > 324) {
-      // Snap cleanly on long warps / respawn (> 18 blocks)
       this.currentPos.copy(this.targetPos);
       this.currentYaw = this.targetYaw;
       this.currentPitch = this.targetPitch;
@@ -473,7 +596,10 @@ export class PlayerModel {
       this.remoteHelmet,
       true,
       dt,
-      nowMs
+      nowMs,
+      this.remoteSprinting,
+      this.remoteBlocking,
+      this.remoteSwimming
     );
   }
 
@@ -484,11 +610,15 @@ export class PlayerModel {
     isMoving: boolean,
     isSneaking: boolean,
     isMining: boolean,
-    _heldItem: ItemId | null,
+    heldItem: ItemId | null,
     hasArmor: boolean,
     hasHelmet: boolean,
-    visible: boolean
+    visible: boolean,
+    isBlocking = false,
+    isSprinting = false,
+    isSwimming = false
   ) {
+    this.setHeldItemMesh(heldItem || '');
     this.applyPose(
       pos,
       yaw,
@@ -500,7 +630,10 @@ export class PlayerModel {
       hasHelmet,
       visible,
       0.016,
-      performance.now()
+      performance.now(),
+      isSprinting,
+      isBlocking,
+      isSwimming
     );
   }
 
@@ -515,7 +648,10 @@ export class PlayerModel {
     hasHelmet: boolean,
     visible: boolean,
     dt: number,
-    nowMs: number
+    nowMs: number,
+    isSprinting = false,
+    isBlocking = false,
+    isSwimming = false
   ): void {
     this.group.visible = visible;
     if (!visible) return;
@@ -526,10 +662,12 @@ export class PlayerModel {
     this.group.position.copy(pos);
     this.group.rotation.y = yaw + Math.PI;
     this.head.rotation.x = pitch;
+    this.group.rotation.x = isSwimming ? 0.55 : isSprinting && isMoving ? 0.12 : 0;
 
     if (isMoving) {
-      this.walkCycle += Math.min(0.25, dt * 7.2);
-      const swing = Math.sin(this.walkCycle) * 0.6;
+      const rate = isSprinting ? 11.5 : 7.2;
+      this.walkCycle += Math.min(0.35, dt * rate);
+      const swing = Math.sin(this.walkCycle) * (isSprinting ? 0.85 : 0.6);
       this.leftArm.rotation.x = swing;
       this.rightArm.rotation.x = -swing;
       this.leftLeg.rotation.x = -swing;
@@ -540,6 +678,13 @@ export class PlayerModel {
       this.rightArm.rotation.x *= 1 - relax;
       this.leftLeg.rotation.x *= 1 - relax;
       this.rightLeg.rotation.x *= 1 - relax;
+    }
+
+    if (isBlocking) {
+      this.rightArm.rotation.x = -0.95;
+      this.rightArm.rotation.y = 0.42;
+    } else {
+      this.rightArm.rotation.y = 0;
     }
 
     if (isMining) {

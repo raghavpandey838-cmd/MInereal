@@ -458,9 +458,9 @@ async function run(): Promise<void> {
     const defenderWelcome = await pvpDefender.connect('PvpDefender');
 
     pvpAttacker.sendMove({
-      x: 15,
+      x: 120,
       y: 42,
-      z: 15,
+      z: 120,
       yaw: 0,
       pitch: 0,
       isMoving: false,
@@ -472,9 +472,9 @@ async function run(): Promise<void> {
       heldItem: 'lightning_trident',
     });
     pvpDefender.sendMove({
-      x: 16.5,
+      x: 121.5,
       y: 42,
-      z: 15,
+      z: 120,
       yaw: 0,
       pitch: 0,
       isMoving: false,
@@ -518,6 +518,172 @@ async function run(): Promise<void> {
     await pvpAttacker.disconnect();
     await pvpDefender.disconnect();
     console.log('   ✓ MultiplayerClient 2-player PvP combat, death, respawn, and roster K/D verified.');
+
+    console.log('7) Verifying MultiplayerClient trailing save flush, ackedClientInvSeq, & onContainerClosed...');
+    const invA: (Record<string, unknown> | null)[] = new Array(36).fill(null);
+    invA[0] = { id: 'oak_planks', count: 12 };
+    const invJsonA = JSON.stringify(invA);
+
+    const invB: (Record<string, unknown> | null)[] = new Array(36).fill(null);
+    invB[0] = { id: 'diamond', count: 7 };
+    const invJsonB = JSON.stringify(invB);
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_flush_key_01');
+    const flushClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
+    await flushClient.connect('FlushTester');
+    flushClient.sendPlayerState({ health: 19, hunger: 18, clientInvSeq: 1, inventoryJson: invJsonA }, true);
+    await delay(40);
+    // Throttled update within 1500ms window must queue and flush cleanly on immediate disconnect()
+    flushClient.sendPlayerState({ health: 16, hunger: 15, clientInvSeq: 2, inventoryJson: invJsonB }, false);
+    await flushClient.disconnect();
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_flush_key_01');
+    const flushVerifyClosed: any[] = [];
+    const flushVerifyInvSyncs: { json: string; acked?: number }[] = [];
+    const flushVerifyClient = new MultiplayerClient(
+      {
+        onContainerClosed: (p: any) => flushVerifyClosed.push(p),
+        onInventorySync: (json: string, acked?: number) => flushVerifyInvSyncs.push({ json, acked }),
+      },
+      `http://127.0.0.1:${TEST_PORT}`
+    );
+    const flushWelcome = await flushVerifyClient.connect('FlushTester');
+    assert.equal(flushWelcome.inventoryJson, invJsonB, 'Disconnect flush must persist latest queued inventoryJson');
+    assert.equal(flushWelcome.health, 16, 'Disconnect flush must persist latest queued health');
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_breaker_02');
+    const breakerClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
+    await breakerClient.connect('ChestBreaker');
+
+    flushVerifyClient.sendMove({
+      x: 44,
+      y: 42,
+      z: 46,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      isSneaking: false,
+      isMining: false,
+      isFlying: false,
+      hasArmor: false,
+      hasHelmet: false,
+      heldItem: 'diamond',
+    });
+    breakerClient.sendMove({
+      x: 45,
+      y: 42,
+      z: 46,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      isSneaking: false,
+      isMining: false,
+      isFlying: false,
+      hasArmor: false,
+      hasHelmet: false,
+      heldItem: 'diamond_pickaxe',
+    });
+    await delay(100);
+
+    flushVerifyClient.sendPlayerState({ health: 16, hunger: 15, clientInvSeq: 2, inventoryJson: invJsonB }, true);
+    await delay(80);
+    flushVerifyClient.sendBlockUpdate(44, 42, 44, BlockType.CHEST);
+    await delay(100);
+    flushVerifyClient.sendContainerOpen(44, 42, 44, 'chest');
+    await delay(100);
+    flushVerifyClient.sendContainerAction({
+      x: 44,
+      y: 42,
+      z: 44,
+      action: 'chest_deposit',
+      slotIndex: 0,
+    });
+    await waitForCondition(
+      () => flushVerifyInvSyncs.some((s) => s.acked === 2),
+      2000,
+      'onInventorySync receives ackedClientInvSeq=2'
+    );
+
+    breakerClient.sendBlockUpdate(44, 42, 44, BlockType.AIR);
+    await waitForCondition(
+      () => flushVerifyClosed.some((c) => c.x === 44 && c.y === 42 && c.z === 44 && c.reason === 'destroyed'),
+      2000,
+      'onContainerClosed fires when remote player destroys open container'
+    );
+
+    await flushVerifyClient.disconnect();
+    await breakerClient.disconnect();
+    console.log('   ✓ Trailing savePlayerState flush, ackedClientInvSeq, and onContainerClosed verified.');
+
+    console.log('8) Verifying offline/reconnecting sendPlayerState queue survives full room reconnect...');
+    const reconnectQueueInv: (Record<string, unknown> | null)[] = new Array(36).fill(null);
+    reconnectQueueInv[0] = { id: 'nether_star', count: 1 };
+    const reconnectQueueInvJson = JSON.stringify(reconnectQueueInv);
+
+    (globalThis as any).localStorage = createMemoryStorage('nettest_reconn_queue_01');
+    let reconnQueueClientRef: any = null;
+    const reconnQueueClient = new MultiplayerClient(
+      {
+        onReconnected: () => {
+          assert.equal(
+            reconnQueueClientRef.hasPendingPlayerState(),
+            true,
+            'Pending player state buffered offline must survive establishConnection(isReconnect=true)'
+          );
+          reconnQueueClientRef.flushPendingPlayerState();
+        },
+      },
+      `http://127.0.0.1:${TEST_PORT}`
+    );
+    reconnQueueClientRef = reconnQueueClient;
+    await reconnQueueClient.connect('QueuePersistUser');
+
+    // Drop server cleanly, buffer a local state mutation while reconnecting, then restart server and recover
+    await server.shutdown();
+    await waitForCondition(
+      () => reconnQueueClient.getStatus() === 'reconnecting',
+      3000,
+      'QueuePersistUser enters reconnecting state on server shutdown'
+    );
+    reconnQueueClient.sendPlayerState(
+      {
+        health: 12,
+        oxygen: 9,
+        clientInvSeq: 12,
+        inventoryJson: reconnectQueueInvJson,
+      },
+      true
+    );
+    assert.equal(
+      reconnQueueClient.hasPendingPlayerState(),
+      true,
+      'sendPlayerState while reconnecting must queue pending payload instead of dropping it'
+    );
+
+    server = await startMultiplayerServer(TEST_PORT);
+    (globalThis as any).localStorage = createMemoryStorage('nettest_reconn_queue_01');
+    await reconnQueueClient.retryConnection();
+    await waitForCondition(
+      () => reconnQueueClient.isConnected() && !reconnQueueClient.hasPendingPlayerState(),
+      5000,
+      'Queued offline payload flushes cleanly on reconnect'
+    );
+    await delay(120);
+    await reconnQueueClient.disconnect();
+
+    // Fresh reconnect must confirm server DB received the flushed offline state
+    (globalThis as any).localStorage = createMemoryStorage('nettest_reconn_queue_01');
+    const reconnVerifyClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
+    const reconnVerifyWelcome = await reconnVerifyClient.connect('QueuePersistUser');
+    assert.equal(reconnVerifyWelcome.health, 12, 'Reconnected flush must persist health to server');
+    assert.equal(reconnVerifyWelcome.oxygen, 9, 'Reconnected flush must persist oxygen to server');
+    assert.equal(
+      reconnVerifyWelcome.inventoryJson,
+      reconnectQueueInvJson,
+      'Reconnected flush must persist inventoryJson to server'
+    );
+    await reconnVerifyClient.disconnect();
+    console.log('   ✓ Offline/reconnecting sendPlayerState queue preservation & flush verified.');
 
     console.log('\nALL MULTIPLAYER NETWORK CLIENT TESTS PASSED.');
   } finally {

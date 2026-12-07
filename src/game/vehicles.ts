@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { VoxelWorld } from './world';
-import { BlockType } from './types';
+import { BlockType, RemoteVehicleState } from './types';
 
 export interface VehicleInstance {
   id: string;
@@ -18,6 +18,11 @@ export interface VehicleInstance {
   vz: number;
   yaw: number;
   speed: number;
+  driverSessionId: string;
+  targetX?: number;
+  targetY?: number;
+  targetZ?: number;
+  targetYaw?: number;
   mesh: THREE.Group;
   wheels?: THREE.Mesh[];
   phase: number;
@@ -32,8 +37,20 @@ export class VehicleManager {
     this.scene = scene;
   }
 
-  public spawnVehicle(type: 'car' | 'bike' | 'boat', x: number, y: number, z: number, yaw: number): VehicleInstance {
-    const id = Math.random().toString(36).substring(2, 9);
+  public spawnVehicle(
+    type: 'car' | 'bike' | 'boat',
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    overrideId?: string
+  ): VehicleInstance {
+    const id = overrideId || Math.random().toString(36).substring(2, 9);
+    const existing = this.vehicles.get(id);
+    if (existing) {
+      return existing;
+    }
+
     const group = new THREE.Group();
     const wheels: THREE.Mesh[] = [];
 
@@ -149,6 +166,7 @@ export class VehicleManager {
       vz: 0,
       yaw,
       speed: 0,
+      driverSessionId: '',
       mesh: group,
       wheels,
       phase: Math.random() * Math.PI * 2,
@@ -157,7 +175,40 @@ export class VehicleManager {
     return vehicle;
   }
 
-  public toggleMountNearest(playerPos: THREE.Vector3): { mounted: VehicleInstance | null; action: 'mounted' | 'dismounted' | 'none' } {
+  public upsertRemoteVehicle(rv: RemoteVehicleState, localSessionId: string): void {
+    let v = this.vehicles.get(rv.id);
+    if (!v) {
+      v = this.spawnVehicle(rv.type, rv.x, rv.y, rv.z, rv.yaw, rv.id);
+    }
+    v.driverSessionId = rv.driverSessionId;
+    if (rv.driverSessionId === localSessionId) {
+      this.mountedVehicle = v;
+      return;
+    }
+    if (this.mountedVehicle?.id === v.id && rv.driverSessionId !== localSessionId) {
+      this.mountedVehicle = null;
+    }
+    v.targetX = rv.x;
+    v.targetY = rv.y;
+    v.targetZ = rv.z;
+    v.targetYaw = rv.yaw;
+    v.speed = rv.speed;
+  }
+
+  public removeVehicle(id: string): void {
+    const v = this.vehicles.get(id);
+    if (!v) return;
+    this.scene.remove(v.mesh);
+    this.vehicles.delete(id);
+    if (this.mountedVehicle?.id === id) {
+      this.mountedVehicle = null;
+    }
+  }
+
+  public toggleMountNearest(playerPos: THREE.Vector3): {
+    mounted: VehicleInstance | null;
+    action: 'mounted' | 'dismounted' | 'none';
+  } {
     if (this.mountedVehicle) {
       this.mountedVehicle = null;
       return { mounted: null, action: 'dismounted' };
@@ -166,6 +217,7 @@ export class VehicleManager {
     let closest: VehicleInstance | null = null;
     let bestDist = 4.2;
     this.vehicles.forEach((v) => {
+      if (v.driverSessionId) return;
       const d = Math.hypot(v.x - playerPos.x, v.y - playerPos.y, v.z - playerPos.z);
       if (d < bestDist) {
         bestDist = d;
@@ -184,11 +236,32 @@ export class VehicleManager {
     world: VoxelWorld,
     dt: number,
     keys: Record<string, boolean>,
-    onSplash?: (x: number, y: number, z: number) => void
+    onSplash?: (x: number, y: number, z: number) => void,
+    isMultiplayer = false
   ) {
     this.vehicles.forEach((v) => {
       v.phase += dt * 3.0;
       const isMounted = this.mountedVehicle?.id === v.id;
+
+      // Remote-driven or remote parked vehicle in multiplayer -> smooth interpolation
+      if (isMultiplayer && !isMounted && v.targetX !== undefined && v.targetY !== undefined && v.targetZ !== undefined) {
+        const alpha = 1 - Math.exp(-12 * dt);
+        v.x = THREE.MathUtils.lerp(v.x, v.targetX, alpha);
+        v.y = THREE.MathUtils.lerp(v.y, v.targetY, alpha);
+        v.z = THREE.MathUtils.lerp(v.z, v.targetZ, alpha);
+        if (v.targetYaw !== undefined) {
+          v.yaw = THREE.MathUtils.lerp(v.yaw, v.targetYaw, alpha);
+        }
+        if (v.wheels) {
+          for (const w of v.wheels) {
+            w.rotation.x -= (v.speed * dt) / 0.29;
+          }
+        }
+        v.mesh.position.set(v.x, v.y, v.z);
+        v.mesh.rotation.y = v.yaw;
+        return;
+      }
+
       const maxSpeed = v.type === 'bike' ? 19 : v.type === 'car' ? 16 : 13;
 
       let steer = 0;
@@ -232,7 +305,6 @@ export class VehicleManager {
           v.speed *= -0.25;
         }
 
-        // True damped Archimedes boat buoyancy on water surface
         if (inWater) {
           const waterBlockY = curBlock === BlockType.WATER ? Math.floor(v.y) : Math.floor(v.y - 0.15);
           const waveY = Math.sin(v.x * 1.4 + v.phase) * 0.04;
@@ -241,8 +313,18 @@ export class VehicleManager {
           v.vy += (28 * 1.6 * sub - 28) * dt;
           v.vy *= Math.exp(-6.5 * dt);
           v.y += v.vy * dt;
-          v.mesh.rotation.x = THREE.MathUtils.damp(v.mesh.rotation.x, (v.speed / maxSpeed) * 0.06 + waveY * 0.6, 8, dt);
-          v.mesh.rotation.z = THREE.MathUtils.damp(v.mesh.rotation.z, steer * 0.12 * Math.min(1, Math.abs(v.speed) / 6), 8, dt);
+          v.mesh.rotation.x = THREE.MathUtils.damp(
+            v.mesh.rotation.x,
+            (v.speed / maxSpeed) * 0.06 + waveY * 0.6,
+            8,
+            dt
+          );
+          v.mesh.rotation.z = THREE.MathUtils.damp(
+            v.mesh.rotation.z,
+            steer * 0.12 * Math.min(1, Math.abs(v.speed) / 6),
+            8,
+            dt
+          );
         } else {
           v.speed *= Math.exp(-8 * dt);
           if (belowBlock === BlockType.AIR) {
@@ -254,7 +336,6 @@ export class VehicleManager {
           }
         }
       } else {
-        // Land vehicles: step up 1-block slopes automatically with spring wheel spin
         if (footBlock !== BlockType.AIR && footBlock !== BlockType.WATER && chestBlock === BlockType.AIR) {
           v.y += 1.02;
           v.x = nextX;
@@ -274,7 +355,6 @@ export class VehicleManager {
           v.y = Math.floor(v.y - 0.15) + 1;
         }
 
-        // Spin wheels proportional to distance rolled
         if (v.wheels) {
           for (const w of v.wheels) {
             w.rotation.x -= (v.speed * dt) / 0.29;

@@ -12,10 +12,16 @@ import {
   BlockType,
   CHUNK_SIZE_X,
   CHUNK_SIZE_Z,
+  type ContainerStateData,
   GameMode,
+  type MobType,
   PersistedChatMessage,
+  type PersistedMobRecord,
   PersistedPlayerRecord,
+  type PersistedVehicleRecord,
   PlayerRole,
+  type VehicleType,
+  type WeatherType,
 } from '../types/world.js';
 
 export type WorldStorageMode = 'sqlite' | 'turso';
@@ -56,10 +62,16 @@ const SCHEMA_STATEMENTS: string[] = [
     pitch REAL NOT NULL,
     health REAL NOT NULL DEFAULT 20,
     hunger REAL NOT NULL DEFAULT 20,
+    oxygen INTEGER NOT NULL DEFAULT 20,
     kills INTEGER NOT NULL DEFAULT 0,
     deaths INTEGER NOT NULL DEFAULT 0,
+    armor INTEGER NOT NULL DEFAULT 0,
+    xp INTEGER NOT NULL DEFAULT 0,
+    level INTEGER NOT NULL DEFAULT 1,
     is_flying INTEGER NOT NULL DEFAULT 0,
     inventory_json TEXT,
+    waypoints_json TEXT,
+    advancements_json TEXT,
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL
   )`,
@@ -78,6 +90,36 @@ const SCHEMA_STATEMENTS: string[] = [
     action TEXT NOT NULL,
     details TEXT NOT NULL,
     created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS block_entities (
+    x INTEGER NOT NULL,
+    y INTEGER NOT NULL,
+    z INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (x, y, z)
+  )`,
+  `CREATE TABLE IF NOT EXISTS world_mobs (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    yaw REAL NOT NULL DEFAULT 0,
+    health REAL NOT NULL,
+    max_health REAL NOT NULL,
+    is_boss INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS world_vehicles (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    z REAL NOT NULL,
+    yaw REAL NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
   )`,
 ];
 
@@ -100,10 +142,11 @@ const SQL_UPSERT_PLAYER = `
   INSERT INTO players (
     player_key, nickname, role, game_mode,
     x, y, z, yaw, pitch,
-    health, hunger, kills, deaths, is_flying, inventory_json,
+    health, hunger, oxygen, kills, deaths, armor, xp, level,
+    is_flying, inventory_json, waypoints_json, advancements_json,
     first_seen, last_seen
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(player_key) DO UPDATE SET
     nickname = excluded.nickname,
     role = excluded.role,
@@ -115,10 +158,16 @@ const SQL_UPSERT_PLAYER = `
     pitch = excluded.pitch,
     health = excluded.health,
     hunger = excluded.hunger,
+    oxygen = excluded.oxygen,
     kills = excluded.kills,
     deaths = excluded.deaths,
+    armor = excluded.armor,
+    xp = excluded.xp,
+    level = excluded.level,
     is_flying = excluded.is_flying,
     inventory_json = COALESCE(excluded.inventory_json, players.inventory_json),
+    waypoints_json = COALESCE(excluded.waypoints_json, players.waypoints_json),
+    advancements_json = COALESCE(excluded.advancements_json, players.advancements_json),
     last_seen = excluded.last_seen
 `;
 
@@ -131,6 +180,48 @@ const SQL_INSERT_AUDIT = `
   INSERT INTO audit_logs (actor_key, actor_name, action, details, created_at)
   VALUES (?, ?, ?, ?, ?)
 `;
+
+const SQL_UPSERT_CONTAINER = `
+  INSERT INTO block_entities (x, y, z, kind, state_json, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(x, y, z) DO UPDATE SET
+    kind = excluded.kind,
+    state_json = excluded.state_json,
+    updated_at = excluded.updated_at
+`;
+
+const SQL_DELETE_CONTAINER = `DELETE FROM block_entities WHERE x = ? AND y = ? AND z = ?`;
+
+const SQL_UPSERT_MOB = `
+  INSERT INTO world_mobs (id, type, x, y, z, yaw, health, max_health, is_boss, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET
+    type = excluded.type,
+    x = excluded.x,
+    y = excluded.y,
+    z = excluded.z,
+    yaw = excluded.yaw,
+    health = excluded.health,
+    max_health = excluded.max_health,
+    is_boss = excluded.is_boss,
+    updated_at = excluded.updated_at
+`;
+
+const SQL_DELETE_MOB = `DELETE FROM world_mobs WHERE id = ?`;
+
+const SQL_UPSERT_VEHICLE = `
+  INSERT INTO world_vehicles (id, type, x, y, z, yaw, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET
+    type = excluded.type,
+    x = excluded.x,
+    y = excluded.y,
+    z = excluded.z,
+    yaw = excluded.yaw,
+    updated_at = excluded.updated_at
+`;
+
+const SQL_DELETE_VEHICLE = `DELETE FROM world_vehicles WHERE id = ?`;
 
 const TURSO_BATCH_CHUNK_SIZE = 250;
 const ALLOWED_TURSO_PROTOCOLS = new Set(['libsql:', 'https:', 'http:', 'wss:', 'ws:', 'file:']);
@@ -151,6 +242,12 @@ export class WorldStore {
   private stmtUpsertPlayer: Database.Statement | null = null;
   private stmtInsertChat: Database.Statement | null = null;
   private stmtInsertAudit: Database.Statement | null = null;
+  private stmtUpsertContainer: Database.Statement | null = null;
+  private stmtDeleteContainer: Database.Statement | null = null;
+  private stmtUpsertMob: Database.Statement | null = null;
+  private stmtDeleteMob: Database.Statement | null = null;
+  private stmtUpsertVehicle: Database.Statement | null = null;
+  private stmtDeleteVehicle: Database.Statement | null = null;
 
   private initialized = false;
   private closed = false;
@@ -160,9 +257,13 @@ export class WorldStore {
   private worldSeed: number;
   private timeOfDay = 0.28;
   private lastPersistedTimeOfDay = 0.28;
+  private weather: WeatherType = 'clear';
   private blockMap = new Map<string, BlockType>();
   private chunkBlocksMap = new Map<string, Map<string, BlockDelta>>();
   private playersCache = new Map<string, PersistedPlayerRecord>();
+  private containersCache = new Map<string, ContainerStateData>();
+  private mobsCache = new Map<string, PersistedMobRecord>();
+  private vehiclesCache = new Map<string, PersistedVehicleRecord>();
   private chatCache: PersistedChatMessage[] = [];
   private nextChatId = 1;
 
@@ -248,16 +349,18 @@ export class WorldStore {
       db.exec(ddl);
     }
 
-    // Safe additive migration for existing SQLite databases created before PvP stats
+    // Safe additive migrations for existing SQLite databases
     const playerCols = new Set(
       (db.prepare('PRAGMA table_info(players)').all() as { name: string }[]).map((c) => c.name)
     );
-    if (!playerCols.has('kills')) {
-      db.exec('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
-    }
-    if (!playerCols.has('deaths')) {
-      db.exec('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
-    }
+    if (!playerCols.has('kills')) db.exec('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
+    if (!playerCols.has('deaths')) db.exec('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
+    if (!playerCols.has('armor')) db.exec('ALTER TABLE players ADD COLUMN armor INTEGER NOT NULL DEFAULT 0');
+    if (!playerCols.has('xp')) db.exec('ALTER TABLE players ADD COLUMN xp INTEGER NOT NULL DEFAULT 0');
+    if (!playerCols.has('level')) db.exec('ALTER TABLE players ADD COLUMN level INTEGER NOT NULL DEFAULT 1');
+    if (!playerCols.has('oxygen')) db.exec('ALTER TABLE players ADD COLUMN oxygen INTEGER NOT NULL DEFAULT 20');
+    if (!playerCols.has('waypoints_json')) db.exec('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
+    if (!playerCols.has('advancements_json')) db.exec('ALTER TABLE players ADD COLUMN advancements_json TEXT');
 
     this.db = db;
     this.stmtSetMeta = db.prepare(SQL_UPSERT_META);
@@ -265,6 +368,12 @@ export class WorldStore {
     this.stmtUpsertPlayer = db.prepare(SQL_UPSERT_PLAYER);
     this.stmtInsertChat = db.prepare(SQL_INSERT_CHAT);
     this.stmtInsertAudit = db.prepare(SQL_INSERT_AUDIT);
+    this.stmtUpsertContainer = db.prepare(SQL_UPSERT_CONTAINER);
+    this.stmtDeleteContainer = db.prepare(SQL_DELETE_CONTAINER);
+    this.stmtUpsertMob = db.prepare(SQL_UPSERT_MOB);
+    this.stmtDeleteMob = db.prepare(SQL_DELETE_MOB);
+    this.stmtUpsertVehicle = db.prepare(SQL_UPSERT_VEHICLE);
+    this.stmtDeleteVehicle = db.prepare(SQL_DELETE_VEHICLE);
 
     const now = Date.now();
     const seedRow = db.prepare('SELECT value FROM world_meta WHERE key = ?').get('seed') as
@@ -290,6 +399,16 @@ export class WorldStore {
     }
     this.lastPersistedTimeOfDay = this.timeOfDay;
 
+    const weatherRow = db.prepare('SELECT value FROM world_meta WHERE key = ?').get('weather') as
+      | { value: string }
+      | undefined;
+    if (!weatherRow) {
+      this.stmtSetMeta.run('weather', 'clear', now);
+      this.weather = 'clear';
+    } else {
+      this.weather = (weatherRow.value as WeatherType) || 'clear';
+    }
+
     const blockRows = db
       .prepare('SELECT x, y, z, cx, cz, block_type AS type FROM block_mods')
       .all() as { x: number; y: number; z: number; cx: number; cz: number; type: number }[];
@@ -304,16 +423,39 @@ export class WorldStore {
           game_mode AS gameMode,
           x, y, z, yaw, pitch,
           health, hunger,
+          COALESCE(oxygen, 20) AS oxygen,
           COALESCE(kills, 0) AS kills,
           COALESCE(deaths, 0) AS deaths,
+          COALESCE(armor, 0) AS armor,
+          COALESCE(xp, 0) AS experience,
+          COALESCE(level, 1) AS level,
           is_flying AS isFlying,
           inventory_json AS inventoryJson,
+          waypoints_json AS waypointsJson,
+          advancements_json AS advancementsJson,
           first_seen AS firstSeen,
           last_seen AS lastSeen
         FROM players`
       )
       .all() as (Omit<PersistedPlayerRecord, 'isFlying'> & { isFlying: number })[];
     this.hydratePlayerCache(playerRows);
+
+    const containerRows = db
+      .prepare('SELECT x, y, z, kind, state_json AS stateJson FROM block_entities')
+      .all() as { x: number; y: number; z: number; kind: string; stateJson: string }[];
+    this.hydrateContainerCache(containerRows);
+
+    const mobRows = db
+      .prepare(
+        'SELECT id, type, x, y, z, yaw, health, max_health AS maxHealth, is_boss AS isBoss, updated_at AS updatedAt FROM world_mobs'
+      )
+      .all() as (Omit<PersistedMobRecord, 'isBoss'> & { isBoss: number })[];
+    this.hydrateMobCache(mobRows);
+
+    const vehicleRows = db
+      .prepare('SELECT id, type, x, y, z, yaw, updated_at AS updatedAt FROM world_vehicles')
+      .all() as PersistedVehicleRecord[];
+    this.hydrateVehicleCache(vehicleRows);
 
     const maxRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM chat_messages').get() as
       | { maxId: number }
@@ -340,7 +482,6 @@ export class WorldStore {
   private async initTurso(): Promise<void> {
     if (!this.libsql) return;
 
-    // Ensure parent dir exists when testing Turso driver with a local file: URL
     if (this.tursoUrl.startsWith('file:')) {
       const filePath = this.tursoUrl.slice('file:'.length);
       if (filePath && filePath !== ':memory:') {
@@ -350,22 +491,26 @@ export class WorldStore {
 
     await this.libsql.batch(SCHEMA_STATEMENTS, 'write');
 
-    // Safe additive migration for existing Turso databases created before PvP stats
+    // Safe additive migrations for existing Turso databases
     const tableInfoRes = await this.libsql.execute('PRAGMA table_info(players)');
     const existingCols = new Set(tableInfoRes.rows.map((r) => String(r.name ?? '')));
     const migrationStmts: string[] = [];
-    if (!existingCols.has('kills')) {
-      migrationStmts.push('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
-    }
-    if (!existingCols.has('deaths')) {
-      migrationStmts.push('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
-    }
+    if (!existingCols.has('kills')) migrationStmts.push('ALTER TABLE players ADD COLUMN kills INTEGER NOT NULL DEFAULT 0');
+    if (!existingCols.has('deaths')) migrationStmts.push('ALTER TABLE players ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0');
+    if (!existingCols.has('armor')) migrationStmts.push('ALTER TABLE players ADD COLUMN armor INTEGER NOT NULL DEFAULT 0');
+    if (!existingCols.has('xp')) migrationStmts.push('ALTER TABLE players ADD COLUMN xp INTEGER NOT NULL DEFAULT 0');
+    if (!existingCols.has('level')) migrationStmts.push('ALTER TABLE players ADD COLUMN level INTEGER NOT NULL DEFAULT 1');
+    if (!existingCols.has('oxygen')) migrationStmts.push('ALTER TABLE players ADD COLUMN oxygen INTEGER NOT NULL DEFAULT 20');
+    if (!existingCols.has('waypoints_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
+    if (!existingCols.has('advancements_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN advancements_json TEXT');
     if (migrationStmts.length > 0) {
       await this.libsql.batch(migrationStmts, 'write');
     }
 
     const now = Date.now();
-    const metaRes = await this.libsql.execute('SELECT key, value FROM world_meta WHERE key IN (\'seed\', \'time_of_day\')');
+    const metaRes = await this.libsql.execute(
+      "SELECT key, value FROM world_meta WHERE key IN ('seed', 'time_of_day', 'weather')"
+    );
     const metaMap = new Map<string, string>();
     for (const row of metaRes.rows) {
       metaMap.set(String(row.key), String(row.value));
@@ -391,13 +536,19 @@ export class WorldStore {
     }
     this.lastPersistedTimeOfDay = this.timeOfDay;
 
+    const existingWeather = metaMap.get('weather');
+    if (existingWeather === undefined) {
+      this.weather = 'clear';
+      metaInserts.push({ sql: SQL_UPSERT_META, args: ['weather', 'clear', now] });
+    } else {
+      this.weather = (existingWeather as WeatherType) || 'clear';
+    }
+
     if (metaInserts.length > 0) {
       await this.libsql.batch(metaInserts, 'write');
     }
 
-    const blocksRes = await this.libsql.execute(
-      'SELECT x, y, z, cx, cz, block_type AS type FROM block_mods'
-    );
+    const blocksRes = await this.libsql.execute('SELECT x, y, z, cx, cz, block_type AS type FROM block_mods');
     const blockRows = blocksRes.rows.map((r) => ({
       x: Number(r.x),
       y: Number(r.y),
@@ -416,10 +567,16 @@ export class WorldStore {
         game_mode AS gameMode,
         x, y, z, yaw, pitch,
         health, hunger,
+        COALESCE(oxygen, 20) AS oxygen,
         COALESCE(kills, 0) AS kills,
         COALESCE(deaths, 0) AS deaths,
+        COALESCE(armor, 0) AS armor,
+        COALESCE(xp, 0) AS experience,
+        COALESCE(level, 1) AS level,
         is_flying AS isFlying,
         inventory_json AS inventoryJson,
+        waypoints_json AS waypointsJson,
+        advancements_json AS advancementsJson,
         first_seen AS firstSeen,
         last_seen AS lastSeen
       FROM players`
@@ -436,14 +593,65 @@ export class WorldStore {
       pitch: Number(r.pitch),
       health: Number(r.health),
       hunger: Number(r.hunger),
+      oxygen: Number(r.oxygen ?? 20),
       kills: Number(r.kills ?? 0),
       deaths: Number(r.deaths ?? 0),
+      armor: Number(r.armor ?? 0),
+      experience: Number(r.experience ?? 0),
+      level: Number(r.level ?? 1),
       isFlying: Number(r.isFlying),
       inventoryJson: r.inventoryJson === null || r.inventoryJson === undefined ? null : String(r.inventoryJson),
+      waypointsJson: r.waypointsJson === null || r.waypointsJson === undefined ? null : String(r.waypointsJson),
+      advancementsJson:
+        r.advancementsJson === null || r.advancementsJson === undefined ? null : String(r.advancementsJson),
       firstSeen: Number(r.firstSeen),
       lastSeen: Number(r.lastSeen),
     }));
     this.hydratePlayerCache(playerRows);
+
+    const containersRes = await this.libsql.execute('SELECT x, y, z, kind, state_json AS stateJson FROM block_entities');
+    this.hydrateContainerCache(
+      containersRes.rows.map((r) => ({
+        x: Number(r.x),
+        y: Number(r.y),
+        z: Number(r.z),
+        kind: String(r.kind),
+        stateJson: String(r.stateJson),
+      }))
+    );
+
+    const mobsRes = await this.libsql.execute(
+      'SELECT id, type, x, y, z, yaw, health, max_health AS maxHealth, is_boss AS isBoss, updated_at AS updatedAt FROM world_mobs'
+    );
+    this.hydrateMobCache(
+      mobsRes.rows.map((r) => ({
+        id: String(r.id),
+        type: String(r.type) as MobType,
+        x: Number(r.x),
+        y: Number(r.y),
+        z: Number(r.z),
+        yaw: Number(r.yaw),
+        health: Number(r.health),
+        maxHealth: Number(r.maxHealth),
+        isBoss: Number(r.isBoss),
+        updatedAt: Number(r.updatedAt),
+      }))
+    );
+
+    const vehiclesRes = await this.libsql.execute(
+      'SELECT id, type, x, y, z, yaw, updated_at AS updatedAt FROM world_vehicles'
+    );
+    this.hydrateVehicleCache(
+      vehiclesRes.rows.map((r) => ({
+        id: String(r.id),
+        type: String(r.type) as VehicleType,
+        x: Number(r.x),
+        y: Number(r.y),
+        z: Number(r.z),
+        yaw: Number(r.yaw),
+        updatedAt: Number(r.updatedAt),
+      }))
+    );
 
     const maxChatRes = await this.libsql.execute('SELECT COALESCE(MAX(id), 0) AS maxId FROM chat_messages');
     const maxId = maxChatRes.rows[0] ? Number(maxChatRes.rows[0].maxId ?? 0) : 0;
@@ -500,10 +708,62 @@ export class WorldStore {
       const r = rows[i];
       this.playersCache.set(r.playerKey, {
         ...r,
+        oxygen: Number.isFinite(r.oxygen ?? 20) ? Math.max(0, Math.min(20, Math.round(r.oxygen ?? 20))) : 20,
         kills: Number.isFinite(r.kills) ? Math.max(0, Math.floor(r.kills)) : 0,
         deaths: Number.isFinite(r.deaths) ? Math.max(0, Math.floor(r.deaths)) : 0,
+        armor: Number.isFinite(r.armor ?? 0) ? Math.max(0, Math.floor(r.armor ?? 0)) : 0,
+        experience: Number.isFinite(r.experience ?? 0) ? Math.max(0, Math.floor(r.experience ?? 0)) : 0,
+        level: Number.isFinite(r.level ?? 1) ? Math.max(1, Math.floor(r.level ?? 1)) : 1,
         isFlying: Boolean(r.isFlying),
       });
+    }
+  }
+
+  private hydrateContainerCache(
+    rows: { x: number; y: number; z: number; kind: string; stateJson: string }[]
+  ): void {
+    this.containersCache.clear();
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.stateJson) as Partial<ContainerStateData>;
+        const kind = r.kind === 'furnace' ? 'furnace' : 'chest';
+        const defaultSlots = kind === 'furnace' ? 3 : 27;
+        const slots = Array.isArray(parsed.slots)
+          ? parsed.slots
+          : new Array(defaultSlots).fill(null);
+        this.containersCache.set(`${r.x},${r.y},${r.z}`, {
+          x: r.x,
+          y: r.y,
+          z: r.z,
+          kind,
+          slots,
+          burnTime: typeof parsed.burnTime === 'number' ? parsed.burnTime : 0,
+          maxBurnTime: typeof parsed.maxBurnTime === 'number' ? parsed.maxBurnTime : 0,
+          cookTime: typeof parsed.cookTime === 'number' ? parsed.cookTime : 0,
+          maxCookTime: typeof parsed.maxCookTime === 'number' ? parsed.maxCookTime : 4,
+        });
+      } catch {
+        // Ignore corrupt container JSON
+      }
+    }
+  }
+
+  private hydrateMobCache(
+    rows: (Omit<PersistedMobRecord, 'isBoss'> & { isBoss: number })[]
+  ): void {
+    this.mobsCache.clear();
+    for (const r of rows) {
+      this.mobsCache.set(r.id, {
+        ...r,
+        isBoss: Boolean(r.isBoss),
+      });
+    }
+  }
+
+  private hydrateVehicleCache(rows: PersistedVehicleRecord[]): void {
+    this.vehiclesCache.clear();
+    for (const r of rows) {
+      this.vehiclesCache.set(r.id, r);
     }
   }
 
@@ -533,6 +793,26 @@ export class WorldStore {
 
   public getTimeOfDay(): number {
     return this.timeOfDay;
+  }
+
+  public getWeather(): WeatherType {
+    return this.weather;
+  }
+
+  public saveWeather(weather: WeatherType): void {
+    if (this.weather === weather) return;
+    this.weather = weather;
+    const now = Date.now();
+    if (this.db && this.stmtSetMeta) {
+      this.stmtSetMeta.run('weather', weather, now);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_META,
+          args: ['weather', weather, now],
+        });
+      });
+    }
   }
 
   public saveTimeOfDay(timeOfDay: number, force = false): void {
@@ -565,7 +845,6 @@ export class WorldStore {
     if (changes.length === 0) return;
     const now = Date.now();
 
-    // Deduplicate overlapping edits within the batch and update read-through cache
     const deduped = new Map<string, BlockDelta>();
     for (let i = 0; i < changes.length; i++) {
       const b = changes[i];
@@ -645,11 +924,26 @@ export class WorldStore {
   public savePlayer(record: PersistedPlayerRecord): void {
     const prev = this.playersCache.get(record.playerKey);
     const mergedInventory = record.inventoryJson !== null ? record.inventoryJson : prev?.inventoryJson ?? null;
+    const mergedWaypoints =
+      record.waypointsJson !== undefined && record.waypointsJson !== null
+        ? record.waypointsJson
+        : prev?.waypointsJson ?? null;
+    const mergedAdvancements =
+      record.advancementsJson !== undefined && record.advancementsJson !== null
+        ? record.advancementsJson
+        : prev?.advancementsJson ?? null;
+
     const cached: PersistedPlayerRecord = {
       ...record,
+      oxygen: Math.max(0, Math.min(20, Math.round(record.oxygen ?? prev?.oxygen ?? 20))),
       kills: Math.max(0, Math.floor(record.kills ?? prev?.kills ?? 0)),
       deaths: Math.max(0, Math.floor(record.deaths ?? prev?.deaths ?? 0)),
+      armor: Math.max(0, Math.floor(record.armor ?? prev?.armor ?? 0)),
+      experience: Math.max(0, Math.floor(record.experience ?? prev?.experience ?? 0)),
+      level: Math.max(1, Math.floor(record.level ?? prev?.level ?? 1)),
       inventoryJson: mergedInventory,
+      waypointsJson: mergedWaypoints,
+      advancementsJson: mergedAdvancements,
     };
     this.playersCache.set(record.playerKey, cached);
 
@@ -666,10 +960,16 @@ export class WorldStore {
         cached.pitch,
         cached.health,
         cached.hunger,
+        cached.oxygen ?? 20,
         cached.kills,
         cached.deaths,
+        cached.armor ?? 0,
+        cached.experience ?? 0,
+        cached.level ?? 1,
         cached.isFlying ? 1 : 0,
         record.inventoryJson,
+        record.waypointsJson ?? null,
+        record.advancementsJson ?? null,
         cached.firstSeen,
         cached.lastSeen
       );
@@ -689,13 +989,171 @@ export class WorldStore {
             cached.pitch,
             cached.health,
             cached.hunger,
+            cached.oxygen ?? 20,
             cached.kills,
             cached.deaths,
+            cached.armor ?? 0,
+            cached.experience ?? 0,
+            cached.level ?? 1,
             cached.isFlying ? 1 : 0,
             record.inventoryJson,
+            record.waypointsJson ?? null,
+            record.advancementsJson ?? null,
             cached.firstSeen,
             cached.lastSeen,
           ],
+        });
+      });
+    }
+  }
+
+  public getContainer(x: number, y: number, z: number): ContainerStateData | null {
+    const c = this.containersCache.get(`${x},${y},${z}`);
+    if (!c) return null;
+    return {
+      ...c,
+      slots: c.slots.map((s) => (s ? { ...s } : null)),
+    };
+  }
+
+  public getAllContainers(): ContainerStateData[] {
+    return Array.from(this.containersCache.values()).map((c) => ({
+      ...c,
+      slots: c.slots.map((s) => (s ? { ...s } : null)),
+    }));
+  }
+
+  public saveContainer(container: ContainerStateData): void {
+    const key = `${container.x},${container.y},${container.z}`;
+    const copy: ContainerStateData = {
+      ...container,
+      slots: container.slots.map((s) => (s ? { ...s } : null)),
+    };
+    this.containersCache.set(key, copy);
+    const stateJson = JSON.stringify({
+      slots: copy.slots,
+      burnTime: copy.burnTime ?? 0,
+      maxBurnTime: copy.maxBurnTime ?? 0,
+      cookTime: copy.cookTime ?? 0,
+      maxCookTime: copy.maxCookTime ?? 4,
+    });
+    const now = Date.now();
+    if (this.db && this.stmtUpsertContainer) {
+      this.stmtUpsertContainer.run(copy.x, copy.y, copy.z, copy.kind, stateJson, now);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_CONTAINER,
+          args: [copy.x, copy.y, copy.z, copy.kind, stateJson, now],
+        });
+      });
+    }
+  }
+
+  public deleteContainer(x: number, y: number, z: number): void {
+    const key = `${x},${y},${z}`;
+    if (!this.containersCache.delete(key)) return;
+    if (this.db && this.stmtDeleteContainer) {
+      this.stmtDeleteContainer.run(x, y, z);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_DELETE_CONTAINER,
+          args: [x, y, z],
+        });
+      });
+    }
+  }
+
+  public getAllMobs(): PersistedMobRecord[] {
+    return Array.from(this.mobsCache.values()).map((m) => ({ ...m }));
+  }
+
+  public saveMob(mob: PersistedMobRecord): void {
+    this.mobsCache.set(mob.id, { ...mob });
+    if (this.db && this.stmtUpsertMob) {
+      this.stmtUpsertMob.run(
+        mob.id,
+        mob.type,
+        mob.x,
+        mob.y,
+        mob.z,
+        mob.yaw,
+        mob.health,
+        mob.maxHealth,
+        mob.isBoss ? 1 : 0,
+        mob.updatedAt
+      );
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_MOB,
+          args: [
+            mob.id,
+            mob.type,
+            mob.x,
+            mob.y,
+            mob.z,
+            mob.yaw,
+            mob.health,
+            mob.maxHealth,
+            mob.isBoss ? 1 : 0,
+            mob.updatedAt,
+          ],
+        });
+      });
+    }
+  }
+
+  public deleteMob(id: string): void {
+    if (!this.mobsCache.delete(id)) return;
+    if (this.db && this.stmtDeleteMob) {
+      this.stmtDeleteMob.run(id);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_DELETE_MOB,
+          args: [id],
+        });
+      });
+    }
+  }
+
+  public getAllVehicles(): PersistedVehicleRecord[] {
+    return Array.from(this.vehiclesCache.values()).map((v) => ({ ...v }));
+  }
+
+  public saveVehicle(vehicle: PersistedVehicleRecord): void {
+    this.vehiclesCache.set(vehicle.id, { ...vehicle });
+    if (this.db && this.stmtUpsertVehicle) {
+      this.stmtUpsertVehicle.run(
+        vehicle.id,
+        vehicle.type,
+        vehicle.x,
+        vehicle.y,
+        vehicle.z,
+        vehicle.yaw,
+        vehicle.updatedAt
+      );
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_VEHICLE,
+          args: [vehicle.id, vehicle.type, vehicle.x, vehicle.y, vehicle.z, vehicle.yaw, vehicle.updatedAt],
+        });
+      });
+    }
+  }
+
+  public deleteVehicle(id: string): void {
+    if (!this.vehiclesCache.delete(id)) return;
+    if (this.db && this.stmtDeleteVehicle) {
+      this.stmtDeleteVehicle.run(id);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_DELETE_VEHICLE,
+          args: [id],
         });
       });
     }

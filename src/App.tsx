@@ -29,6 +29,8 @@ import {
   GlobalChatMessage,
   OnlinePlayerEntry,
   KillFeedEntry,
+  ContainerStateInbound,
+  RemoteVehicleState,
 } from './game/types';
 import { MultiplayerClient } from './game/network';
 import { VoxelWorld } from './game/world';
@@ -79,11 +81,13 @@ const SAVE_KEY = 'mc_save_world_v2';
 function addItemToInventoryList(
   inv: (ItemStack | null)[],
   id: ItemId,
-  count: number
+  count: number,
+  durability?: number,
+  maxDurability?: number
 ): (ItemStack | null)[] {
   const next = inv.map((s) => (s ? { ...s } : null));
   let remaining = count;
-  const maxDur = ITEM_MAX_DURABILITY[id];
+  const maxDur = maxDurability ?? ITEM_MAX_DURABILITY[id];
   const stackLimit = maxDur ? 1 : 64;
 
   if (stackLimit > 1) {
@@ -99,10 +103,124 @@ function addItemToInventoryList(
   for (let i = 0; i < next.length && remaining > 0; i++) {
     if (!next[i]) {
       const add = Math.min(stackLimit, remaining);
-      next[i] = maxDur ? { id, count: add, durability: maxDur, maxDurability: maxDur } : { id, count: add };
+      next[i] = maxDur
+        ? { id, count: add, durability: durability ?? maxDur, maxDurability: maxDur }
+        : { id, count: add };
       remaining -= add;
     }
   }
+  return next;
+}
+
+function cloneInventoryStacks(inv: (ItemStack | null)[]): (ItemStack | null)[] {
+  return inv.map((s) => (s ? { ...s } : null));
+}
+
+function itemStackSig(s: ItemStack): string {
+  return `${s.id}|${s.durability ?? ''}|${s.maxDurability ?? ''}`;
+}
+
+function reconcileServerInventoryWithLocal(
+  localInv: (ItemStack | null)[],
+  baseServerInv: (ItemStack | null)[],
+  nextServerInv: (ItemStack | null)[]
+): (ItemStack | null)[] {
+  const next = cloneInventoryStacks(localInv);
+  const deltaMap = new Map<
+    string,
+    { sample: ItemStack; delta: number; removedSlots: number[]; addedSlots: number[] }
+  >();
+
+  const len = Math.max(baseServerInv.length, nextServerInv.length);
+  for (let i = 0; i < len; i++) {
+    const b = baseServerInv[i] ?? null;
+    const n = nextServerInv[i] ?? null;
+    if (b && b.count > 0) {
+      const sig = itemStackSig(b);
+      let entry = deltaMap.get(sig);
+      if (!entry) {
+        entry = { sample: b, delta: 0, removedSlots: [], addedSlots: [] };
+        deltaMap.set(sig, entry);
+      }
+      entry.delta -= b.count;
+      if (!n || itemStackSig(n) !== sig || n.count < b.count) {
+        entry.removedSlots.push(i);
+      }
+    }
+    if (n && n.count > 0) {
+      const sig = itemStackSig(n);
+      let entry = deltaMap.get(sig);
+      if (!entry) {
+        entry = { sample: n, delta: 0, removedSlots: [], addedSlots: [] };
+        deltaMap.set(sig, entry);
+      }
+      entry.delta += n.count;
+      if (!b || itemStackSig(b) !== sig || n.count > b.count) {
+        entry.addedSlots.push(i);
+      }
+    }
+  }
+
+  deltaMap.forEach((entry, sig) => {
+    if (entry.delta >= 0) return;
+    let toRemove = -entry.delta;
+    const trySlot = (idx: number, matchByIdOnly = false) => {
+      const cur = next[idx];
+      if (!cur || toRemove <= 0) return;
+      if (matchByIdOnly) {
+        if (cur.id !== entry.sample.id) return;
+      } else if (itemStackSig(cur) !== sig) {
+        return;
+      }
+      const take = Math.min(cur.count, toRemove);
+      cur.count -= take;
+      toRemove -= take;
+      if (cur.count <= 0) next[idx] = null;
+    };
+    for (const idx of entry.removedSlots) trySlot(idx);
+    for (let i = 0; i < next.length && toRemove > 0; i++) trySlot(i);
+    // Fallback for durable tools whose local durability drifted slightly before server ack
+    if (toRemove > 0 && (entry.sample.maxDurability || ITEM_MAX_DURABILITY[entry.sample.id])) {
+      for (const idx of entry.removedSlots) trySlot(idx, true);
+      for (let i = 0; i < next.length && toRemove > 0; i++) trySlot(i, true);
+    }
+  });
+
+  deltaMap.forEach((entry) => {
+    if (entry.delta <= 0) return;
+    let remaining = entry.delta;
+    const s = entry.sample;
+    const maxDur = s.maxDurability ?? ITEM_MAX_DURABILITY[s.id];
+    const stackLimit = maxDur ? 1 : 64;
+
+    for (const idx of entry.addedSlots) {
+      if (remaining <= 0) break;
+      const cur = next[idx];
+      if (!cur) {
+        const add = Math.min(stackLimit, remaining);
+        next[idx] = maxDur
+          ? { id: s.id, count: add, durability: s.durability ?? maxDur, maxDurability: maxDur }
+          : { id: s.id, count: add };
+        remaining -= add;
+      } else if (!maxDur && cur.id === s.id && cur.count < 64) {
+        const add = Math.min(64 - cur.count, remaining);
+        cur.count += add;
+        remaining -= add;
+      }
+    }
+
+    if (remaining > 0) {
+      const added = addItemToInventoryList(
+        next,
+        s.id as ItemId,
+        remaining,
+        s.durability,
+        s.maxDurability
+      );
+      for (let i = 0; i < next.length; i++) next[i] = added[i];
+    }
+  });
+
   return next;
 }
 
@@ -259,10 +377,84 @@ export default function App() {
   const remotePlayersRef = useRef<Map<string, PlayerModel>>(new Map());
   const remotePlayerStatesRef = useRef<Map<string, RemotePlayerState>>(new Map());
   const mpStateReadyRef = useRef<boolean>(false);
+  const localInvSeqRef = useRef<number>(0);
+  const lastSentInvJsonRef = useRef<string>('');
+  const lastSentWaypointsJsonRef = useRef<string>('');
+  const lastSentAdvancementsJsonRef = useRef<string>('');
+  const skipNextInvPersistRef = useRef<boolean>(false);
+  const localInvDirtyRef = useRef<boolean>(false);
+  const pickupSyncOutcomeQueueRef = useRef<Array<'applied' | 'deferred'>>([]);
+  const invSnapshotsBySeqRef = useRef<Map<number, (ItemStack | null)[]>>(new Map());
+  const lastServerInvRef = useRef<(ItemStack | null)[] | null>(null);
   const spawnProtectedUntilRef = useRef<number>(0);
   const lastSpawnProtSecRef = useRef<number>(0);
   const lastPvpAttackAtRef = useRef<number>(0);
+  const lastPvpDamagedAtRef = useRef<number>(0);
   const damageFlashTimerRef = useRef<number | null>(null);
+  const [activeContainerCoord, setActiveContainerCoord] = useState<{ x: number; y: number; z: number } | null>(null);
+  const [serverFurnaceContainer, setServerFurnaceContainer] = useState<ContainerStateInbound | null>(null);
+  const activeContainerCoordRef = useRef<{ x: number; y: number; z: number } | null>(null);
+  activeContainerCoordRef.current = activeContainerCoord;
+  const isBlockingMouseRef = useRef<boolean>(false);
+  const lastVehicleSentAtRef = useRef<number>(0);
+
+  const updateInventorySync = useCallback(
+    (
+      updater: React.SetStateAction<(ItemStack | null)[]>,
+      options?: { markDirty?: boolean; skipPersist?: boolean }
+    ) => {
+      const prev = stateRefs.current.inventory;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next === prev) return;
+      stateRefs.current.inventory = next;
+      if (options?.markDirty !== false) {
+        localInvDirtyRef.current = true;
+      }
+      if (options?.skipPersist) {
+        skipNextInvPersistRef.current = true;
+      }
+      setInventory(next);
+    },
+    []
+  );
+
+  const flushPlayerStateImmediate = useCallback(() => {
+    const s = stateRefs.current;
+    if (s.sessionMode !== 'multiplayer' || !mpStateReadyRef.current) return;
+    const invJson = JSON.stringify(s.inventory);
+    const wpJson = JSON.stringify(s.waypoints);
+    const advJson = JSON.stringify(s.advancements);
+    const invChanged = invJson !== lastSentInvJsonRef.current;
+    const seq = invChanged ? ++localInvSeqRef.current : localInvSeqRef.current;
+    if (invChanged) {
+      invSnapshotsBySeqRef.current.set(seq, cloneInventoryStacks(s.inventory));
+      if (invSnapshotsBySeqRef.current.size > 24) {
+        for (const k of invSnapshotsBySeqRef.current.keys()) {
+          if (k < seq - 16) invSnapshotsBySeqRef.current.delete(k);
+        }
+      }
+    }
+    const net = networkClientRef.current;
+    if (net?.isConnected()) {
+      lastSentInvJsonRef.current = invJson;
+      lastSentWaypointsJsonRef.current = wpJson;
+      lastSentAdvancementsJsonRef.current = advJson;
+      localInvDirtyRef.current = false;
+    }
+    net?.sendPlayerState(
+      {
+        health: s.playerStats.health,
+        hunger: s.playerStats.hunger,
+        oxygen: s.playerStats.oxygen,
+        armor: s.playerStats.armor,
+        clientInvSeq: seq,
+        inventoryJson: invJson,
+        waypointsJson: wpJson,
+        advancementsJson: advJson,
+      },
+      true
+    );
+  }, []);
 
   const engineRef = useRef<{
     scene: THREE.Scene;
@@ -356,6 +548,8 @@ export default function App() {
     redoStack,
     isChatOpen,
     isPlayersOpen,
+    waypoints,
+    advancements,
   });
   stateRefs.current = {
     gameState,
@@ -377,6 +571,8 @@ export default function App() {
     redoStack,
     isChatOpen,
     isPlayersOpen,
+    waypoints,
+    advancements,
   };
 
   const tryLockPointer = useCallback(() => {
@@ -470,7 +666,7 @@ export default function App() {
   const handleUndo = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const { undoStack: stack, sessionMode: sMode, playerRole: pRole } = stateRefs.current;
+    const { undoStack: stack, sessionMode: sMode, playerRole: pRole, gameMode: gMode, inventory: curInv } = stateRefs.current;
     if (stack.length === 0) {
       showToast('Nothing to undo');
       return;
@@ -480,7 +676,40 @@ export default function App() {
       showToast('Undoing large edits is Admin-only in Global World');
       return;
     }
+    let survivalInvNext: (ItemStack | null)[] | null = null;
+    if (sMode === 'multiplayer' && gMode !== 'creative' && pRole !== 'admin') {
+      survivalInvNext = cloneInventoryStacks(curInv);
+      for (let i = last.length - 1; i >= 0; i--) {
+        const c = last[i];
+        const fromType = c.newType;
+        const toType = c.oldType;
+        if (fromType === toType) continue;
+        if (toType !== BlockType.AIR && toType !== BlockType.WATER && toType !== BlockType.LAVA) {
+          const reqId = (BLOCK_DEFS[toType]?.dropItem || BLOCK_DEFS[toType]?.itemId) as ItemId | undefined;
+          if (!reqId) {
+            showToast('Cannot undo this block in Survival');
+            return;
+          }
+          const idx = survivalInvNext.findIndex((s) => s && s.id === reqId && s.count > 0);
+          if (idx === -1) {
+            showToast(`Need ${getItemDisplayName(reqId)} in inventory to undo`);
+            return;
+          }
+          const slot = survivalInvNext[idx]!;
+          survivalInvNext[idx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+        }
+        if (fromType !== BlockType.AIR && fromType !== BlockType.WATER && fromType !== BlockType.LAVA) {
+          const retId = (BLOCK_DEFS[fromType]?.dropItem || BLOCK_DEFS[fromType]?.itemId) as ItemId | undefined;
+          if (retId) {
+            survivalInvNext = addItemToInventoryList(survivalInvNext, retId, 1);
+          }
+        }
+      }
+    }
     WorldBuilder.undo(engine.world, last);
+    if (survivalInvNext) {
+      updateInventorySync(survivalInvNext);
+    }
     setUndoStack((prev) => prev.slice(0, -1));
     setRedoStack((r) => [...r.slice(-39), last]);
     if (sMode === 'multiplayer') {
@@ -491,12 +720,12 @@ export default function App() {
       networkClientRef.current?.sendBlockBatch(reversed, pRole === 'admin' ? 'worldedit' : 'build');
     }
     showToast(`Undid ${last.length} block${last.length === 1 ? '' : 's'}`);
-  }, [showToast]);
+  }, [showToast, updateInventorySync]);
 
   const handleRedo = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const { redoStack: stack, sessionMode: sMode, playerRole: pRole } = stateRefs.current;
+    const { redoStack: stack, sessionMode: sMode, playerRole: pRole, gameMode: gMode, inventory: curInv } = stateRefs.current;
     if (stack.length === 0) {
       showToast('Nothing to redo');
       return;
@@ -506,7 +735,40 @@ export default function App() {
       showToast('Redoing large edits is Admin-only in Global World');
       return;
     }
+    let survivalInvNext: (ItemStack | null)[] | null = null;
+    if (sMode === 'multiplayer' && gMode !== 'creative' && pRole !== 'admin') {
+      survivalInvNext = cloneInventoryStacks(curInv);
+      for (let i = 0; i < last.length; i++) {
+        const c = last[i];
+        const fromType = c.oldType;
+        const toType = c.newType;
+        if (fromType === toType) continue;
+        if (toType !== BlockType.AIR && toType !== BlockType.WATER && toType !== BlockType.LAVA) {
+          const reqId = (BLOCK_DEFS[toType]?.dropItem || BLOCK_DEFS[toType]?.itemId) as ItemId | undefined;
+          if (!reqId) {
+            showToast('Cannot redo this block in Survival');
+            return;
+          }
+          const idx = survivalInvNext.findIndex((s) => s && s.id === reqId && s.count > 0);
+          if (idx === -1) {
+            showToast(`Need ${getItemDisplayName(reqId)} in inventory to redo`);
+            return;
+          }
+          const slot = survivalInvNext[idx]!;
+          survivalInvNext[idx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+        }
+        if (fromType !== BlockType.AIR && fromType !== BlockType.WATER && fromType !== BlockType.LAVA) {
+          const retId = (BLOCK_DEFS[fromType]?.dropItem || BLOCK_DEFS[fromType]?.itemId) as ItemId | undefined;
+          if (retId) {
+            survivalInvNext = addItemToInventoryList(survivalInvNext, retId, 1);
+          }
+        }
+      }
+    }
     WorldBuilder.redo(engine.world, last);
+    if (survivalInvNext) {
+      updateInventorySync(survivalInvNext);
+    }
     setRedoStack((prev) => prev.slice(0, -1));
     setUndoStack((u) => [...u.slice(-39), last]);
     if (sMode === 'multiplayer') {
@@ -520,7 +782,7 @@ export default function App() {
       networkClientRef.current?.sendBlockBatch(forward, pRole === 'admin' ? 'worldedit' : 'build');
     }
     showToast(`Redid ${last.length} block${last.length === 1 ? '' : 's'}`);
-  }, [showToast]);
+  }, [showToast, updateInventorySync]);
 
   const handlePickBlock = useCallback(() => {
     const engine = engineRef.current;
@@ -536,7 +798,7 @@ export default function App() {
     if (!def) return;
     const targetItem = def.itemId;
 
-    setInventory((prev) => {
+    updateInventorySync((prev) => {
       const next = prev.map((s) => (s ? { ...s } : null));
       const existingIdx = next.findIndex((s) => s && s.id === targetItem);
       if (existingIdx !== -1) {
@@ -555,7 +817,7 @@ export default function App() {
       return prev;
     });
     soundsRef.current.playPop();
-  }, [showToast]);
+  }, [showToast, updateInventorySync]);
 
   const triggerDash = useCallback(() => {
     const engine = engineRef.current;
@@ -572,6 +834,9 @@ export default function App() {
     setDashReady(false);
     soundsRef.current.playDash();
     engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 0.9, engine.playerPos.z, '#38bdf8', 12);
+    if (stateRefs.current.sessionMode === 'multiplayer') {
+      networkClientRef.current?.sendAbilityUse('dash');
+    }
   }, []);
 
   const triggerDashRef = useRef(triggerDash);
@@ -589,9 +854,21 @@ export default function App() {
     }
 
     const held = inv[slotIdx];
-    const hasShield = !!(held && held.id === 'shield');
-    if (hasShield) soundsRef.current.playShieldBlock();
-    else {
+    const hasShield = !!(held && held.id === 'shield' && isBlockingMouseRef.current);
+    if (hasShield) {
+      soundsRef.current.playShieldBlock();
+      if (held.durability !== undefined) {
+        updateInventorySync((cur) => {
+          const next = cloneInventoryStacks(cur);
+          const s = next[slotIdx];
+          if (s && s.id === 'shield' && s.durability !== undefined) {
+            s.durability -= 1;
+            if (s.durability <= 0) next[slotIdx] = null;
+          }
+          return next;
+        });
+      }
+    } else {
       soundsRef.current.playHurt();
       triggerDamageFlash();
     }
@@ -603,9 +880,10 @@ export default function App() {
     setPlayerStats((prev) => {
       const newHp = Math.max(0, prev.health - actualDmg);
       if (newHp <= 0) {
-        const totemIdx = inv.findIndex((s, i) => i < 9 && s && s.id === 'totem_of_undying' && s.count > 0);
+        const latestInv = stateRefs.current.inventory;
+        const totemIdx = latestInv.findIndex((s, i) => i < 9 && s && s.id === 'totem_of_undying' && s.count > 0);
         if (totemIdx !== -1) {
-          setInventory((cur) => {
+          updateInventorySync((cur) => {
             const next = [...cur];
             const slot = next[totemIdx];
             if (slot) next[totemIdx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
@@ -640,7 +918,7 @@ export default function App() {
       }
       return { ...prev, health: newHp };
     });
-  }, [showToast, triggerDamageFlash, unlockAdvancement]);
+  }, [showToast, triggerDamageFlash, unlockAdvancement, updateInventorySync]);
 
   const applyDamageRef = useRef(applyPlayerDamage);
   applyDamageRef.current = applyPlayerDamage;
@@ -674,6 +952,7 @@ export default function App() {
   const handleLoadWorld = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
+    flushPlayerStateImmediate();
     mpStateReadyRef.current = false;
     void networkClientRef.current?.disconnect();
     networkClientRef.current = null;
@@ -738,7 +1017,10 @@ export default function App() {
 
       setGameMode(data.gameMode || 'survival');
       setIsFlying(!!data.isFlying);
-      if (Array.isArray(data.inventory)) setInventory(data.inventory);
+      engine.weather.disableLocalThunder = false;
+      if (Array.isArray(data.inventory)) {
+        updateInventorySync(data.inventory, { markDirty: false });
+      }
       if (data.gameSettings) setGameSettings((prev) => ({ ...prev, ...data.gameSettings }));
       if (Array.isArray(data.advancements)) setAdvancements(data.advancements);
       if (Array.isArray(data.waypoints)) setWaypoints(data.waypoints);
@@ -751,7 +1033,7 @@ export default function App() {
     } catch {
       showToast('Failed to load saved world');
     }
-  }, [showToast, tryLockPointer]);
+  }, [flushPlayerStateImmediate, clearRemotePlayers, showToast, tryLockPointer, updateInventorySync]);
 
   // Mount Three.js Engine
   useEffect(() => {
@@ -854,14 +1136,14 @@ export default function App() {
     entities.onBossDefeated = (bossType) => {
       if (bossType === 'wither') {
         unlockAdvancement('wither_slayer');
-        setInventory((inv) => addItemToInventoryList(inv, 'nether_star', 1));
+        updateInventorySync((inv) => addItemToInventoryList(inv, 'nether_star', 1));
         showToast('☠️ Wither Defeated! Obtained Nether Star!');
       } else if (bossType === 'warden') {
         unlockAdvancement('deep_dark_conqueror');
-        setInventory((inv) => addItemToInventoryList(inv, 'totem_of_undying', 1));
+        updateInventorySync((inv) => addItemToInventoryList(inv, 'totem_of_undying', 1));
         showToast('🔱 Warden Defeated! Obtained Totem of Undying!');
       } else if (bossType === 'ender_dragon') {
-        setInventory((inv) => addItemToInventoryList(inv, 'dragon_egg', 1));
+        updateInventorySync((inv) => addItemToInventoryList(inv, 'dragon_egg', 1));
         showToast('🐉 Ender Dragon Slain! Obtained Dragon Egg!');
       }
       soundsRef.current.playLevelUp();
@@ -986,7 +1268,18 @@ export default function App() {
           return;
         }
         document.exitPointerLock?.();
-        setActiveModal((prev) => (prev === 'none' ? 'pause' : 'none'));
+        if (curModal !== 'none') {
+          const coord = activeContainerCoordRef.current;
+          if (coord && curSession === 'multiplayer') {
+            networkClientRef.current?.sendContainerClose(coord.x, coord.y, coord.z);
+          }
+          setActiveContainerCoord(null);
+          setServerFurnaceContainer(null);
+          setActiveModal('none');
+          tryLockPointer();
+        } else {
+          setActiveModal('pause');
+        }
         return;
       }
 
@@ -1028,6 +1321,19 @@ export default function App() {
         if (num >= 1 && num <= 9) setSelectedHotbarIndex(num - 1);
       }
 
+      // X: Drop held item into Global Multiplayer world
+      if (e.code === 'KeyX' && !e.repeat && curSession === 'multiplayer') {
+        const curSlotIdx = stateRefs.current.selectedHotbarIndex;
+        if (stateRefs.current.inventory[curSlotIdx]) {
+          flushPlayerStateImmediate();
+          const dir = scratchRef.current.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion).normalize();
+          networkClientRef.current?.sendItemDrop(curSlotIdx, 1, { dx: dir.x, dy: dir.y, dz: dir.z });
+          engine.hand.swing();
+          soundsRef.current.playPop();
+        }
+        return;
+      }
+
       // Double-tap Spacebar toggles flight cleanly
       if (e.code === 'Space' && !e.repeat) {
         const now = performance.now();
@@ -1052,6 +1358,30 @@ export default function App() {
 
       // E: Mount/dismount nearby vehicle OR toggle Inventory
       if (e.code === 'KeyE' && !e.repeat) {
+        if (curSession === 'multiplayer') {
+          if (engine.vehicles.mountedVehicle) {
+            networkClientRef.current?.sendVehicleMount();
+            return;
+          }
+          let nearestVehId: string | null = null;
+          let bestDist = 4.5;
+          engine.vehicles.vehicles.forEach((v) => {
+            if (v.driverSessionId) return;
+            const d = Math.hypot(v.x - engine.playerPos.x, v.y - engine.playerPos.y, v.z - engine.playerPos.z);
+            if (d < bestDist) {
+              bestDist = d;
+              nearestVehId = v.id;
+            }
+          });
+          if (nearestVehId) {
+            networkClientRef.current?.sendVehicleMount(nearestVehId);
+            return;
+          }
+          document.exitPointerLock?.();
+          setActiveModal('inventory');
+          return;
+        }
+
         const mountRes = engine.vehicles.toggleMountNearest(engine.playerPos);
         if (mountRes.action === 'mounted' && mountRes.mounted) {
           setMountedVehicleType(mountRes.mounted.type);
@@ -1182,13 +1512,28 @@ export default function App() {
       if (engineRef.current) engineRef.current.keys[e.code] = false;
     };
 
+    const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 2) {
+        isBlockingMouseRef.current = false;
+      }
+    };
+    const handleWindowBlur = () => {
+      isBlockingMouseRef.current = false;
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleWindowBlur);
 
     return () => {
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleWindowBlur);
+      flushPlayerStateImmediate();
+      mpStateReadyRef.current = false;
       void networkClientRef.current?.disconnect();
       clearRemotePlayers();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
@@ -1199,7 +1544,7 @@ export default function App() {
       renderer.domElement.remove();
       engineRef.current = null;
     };
-  }, [handleUndo, handleRedo, handlePickBlock, showToast, unlockAdvancement, tryLockPointer]);
+  }, [flushPlayerStateImmediate, handleUndo, handleRedo, handlePickBlock, showToast, unlockAdvancement, tryLockPointer]);
 
   useEffect(() => {
     if (gameState !== 'playing' || activeModal !== 'none' || isChatOpen || isPlayersOpen) {
@@ -1212,32 +1557,61 @@ export default function App() {
     }
   }, [gameState, activeModal, isChatOpen, isPlayersOpen]);
 
-  // Persist multiplayer vitals and survival inventory safely (debounced + throttled)
+  // Persist multiplayer vitals, waypoints, advancements, and survival inventory safely (server owns XP/level)
   useEffect(() => {
     if (sessionMode !== 'multiplayer' || gameState !== 'playing' || !mpStateReadyRef.current) return;
+    if (skipNextInvPersistRef.current) {
+      skipNextInvPersistRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
-      networkClientRef.current?.sendPlayerState({
+      const invJson = JSON.stringify(inventory);
+      const wpJson = JSON.stringify(waypoints);
+      const advJson = JSON.stringify(advancements);
+      const invChanged = invJson !== lastSentInvJsonRef.current;
+      const seq = invChanged ? ++localInvSeqRef.current : localInvSeqRef.current;
+      if (invChanged) {
+        invSnapshotsBySeqRef.current.set(seq, cloneInventoryStacks(inventory));
+        if (invSnapshotsBySeqRef.current.size > 24) {
+          for (const k of invSnapshotsBySeqRef.current.keys()) {
+            if (k < seq - 16) invSnapshotsBySeqRef.current.delete(k);
+          }
+        }
+      }
+      const net = networkClientRef.current;
+      if (net?.isConnected()) {
+        lastSentInvJsonRef.current = invJson;
+        lastSentWaypointsJsonRef.current = wpJson;
+        lastSentAdvancementsJsonRef.current = advJson;
+        localInvDirtyRef.current = false;
+      }
+      net?.sendPlayerState({
         health: playerStats.health,
         hunger: playerStats.hunger,
-        inventoryJson: JSON.stringify(inventory),
+        oxygen: playerStats.oxygen,
+        armor: playerStats.armor,
+        clientInvSeq: seq,
+        inventoryJson: invJson,
+        waypointsJson: wpJson,
+        advancementsJson: advJson,
       });
-    }, 1200);
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [sessionMode, gameState, inventory, playerStats.health, playerStats.hunger]);
+  }, [
+    sessionMode,
+    gameState,
+    inventory,
+    playerStats.health,
+    playerStats.hunger,
+    playerStats.oxygen,
+    playerStats.armor,
+    waypoints,
+    advancements,
+  ]);
 
   useEffect(() => {
     const flushOnHide = () => {
-      const s = stateRefs.current;
-      if (s.sessionMode === 'multiplayer' && mpStateReadyRef.current) {
-        networkClientRef.current?.sendPlayerState(
-          {
-            health: s.playerStats.health,
-            hunger: s.playerStats.hunger,
-            inventoryJson: JSON.stringify(s.inventory),
-          },
-          true
-        );
-      }
+      flushPlayerStateImmediate();
     };
     window.addEventListener('beforeunload', flushOnHide);
     window.addEventListener('pagehide', flushOnHide);
@@ -1245,7 +1619,7 @@ export default function App() {
       window.removeEventListener('beforeunload', flushOnHide);
       window.removeEventListener('pagehide', flushOnHide);
     };
-  }, []);
+  }, [flushPlayerStateImmediate]);
 
   // Live Settings Synchronization (respects Software WebGL budget)
   useEffect(() => {
@@ -1449,6 +1823,12 @@ export default function App() {
       }
 
       if (s.gameState === 'paused' || s.gameState === 'dead' || s.activeModal !== 'none') {
+        if (s.sessionMode === 'multiplayer') {
+          const serverTime = networkClientRef.current?.getServerTimeOfDay();
+          if (serverTime !== null && serverTime !== undefined) {
+            engine.sky.setTimeOfDay(serverTime);
+          }
+        }
         engine.sky.update(dt * 0.2, engine.playerPos, s.gameSettings.weather);
         if (engine.useComposer && engine.composer) engine.composer.render();
         else engine.renderer.render(engine.scene, engine.camera);
@@ -1472,19 +1852,16 @@ export default function App() {
       } = engine;
 
       world.updateShaders(time * 0.001, sky.sunDir, sky.horizonColor, s.gameSettings.windSway);
-      world.stepFluids(
-        dt,
-        playerPos,
-        (rx, ry, rz) => {
-          entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
-          soundsRef.current.playFizz();
-        },
-        (fluidBatch) => {
-          if (s.sessionMode === 'multiplayer') {
-            networkClientRef.current?.sendBlockBatch(fluidBatch, 'fluid');
+      if (s.sessionMode !== 'multiplayer') {
+        world.stepFluids(
+          dt,
+          playerPos,
+          (rx, ry, rz) => {
+            entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
+            soundsRef.current.playFizz();
           }
-        }
-      );
+        );
+      }
       weather.setWeather(s.gameSettings.weather);
       weather.update(dt, playerPos, sky.timeOfDay, true);
 
@@ -1500,10 +1877,14 @@ export default function App() {
       if (sc.overdriveTimer > 0) {
         sc.overdriveTimer = Math.max(0, sc.overdriveTimer - dt);
         sc.overdriveHealAccum += dt;
+        const inCombatLock =
+          s.sessionMode === 'multiplayer' && Date.now() - lastPvpDamagedAtRef.current < 4000;
         if (sc.overdriveHealAccum >= 2.0) {
           sc.overdriveHealAccum = 0;
-          setPlayerStats((p) => ({ ...p, health: Math.min(p.maxHealth, p.health + 1) }));
-          entities.spawnParticleBurst(playerPos.x, playerPos.y + 1.1, playerPos.z, '#facc15', 3);
+          if (!inCombatLock) {
+            setPlayerStats((p) => ({ ...p, health: Math.min(p.maxHealth, p.health + 1) }));
+            entities.spawnParticleBurst(playerPos.x, playerPos.y + 1.1, playerPos.z, '#facc15', 3);
+          }
         }
         if (sc.overdriveTimer === 0) setOverdriveActive(false);
       }
@@ -1550,10 +1931,21 @@ export default function App() {
       vk['KeyS'] = !!(keys['KeyS'] || touchMoveRef.current.forward < -0.25);
       vk['KeyA'] = !!(keys['KeyA'] || touchMoveRef.current.right < -0.25);
       vk['KeyD'] = !!(keys['KeyD'] || touchMoveRef.current.right > 0.25);
-      vehicles.updateVehicles(world, dt, vk, (sx, sy, sz) => {
-        entities.spawnParticleBurst(sx, sy, sz, '#7dd3fc', 3);
-        soundsRef.current.playSplash(0.35);
-      });
+      vehicles.updateVehicles(
+        world,
+        dt,
+        vk,
+        (sx, sy, sz) => {
+          entities.spawnParticleBurst(sx, sy, sz, '#7dd3fc', 3);
+          soundsRef.current.playSplash(0.35);
+        },
+        s.sessionMode === 'multiplayer'
+      );
+      if (s.sessionMode === 'multiplayer' && vehicles.mountedVehicle && time - lastVehicleSentAtRef.current >= 55) {
+        lastVehicleSentAtRef.current = time;
+        const mv = vehicles.mountedVehicle;
+        networkClientRef.current?.sendVehicleUpdate(mv.id, mv.x, mv.y, mv.z, mv.yaw, mv.speed);
+      }
 
       const isSprinting = !!(keys['ControlLeft'] || keys['ControlRight'] || keys['KeyR'] || s.touchSprint);
       const isSneaking = !!(keys['ShiftLeft'] || keys['ShiftRight']);
@@ -1836,7 +2228,9 @@ export default function App() {
                 setPlayerStats((p) => ({ ...p, hunger: Math.max(0, p.hunger - 1) }));
               }
             }
-            if (s.playerStats.hunger >= 18 && s.playerStats.health < s.playerStats.maxHealth) {
+            const inCombatLock =
+              s.sessionMode === 'multiplayer' && Date.now() - lastPvpDamagedAtRef.current < 4000;
+            if (!inCombatLock && s.playerStats.hunger >= 18 && s.playerStats.health < s.playerStats.maxHealth) {
               sc.regenTimer += dt;
               if (sc.regenTimer >= 3.5) {
                 sc.regenTimer = 0;
@@ -1989,6 +2383,8 @@ export default function App() {
         hostilesAllowed
       );
 
+      const heldItemId = s.inventory[s.selectedHotbarIndex]?.id || null;
+      const isBlockingNow = isBlockingMouseRef.current && heldItemId === 'shield';
       hand.update(dt, isMovingHoriz, time);
       playerModel.update(
         playerPos,
@@ -1997,10 +2393,13 @@ export default function App() {
         isMovingHoriz,
         isSneaking,
         engine.isMining,
-        s.inventory[s.selectedHotbarIndex]?.id || null,
+        heldItemId,
         s.playerStats.armor >= 6,
         s.playerStats.armor >= 10,
-        s.gameSettings.cameraMode !== 'first-person'
+        s.gameSettings.cameraMode !== 'first-person',
+        isBlockingNow,
+        isSprinting,
+        sc.wasInWater
       );
 
       // Multiplayer sync: send local movement/animation & smoothly interpolate remote avatars
@@ -2021,7 +2420,13 @@ export default function App() {
             isSneaking,
             isMining: engine.isMining,
             isFlying: s.playerRole === 'admin' ? s.isFlying : false,
-            heldItem: s.inventory[s.selectedHotbarIndex]?.id || '',
+            isSprinting,
+            isDashing: sc.dashCooldown > 1.65,
+            isSwimming: sc.wasInWater,
+            isBlocking: isBlockingNow,
+            oxygen: s.playerStats.oxygen,
+            armor: s.playerStats.armor,
+            heldItem: heldItemId || '',
             hasArmor: s.playerStats.armor >= 6,
             hasHelmet: s.playerStats.armor >= 10,
           });
@@ -2104,7 +2509,7 @@ export default function App() {
         }
 
         const remainProtSec =
-          s.sessionMode === 'multiplayer'
+          s.sessionMode === 'multiplayer' && s.playerRole !== 'admin'
             ? Math.max(0, Math.ceil((spawnProtectedUntilRef.current - Date.now()) / 1000))
             : 0;
         if (remainProtSec !== lastSpawnProtSecRef.current) {
@@ -2224,46 +2629,93 @@ export default function App() {
       }
     }
 
-    // Melee mob combat first (supports Mythic weapons + Air-Drop Critical Hits!)
-    let hitMob = false;
-    const baseMeleeDmg =
-      held?.id === 'lightning_trident'
-        ? 12
-        : held?.id.includes('diamond_sword')
-        ? 10
-        : held?.id.includes('iron_sword')
-        ? 8
-        : held?.id.includes('stone_sword')
-        ? 6
-        : held?.id.includes('axe')
-        ? 7
-        : 5;
-    const meleeDmg = isAirCrit ? Math.round(baseMeleeDmg * 1.6) : baseMeleeDmg;
-
-    engine.entities.mobs.forEach(({ entity }, id) => {
-      if (hitMob) return;
-      sc.mobPos.set(entity.x, entity.y + 0.8, entity.z);
-      sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
-      const dist = sc.toMob.length();
-      if (dist < 4.7 && forwardDir.dot(sc.toMob.normalize()) > 0.84) {
-        const died = engine.entities.damageMob(id, meleeDmg, forwardDir);
-        if (isAirCrit) {
-          soundsRef.current.playCritHit();
-          engine.entities.spawnParticleBurst(entity.x, entity.y + 1.4, entity.z, '#facc15', 14);
-          showToast(`⚡ CRIT HIT! (${meleeDmg} DMG)`);
-        } else {
-          soundsRef.current.playArrowHit();
+    // Melee mob combat first (server-authoritative in multiplayer, local in singleplayer)
+    if (sessionMode === 'multiplayer') {
+      let bestMobId: string | null = null;
+      let bestMobDist = 4.9;
+      engine.entities.mobs.forEach(({ entity }, id) => {
+        sc.mobPos.set(entity.x, entity.y + 0.85, entity.z);
+        sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
+        const dist = sc.toMob.length();
+        if (dist < bestMobDist && forwardDir.dot(sc.toMob.normalize()) > 0.82) {
+          if (!blockRayHit.hit || blockRayHit.distance + 0.35 >= dist) {
+            bestMobDist = dist;
+            bestMobId = id;
+          }
         }
-        if (died) {
-          if (entity.type === 'ender_dragon') unlockAdvancement('free_end');
-          else if (entity.type === 'wither') unlockAdvancement('wither_slayer');
-          else if (entity.type === 'warden') unlockAdvancement('deep_dark_conqueror');
-          else if (entity.isHostile) unlockAdvancement('monster_hunter');
+      });
+      if (bestMobId) {
+        const nowMs = Date.now();
+        if (nowMs - lastPvpAttackAtRef.current < 480) {
+          return;
         }
-        hitMob = true;
+        lastPvpAttackAtRef.current = nowMs;
+        networkClientRef.current?.sendMobAttack(bestMobId, isAirCrit);
+        if (gameMode !== 'creative' && held && held.durability !== undefined) {
+          updateInventorySync((prev) => {
+            const next = cloneInventoryStacks(prev);
+            const curSlot = next[selectedHotbarIndex];
+            if (curSlot && curSlot.durability !== undefined) {
+              curSlot.durability -= 1;
+              if (curSlot.durability <= 0) next[selectedHotbarIndex] = null;
+            }
+            return next;
+          });
+        }
+        return;
       }
-    });
-    if (hitMob) return;
+    } else {
+      let hitMob = false;
+      const baseMeleeDmg =
+        held?.id === 'lightning_trident'
+          ? 12
+          : held?.id.includes('diamond_sword')
+          ? 10
+          : held?.id.includes('iron_sword')
+          ? 8
+          : held?.id.includes('stone_sword')
+          ? 6
+          : held?.id.includes('axe')
+          ? 7
+          : 5;
+      const meleeDmg = isAirCrit ? Math.round(baseMeleeDmg * 1.6) : baseMeleeDmg;
+
+      engine.entities.mobs.forEach(({ entity }, id) => {
+        if (hitMob) return;
+        sc.mobPos.set(entity.x, entity.y + 0.8, entity.z);
+        sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
+        const dist = sc.toMob.length();
+        if (dist < 4.7 && forwardDir.dot(sc.toMob.normalize()) > 0.84) {
+          const died = engine.entities.damageMob(id, meleeDmg, forwardDir);
+          if (isAirCrit) {
+            soundsRef.current.playCritHit();
+            engine.entities.spawnParticleBurst(entity.x, entity.y + 1.4, entity.z, '#facc15', 14);
+            showToast(`⚡ CRIT HIT! (${meleeDmg} DMG)`);
+          } else {
+            soundsRef.current.playArrowHit();
+          }
+          if (died) {
+            if (entity.type === 'ender_dragon') unlockAdvancement('free_end');
+            else if (entity.type === 'wither') unlockAdvancement('wither_slayer');
+            else if (entity.type === 'warden') unlockAdvancement('deep_dark_conqueror');
+            else if (entity.isHostile) unlockAdvancement('monster_hunter');
+          }
+          if (gameMode !== 'creative' && held && held.durability !== undefined) {
+            updateInventorySync((prev) => {
+              const next = cloneInventoryStacks(prev);
+              const curSlot = next[selectedHotbarIndex];
+              if (curSlot && curSlot.durability !== undefined) {
+                curSlot.durability -= 1;
+                if (curSlot.durability <= 0) next[selectedHotbarIndex] = null;
+              }
+              return next;
+            });
+          }
+          hitMob = true;
+        }
+      });
+      if (hitMob) return;
+    }
 
     const hit = blockRayHit;
     if (!hit.hit) return;
@@ -2364,7 +2816,7 @@ export default function App() {
       showToast(`⛏️ Vein Mined ${changes.length}x ${def?.name || 'Blocks'}`);
       if (gameMode !== 'creative' && def) {
         const dropId = def.dropItem || (def.dropsSelf ? def.itemId : undefined);
-        setInventory((prev) => {
+        updateInventorySync((prev) => {
           let updated = dropId
             ? addItemToInventoryList(prev, dropId, changes.length)
             : prev.map((s) => (s ? { ...s } : null));
@@ -2405,7 +2857,7 @@ export default function App() {
 
     if (gameMode !== 'creative' && def) {
       const dropId = def.dropItem || (def.dropsSelf ? def.itemId : undefined);
-      setInventory((prev) => {
+      updateInventorySync((prev) => {
         let updated = dropId ? addItemToInventoryList(prev, dropId, 1) : prev.map((s) => (s ? { ...s } : null));
         const curSlot = updated[selectedHotbarIndex];
         if (curSlot && curSlot.durability !== undefined) {
@@ -2454,6 +2906,11 @@ export default function App() {
         return;
       }
       if (hit.block === BlockType.FURNACE) {
+        if (sessionMode === 'multiplayer') {
+          setActiveContainerCoord({ x: hit.x, y: hit.y, z: hit.z });
+          setServerFurnaceContainer(null);
+          networkClientRef.current?.sendContainerOpen(hit.x, hit.y, hit.z, 'furnace');
+        }
         document.exitPointerLock?.();
         setActiveModal('furnace');
         return;
@@ -2462,6 +2919,10 @@ export default function App() {
         const key = `${hit.x},${hit.y},${hit.z}`;
         setChestMap((prev) => (prev[key] ? prev : { ...prev, [key]: new Array(27).fill(null) }));
         setActiveChestKey(key);
+        if (sessionMode === 'multiplayer') {
+          setActiveContainerCoord({ x: hit.x, y: hit.y, z: hit.z });
+          networkClientRef.current?.sendContainerOpen(hit.x, hit.y, hit.z, 'chest');
+        }
         document.exitPointerLock?.();
         setActiveModal('chest');
         return;
@@ -2477,12 +2938,16 @@ export default function App() {
         ? farHit.y + 1
         : engine.world.findHighestSolidY(Math.floor(tx), Math.floor(tz)) + 1;
       engine.hand.swing();
-      engine.entities.spawnLightningBolt(engine.world, tx, ty, tz, engine.playerPos, (dmg, kb) =>
-        applyDamageRef.current(dmg, kb)
-      );
-      soundsRef.current.playLightningStrike();
-      sc.lightningFlashTimer = 0.25;
-      sc.cameraShake = Math.max(sc.cameraShake, 0.42);
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendTridentStrike(tx, ty, tz);
+      } else {
+        engine.entities.spawnLightningBolt(engine.world, tx, ty, tz, engine.playerPos, (dmg, kb) =>
+          applyDamageRef.current(dmg, kb)
+        );
+        soundsRef.current.playLightningStrike();
+        sc.lightningFlashTimer = 0.25;
+        sc.cameraShake = Math.max(sc.cameraShake, 0.42);
+      }
       unlockAdvancement('storm_bringer');
       return;
     }
@@ -2492,7 +2957,19 @@ export default function App() {
       engine.hand.swing();
       soundsRef.current.playFireballCast();
       const shootOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.7);
-      engine.entities.spawnFireball('player_fireball', shootOrigin, forwardDir, true);
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendProjectileFire(
+          'player_fireball',
+          shootOrigin.x,
+          shootOrigin.y,
+          shootOrigin.z,
+          forwardDir.x,
+          forwardDir.y,
+          forwardDir.z
+        );
+      } else {
+        engine.entities.spawnFireball('player_fireball', shootOrigin, forwardDir, true);
+      }
       return;
     }
 
@@ -2502,12 +2979,18 @@ export default function App() {
       if (gHit.hit) {
         engine.hand.swing();
         const startPt = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
-        const targetPt = new THREE.Vector3(gHit.x + 0.5, gHit.y + 0.8, gHit.z + 0.5);
+        const tx = gHit.x + 0.5;
+        const ty = gHit.y + 0.8;
+        const tz = gHit.z + 0.5;
+        const targetPt = new THREE.Vector3(tx, ty, tz);
         engine.entities.spawnGrappleBeam(startPt, targetPt);
         const pullDir = targetPt.sub(engine.playerPos).normalize();
         engine.playerVel.set(pullDir.x * 23, Math.max(8.5, pullDir.y * 22 + 5.5), pullDir.z * 23);
         sc.grappleGraceTimer = 3.2;
         soundsRef.current.playGrapple();
+        if (sessionMode === 'multiplayer') {
+          networkClientRef.current?.sendAbilityUse('grapple', { tx, ty, tz });
+        }
         return;
       }
     }
@@ -2524,11 +3007,12 @@ export default function App() {
       }));
       if (sessionMode === 'multiplayer') {
         networkClientRef.current?.sendPveHealth('heal', 10, 'golden_apple');
+        networkClientRef.current?.sendAbilityUse('overdrive', { slotIndex: selectedHotbarIndex });
       }
       engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 1.1, engine.playerPos.z, '#facc15', 22);
       showToast('✦ NETHER OVERDRIVE ACTIVATED (15s Speed + Regen)');
       if (gameMode !== 'creative') {
-        setInventory((prev) => {
+        updateInventorySync((prev) => {
           const next = [...prev];
           const slot = next[selectedHotbarIndex];
           if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
@@ -2544,9 +3028,21 @@ export default function App() {
       if (gameMode === 'creative' || arrowSlotIdx !== -1) {
         soundsRef.current.playArrowShoot();
         const shootOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
-        engine.entities.spawnPlayerArrow(shootOrigin, forwardDir);
+        if (sessionMode === 'multiplayer') {
+          networkClientRef.current?.sendProjectileFire(
+            'arrow',
+            shootOrigin.x,
+            shootOrigin.y,
+            shootOrigin.z,
+            forwardDir.x,
+            forwardDir.y,
+            forwardDir.z
+          );
+        } else {
+          engine.entities.spawnPlayerArrow(shootOrigin, forwardDir);
+        }
         if (gameMode !== 'creative' && arrowSlotIdx !== -1) {
-          setInventory((prev) => {
+          updateInventorySync((prev) => {
             const next = [...prev];
             const slot = next[arrowSlotIdx];
             if (slot) next[arrowSlotIdx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
@@ -2561,13 +3057,25 @@ export default function App() {
     if (held && held.id === 'ender_pearl') {
       soundsRef.current.playSwing();
       const throwOrigin = sc.actionOrigin.copy(engine.camera.position).addScaledVector(forwardDir, 0.5);
-      engine.entities.throwEnderPearl(throwOrigin, forwardDir, (landPos) => {
-        engine.playerPos.copy(landPos);
-        engine.playerVel.set(0, 0, 0);
-        if (gameMode === 'survival' || gameMode === 'hardcore') applyPlayerDamage(4);
-      });
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendProjectileFire(
+          'ender_pearl',
+          throwOrigin.x,
+          throwOrigin.y,
+          throwOrigin.z,
+          forwardDir.x,
+          forwardDir.y,
+          forwardDir.z
+        );
+      } else {
+        engine.entities.throwEnderPearl(throwOrigin, forwardDir, (landPos) => {
+          engine.playerPos.copy(landPos);
+          engine.playerVel.set(0, 0, 0);
+          if (gameMode === 'survival' || gameMode === 'hardcore') applyPlayerDamage(4);
+        });
+      }
       if (gameMode !== 'creative') {
-        setInventory((prev) => {
+        updateInventorySync((prev) => {
           const next = [...prev];
           const slot = next[selectedHotbarIndex];
           if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
@@ -2586,11 +3094,14 @@ export default function App() {
         health: held.id === 'golden_apple' ? Math.min(prev.maxHealth, prev.health + 16) : prev.health,
         hunger: Math.min(prev.maxHunger, prev.hunger + food.hunger),
       }));
-      if (sessionMode === 'multiplayer' && held.id === 'golden_apple') {
-        networkClientRef.current?.sendPveHealth('heal', 16, 'golden_apple');
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendAbilityUse('eat', { itemId: held.id, slotIndex: selectedHotbarIndex });
+        if (held.id === 'golden_apple') {
+          networkClientRef.current?.sendPveHealth('heal', 16, 'golden_apple');
+        }
       }
       if (gameMode !== 'creative') {
-        setInventory((prev) => {
+        updateInventorySync((prev) => {
           const next = [...prev];
           const slot = next[selectedHotbarIndex];
           if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
@@ -2614,7 +3125,7 @@ export default function App() {
         engine.hand.swing();
         soundsRef.current.playBucketFill(isLava);
         const filledId: ItemId = isLava ? 'lava_bucket' : 'water_bucket';
-        setInventory((prev) => {
+        updateInventorySync((prev) => {
           const next = [...prev];
           if (gameMode === 'creative') {
             next[selectedHotbarIndex] = { id: filledId, count: 1 };
@@ -2650,7 +3161,7 @@ export default function App() {
         engine.hand.swing();
         soundsRef.current.playBucketEmpty(isLava);
         if (gameMode !== 'creative') {
-          setInventory((prev) => {
+          updateInventorySync((prev) => {
             const next = [...prev];
             next[selectedHotbarIndex] = { id: 'bucket', count: 1 };
             return next;
@@ -2728,7 +3239,7 @@ export default function App() {
         if (blockType === BlockType.CRAFTING_TABLE) unlockAdvancement('benchmarking');
 
         if (gameMode !== 'creative') {
-          setInventory((prev) => {
+          updateInventorySync((prev) => {
             const next = [...prev];
             const slot = next[selectedHotbarIndex];
             if (slot) {
@@ -2764,7 +3275,12 @@ export default function App() {
     else if (e.button === 1) {
       e.preventDefault();
       handlePickBlock();
-    } else if (e.button === 2) handleInteract();
+    } else if (e.button === 2) {
+      if (inventory[selectedHotbarIndex]?.id === 'shield') {
+        isBlockingMouseRef.current = true;
+      }
+      handleInteract();
+    }
   };
 
   // Multi-touch screen swipe for smooth camera look on phones/tablets
@@ -2838,6 +3354,27 @@ export default function App() {
     try {
       await networkClientRef.current?.disconnect();
       clearRemotePlayers();
+      engine.vehicles.clearAll();
+      engine.entities.clearAll();
+      engine.entities.isMultiplayer = true;
+
+      const handleRemoteVehicleSync = (veh: RemoteVehicleState) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const wasMountedId = eng.vehicles.mountedVehicle?.id || null;
+        const localSid = networkClientRef.current?.getSessionId() || '';
+        eng.vehicles.upsertRemoteVehicle(veh, localSid);
+        const nowMounted = eng.vehicles.mountedVehicle;
+        const nowMountedId = nowMounted?.id || null;
+        if (nowMountedId !== wasMountedId) {
+          setMountedVehicleType(nowMounted ? nowMounted.type : null);
+          if (nowMounted) {
+            showToast(`Mounted ${nowMounted.type} — WASD to drive, [E] to exit`);
+          } else if (wasMountedId) {
+            showToast('Dismounted vehicle');
+          }
+        }
+      };
 
       const client = new MultiplayerClient({
         onStatusChange: (status, errMsg) => {
@@ -2940,14 +3477,8 @@ export default function App() {
         onTntExplode: (p) => {
           const eng = engineRef.current;
           if (!eng) return;
-          eng.entities.triggerRemoteExplosionFX(
-            p.x,
-            p.y,
-            p.z,
-            p.radius || 2,
-            eng.playerPos,
-            (dmg, kb) => applyDamageRef.current(dmg, kb)
-          );
+          // Server is sole authority for multiplayer explosion damage; client plays visual/audio FX only
+          eng.entities.triggerRemoteExplosionFX(p.x, p.y, p.z, p.radius || 2);
         },
         onPvpHit: (p) => {
           const eng = engineRef.current;
@@ -2956,6 +3487,7 @@ export default function App() {
           if (attackerModel) attackerModel.triggerAttackSwing();
 
           if (p.targetSessionId === localSid) {
+            lastPvpDamagedAtRef.current = Date.now();
             if (eng) {
               eng.playerVel.x += p.knockbackX;
               eng.playerVel.y = Math.max(eng.playerVel.y, 4.2);
@@ -2970,7 +3502,8 @@ export default function App() {
             }
             scratchRef.current.cameraShake = Math.max(scratchRef.current.cameraShake, p.isCrit ? 0.45 : 0.32);
             triggerDamageFlash();
-            if (p.isCrit) soundsRef.current.playCritHit();
+            if (p.blocked) soundsRef.current.playShieldBlock();
+            else if (p.isCrit) soundsRef.current.playCritHit();
             else soundsRef.current.playHurt();
             setPlayerStats((prev) => ({ ...prev, health: p.newHealth }));
           } else {
@@ -2982,7 +3515,11 @@ export default function App() {
             }
             if (targetModel) {
               targetModel.triggerHurtFlash();
-              targetModel.updateHealthBar(p.newHealth, p.newHealth <= 0, false);
+              targetModel.updateHealthBar(
+                p.newHealth,
+                p.newHealth <= 0,
+                targetState?.role === 'admin' ? false : Boolean(targetState?.isSpawnProtected)
+              );
               if (eng) {
                 eng.entities.spawnParticleBurst(
                   targetModel.currentPos.x,
@@ -2994,12 +3531,13 @@ export default function App() {
               }
             }
             if (p.attackerSessionId === localSid) {
+              const blockTag = p.blocked ? '🛡️ Blocked · ' : '';
               if (p.isCrit) {
                 soundsRef.current.playCritHit();
-                showToast(`⚡ CRIT! -${p.damage} HP → ${p.targetName}`);
+                showToast(`⚡ ${blockTag}CRIT! -${p.damage} HP → ${p.targetName}`);
               } else {
                 soundsRef.current.playArrowHit();
-                showToast(`⚔️ -${p.damage} HP → ${p.targetName}`);
+                showToast(`⚔️ ${blockTag}-${p.damage} HP → ${p.targetName}`);
               }
             }
           }
@@ -3059,15 +3597,25 @@ export default function App() {
             setIsRespawningMp(false);
             setPvpDeathInfo(null);
             if (eng) {
-              const safe = eng.world.findSafeDryLandSpawn(p.x, p.z);
-              eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
+              let ry = p.y;
+              const rx = Math.floor(p.x);
+              const rz = Math.floor(p.z);
+              while (
+                ry < 92 &&
+                (BLOCK_DEFS[eng.world.getBlock(rx, Math.floor(ry), rz)]?.isSolid ||
+                  BLOCK_DEFS[eng.world.getBlock(rx, Math.floor(ry + 1), rz)]?.isSolid)
+              ) {
+                ry += 1;
+              }
+              eng.playerPos.set(p.x, ry, p.z);
               eng.playerVel.set(0, 0, 0);
-              scratchRef.current.fallPeakY = safe.y + 1.6;
+              scratchRef.current.fallPeakY = ry;
             }
-            const protMs = p.spawnProtectionMs || 5000;
-            spawnProtectedUntilRef.current = Date.now() + protMs;
+            const protMs = stateRefs.current.playerRole === 'admin' ? 0 : (p.spawnProtectionMs ?? 0);
+            spawnProtectedUntilRef.current = protMs > 0 ? Date.now() + protMs : 0;
             const protSec = Math.max(0, Math.ceil(protMs / 1000));
             lastSpawnProtSecRef.current = protSec;
+            lastPvpDamagedAtRef.current = 0;
             setSpawnProtectionSec(protSec);
             setPlayerStats((prev) => ({
               ...prev,
@@ -3076,36 +3624,316 @@ export default function App() {
               oxygen: prev.maxOxygen,
             }));
             setGameState('playing');
-            showToast(`🛡️ Respawned (${protSec}s spawn protection)`);
+            showToast(protSec > 0 ? `🛡️ Respawned (${protSec}s spawn protection)` : 'Respawned in Global World');
             tryLockPointer();
           } else {
             const rState = remotePlayerStatesRef.current.get(p.sessionId);
+            const protActive = (p.spawnProtectionMs ?? 0) > 0 && rState?.role !== 'admin';
             if (rState) {
               rState.isDead = false;
               rState.health = p.health;
-              rState.isSpawnProtected = true;
+              rState.isSpawnProtected = protActive;
               rState.x = p.x;
               rState.y = p.y;
               rState.z = p.z;
             }
             const rModel = remotePlayersRef.current.get(p.sessionId);
             if (rModel) {
-              rModel.triggerRespawn(p.x, p.y, p.z, p.health);
+              rModel.triggerRespawn(p.x, p.y, p.z, p.health, protActive);
             }
           }
         },
-        onReconnected: (welcome) => {
+        onWeatherSync: (w) => {
+          setGameSettings((prev) => (prev.weather === w ? prev : { ...prev, weather: w }));
+        },
+        onMobAdd: (mob) => {
+          engineRef.current?.entities.upsertRemoteMob(mob);
+        },
+        onMobUpdate: (mob) => {
+          engineRef.current?.entities.upsertRemoteMob(mob);
+        },
+        onMobRemove: (id) => {
+          engineRef.current?.entities.removeRemoteMob(id);
+        },
+        onProjectileAdd: (proj) => {
+          engineRef.current?.entities.upsertRemoteProjectile(proj);
+        },
+        onProjectileUpdate: (proj) => {
+          engineRef.current?.entities.upsertRemoteProjectile(proj);
+        },
+        onProjectileRemove: (id) => {
+          engineRef.current?.entities.removeRemoteProjectile(id);
+        },
+        onItemDropAdd: (drop) => {
+          engineRef.current?.entities.upsertRemoteItemDrop(drop);
+        },
+        onItemDropUpdate: (drop) => {
+          engineRef.current?.entities.upsertRemoteItemDrop(drop);
+        },
+        onItemDropRemove: (id) => {
+          engineRef.current?.entities.removeRemoteItemDrop(id);
+        },
+        onVehicleAdd: handleRemoteVehicleSync,
+        onVehicleUpdate: handleRemoteVehicleSync,
+        onVehicleRemove: (id) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          const wasMounted = eng.vehicles.mountedVehicle?.id === id;
+          eng.vehicles.removeVehicle(id);
+          if (wasMounted) setMountedVehicleType(null);
+        },
+        onContainerState: (container) => {
+          const key = `${container.x},${container.y},${container.z}`;
+          if (container.kind === 'chest') {
+            const slots: (ItemStack | null)[] = new Array(27).fill(null);
+            for (let i = 0; i < 27; i++) {
+              slots[i] = container.slots[i] ?? null;
+            }
+            setChestMap((prev) => ({ ...prev, [key]: slots }));
+          } else if (container.kind === 'furnace') {
+            setServerFurnaceContainer(container);
+          }
+        },
+        onContainerClosed: (p) => {
+          const key = `${p.x},${p.y},${p.z}`;
+          setChestMap((prev) => {
+            if (!prev[key]) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          const coord = activeContainerCoordRef.current;
+          if (coord && coord.x === p.x && coord.y === p.y && coord.z === p.z) {
+            setActiveContainerCoord(null);
+            setServerFurnaceContainer(null);
+            setActiveModal('none');
+            tryLockPointer();
+            showToast(p.reason === 'destroyed' ? 'Container was destroyed' : 'Container closed');
+          }
+        },
+        onInventorySync: (inventoryJson, ackedClientInvSeq, reason) => {
+          let parsed: (ItemStack | null)[];
+          try {
+            const rawParsed = JSON.parse(inventoryJson);
+            if (!Array.isArray(rawParsed) || rawParsed.length !== 36) return;
+            parsed = rawParsed;
+          } catch {
+            return;
+          }
+
+          const ackKey = typeof ackedClientInvSeq === 'number' ? ackedClientInvSeq : 0;
+          const currentJson = JSON.stringify(stateRefs.current.inventory);
+          const hasUnflushedLocalChange = currentJson !== lastSentInvJsonRef.current || localInvDirtyRef.current;
+          const isStaleAck =
+            typeof ackedClientInvSeq === 'number' && ackedClientInvSeq < localInvSeqRef.current;
+
+          if (!hasUnflushedLocalChange && !isStaleAck) {
+            if (reason === 'item_pickup') {
+              pickupSyncOutcomeQueueRef.current.push('applied');
+              if (pickupSyncOutcomeQueueRef.current.length > 32) pickupSyncOutcomeQueueRef.current.shift();
+            }
+            lastSentInvJsonRef.current = inventoryJson;
+            lastServerInvRef.current = cloneInventoryStacks(parsed);
+            invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
+            localInvDirtyRef.current = false;
+            updateInventorySync(parsed, { markDirty: false, skipPersist: true });
+            return;
+          }
+
+          // For item pickups while a local edit is still unflushed/in-flight, defer exact delta to onItemPickup
+          if (reason === 'item_pickup') {
+            lastServerInvRef.current = cloneInventoryStacks(parsed);
+            invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
+            pickupSyncOutcomeQueueRef.current.push('deferred');
+            if (pickupSyncOutcomeQueueRef.current.length > 32) pickupSyncOutcomeQueueRef.current.shift();
+            return;
+          }
+
+          // Non-pickup server sync (chest/furnace/item_drop): reconcile server delta with uncommitted local changes
+          const baseServerInv =
+            invSnapshotsBySeqRef.current.get(ackKey) ??
+            lastServerInvRef.current ??
+            cloneInventoryStacks(stateRefs.current.inventory);
+          const reconciled = reconcileServerInventoryWithLocal(
+            stateRefs.current.inventory,
+            baseServerInv,
+            parsed
+          );
+          invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
+          lastServerInvRef.current = cloneInventoryStacks(parsed);
+          updateInventorySync(reconciled);
+        },
+        onLocalProgressionSync: (level, experience) => {
+          setPlayerStats((prev) =>
+            prev.level === level && prev.experience === experience
+              ? prev
+              : { ...prev, level, experience }
+          );
+        },
+        onPlayerTeleport: (x, y, z) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.playerPos.set(x, y, z);
+          eng.playerVel.set(0, 0, 0);
+          scratchRef.current.fallPeakY = y;
+          eng.entities.spawnParticleBurst(x, y + 0.5, z, '#a855f7', 16);
+          soundsRef.current.playWarp();
+        },
+        onLightningFx: (p) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.entities.spawnLightningBolt(eng.world, p.tx, p.ty, p.tz, eng.playerPos, () => {});
+          soundsRef.current.playLightningStrike();
+          scratchRef.current.lightningFlashTimer = 0.25;
+          scratchRef.current.cameraShake = Math.max(scratchRef.current.cameraShake, 0.36);
+        },
+        onPlayerFx: (p) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          if (p.kind === 'dash') {
+            eng.entities.spawnParticleBurst(p.x, p.y + 0.9, p.z, '#38bdf8', 12);
+          } else if (
+            p.kind === 'grapple' &&
+            typeof p.tx === 'number' &&
+            typeof p.ty === 'number' &&
+            typeof p.tz === 'number'
+          ) {
+            eng.entities.spawnGrappleBeam(
+              new THREE.Vector3(p.x, p.y + 1.4, p.z),
+              new THREE.Vector3(p.tx, p.ty, p.tz)
+            );
+          } else if (p.kind === 'overdrive') {
+            eng.entities.spawnParticleBurst(p.x, p.y + 1.1, p.z, '#facc15', 18);
+          } else if (p.kind === 'eat') {
+            eng.entities.spawnParticleBurst(p.x, p.y + 1.4, p.z, '#d97706', 6);
+          }
+        },
+        onMobHit: (p) => {
+          const eng = engineRef.current;
+          if (p.attackerSessionId === client.getSessionId()) {
+            soundsRef.current.playArrowHit();
+          } else if (eng) {
+            const mobEntry = eng.entities.mobs.get(p.mobId);
+            if (mobEntry) {
+              const d = Math.hypot(
+                mobEntry.entity.x - eng.playerPos.x,
+                mobEntry.entity.y - eng.playerPos.y,
+                mobEntry.entity.z - eng.playerPos.z
+              );
+              if (d <= 24) {
+                soundsRef.current.playArrowHit();
+              }
+            }
+          }
+        },
+        onBossDefeated: (p) => {
+          if (p.bossType === 'ender_dragon') unlockAdvancement('free_end');
+          else if (p.bossType === 'wither') unlockAdvancement('wither_slayer');
+          else if (p.bossType === 'warden') unlockAdvancement('deep_dark_conqueror');
+          soundsRef.current.playLevelUp();
+          showToast(`🏆 ${p.killerName} defeated ${String(p.bossType).replace('_', ' ').toUpperCase()}!`);
+        },
+        onItemPickup: (p) => {
+          const outcome = pickupSyncOutcomeQueueRef.current.shift();
+          if (outcome !== 'applied') {
+            updateInventorySync((prev) =>
+              addItemToInventoryList(
+                prev,
+                p.itemId as ItemId,
+                p.count,
+                p.durability,
+                p.maxDurability
+              )
+            );
+          }
+          soundsRef.current.playPop();
+          if (p.itemId === 'nether_star' || p.itemId === 'totem_of_undying' || p.itemId === 'dragon_egg') {
+            showToast(`✨ Picked up ${p.count}x ${getItemDisplayName(p.itemId)}`);
+          }
+        },
+        onReconnected: async (welcome) => {
           clearRemotePlayers();
+          engineRef.current?.entities.clearAll();
+          engineRef.current?.vehicles.clearAll();
+          setMountedVehicleType(null);
           setIsRespawningMp(false);
+          setActiveContainerCoord(null);
+          setServerFurnaceContainer(null);
+          pickupSyncOutcomeQueueRef.current = [];
+          lastPvpDamagedAtRef.current = 0;
+          if (stateRefs.current.activeModal === 'chest' || stateRefs.current.activeModal === 'furnace') {
+            setActiveModal('none');
+          }
           setPlayerRole(welcome.role);
           setGameMode(welcome.gameMode);
           setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
           setPvpKills(welcome.kills ?? 0);
           setPvpDeaths(welcome.deaths ?? 0);
+          if (welcome.weather) {
+            setGameSettings((prev) => (prev.weather === welcome.weather ? prev : { ...prev, weather: welcome.weather! }));
+          }
+
+          const hasPendingNetSave = client.hasPendingPlayerState();
+          const curInvJson = JSON.stringify(stateRefs.current.inventory);
+          const hasUnsentLocalInv = curInvJson !== lastSentInvJsonRef.current;
+          const serverAckSeq = typeof welcome.ackedClientInvSeq === 'number' ? welcome.ackedClientInvSeq : 0;
+          const hasUnackedClientSeq =
+            localInvSeqRef.current > serverAckSeq && curInvJson !== (welcome.inventoryJson ?? '');
+          const keepLocalInv =
+            hasPendingNetSave || hasUnsentLocalInv || localInvDirtyRef.current || hasUnackedClientSeq;
+
+          if (!keepLocalInv && welcome.inventoryJson) {
+            try {
+              const parsed = JSON.parse(welcome.inventoryJson);
+              if (Array.isArray(parsed) && parsed.length === 36) {
+                lastSentInvJsonRef.current = welcome.inventoryJson;
+                lastServerInvRef.current = cloneInventoryStacks(parsed);
+                invSnapshotsBySeqRef.current.clear();
+                invSnapshotsBySeqRef.current.set(localInvSeqRef.current, cloneInventoryStacks(parsed));
+                localInvDirtyRef.current = false;
+                updateInventorySync(parsed, { markDirty: false, skipPersist: true });
+              }
+            } catch {
+              // Keep existing inventory if payload malformed
+            }
+          }
+
+          const curWpJson = JSON.stringify(stateRefs.current.waypoints);
+          const keepLocalWp = hasPendingNetSave || curWpJson !== lastSentWaypointsJsonRef.current;
+          if (!keepLocalWp && welcome.waypointsJson) {
+            try {
+              const parsedWp = JSON.parse(welcome.waypointsJson);
+              if (Array.isArray(parsedWp)) {
+                lastSentWaypointsJsonRef.current = welcome.waypointsJson;
+                setWaypoints(parsedWp);
+              }
+            } catch {
+              // Keep existing waypoints
+            }
+          }
+
+          const curAdvJson = JSON.stringify(stateRefs.current.advancements);
+          const keepLocalAdv = hasPendingNetSave || curAdvJson !== lastSentAdvancementsJsonRef.current;
+          if (!keepLocalAdv && welcome.advancementsJson) {
+            try {
+              const parsedAdv = JSON.parse(welcome.advancementsJson);
+              if (Array.isArray(parsedAdv)) {
+                lastSentAdvancementsJsonRef.current = welcome.advancementsJson;
+                setAdvancements(parsedAdv);
+              }
+            } catch {
+              // Keep existing advancements
+            }
+          }
+
           setPlayerStats((prev) => ({
             ...prev,
             health: welcome.health ?? prev.health,
             hunger: welcome.hunger ?? prev.hunger,
+            oxygen: welcome.oxygen ?? prev.oxygen,
+            armor: welcome.armor ?? prev.armor,
+            level: welcome.level ?? prev.level,
+            experience: welcome.experience ?? prev.experience,
           }));
           if (welcome.isDead) {
             setGameState('dead');
@@ -3115,13 +3943,40 @@ export default function App() {
               setGameState('playing');
             }
           }
-          if (typeof welcome.spawnProtectionMs === 'number' && welcome.spawnProtectionMs > 0) {
-            spawnProtectedUntilRef.current = Date.now() + welcome.spawnProtectionMs;
-          }
+          const reconnectProtMs =
+            welcome.role === 'admin'
+              ? 0
+              : typeof welcome.spawnProtectionMs === 'number' && welcome.spawnProtectionMs > 0
+              ? welcome.spawnProtectionMs
+              : 0;
+          spawnProtectedUntilRef.current = reconnectProtMs > 0 ? Date.now() + reconnectProtMs : 0;
+          const reconnectProtSec = Math.max(0, Math.ceil(reconnectProtMs / 1000));
+          lastSpawnProtSecRef.current = reconnectProtSec;
+          setSpawnProtectionSec(reconnectProtSec);
+
           const eng = engineRef.current;
           if (eng) {
             eng.sky.setTimeOfDay(welcome.timeOfDay);
-            client.requestChunkMods(eng.world.getLoadedChunkCoords(), true);
+            eng.playerPos.set(welcome.spawn.x, welcome.spawn.y, welcome.spawn.z);
+            eng.playerVel.set(0, 0, 0);
+            scratchRef.current.fallPeakY = welcome.spawn.y;
+            await client.requestChunkModsAndWait(eng.world.getLoadedChunkCoords(), 800);
+            let ry = welcome.spawn.y;
+            const rx = Math.floor(welcome.spawn.x);
+            const rz = Math.floor(welcome.spawn.z);
+            while (
+              ry < 92 &&
+              (BLOCK_DEFS[eng.world.getBlock(rx, Math.floor(ry), rz)]?.isSolid ||
+                BLOCK_DEFS[eng.world.getBlock(rx, Math.floor(ry + 1), rz)]?.isSolid)
+            ) {
+              ry += 1;
+            }
+            eng.playerPos.set(welcome.spawn.x, ry, welcome.spawn.z);
+            eng.playerVel.set(0, 0, 0);
+            scratchRef.current.fallPeakY = ry;
+          }
+          if (keepLocalInv || keepLocalWp || keepLocalAdv) {
+            flushPlayerStateImmediate();
           }
           showToast('Reconnected to Global World!');
         },
@@ -3148,16 +4003,19 @@ export default function App() {
       setActiveModal('none');
       setUndoStack([]);
       setRedoStack([]);
-      setMountedVehicleType(null);
-      engine.vehicles.clearAll();
-      engine.entities.isMultiplayer = true;
+      setActiveContainerCoord(null);
+      setServerFurnaceContainer(null);
 
       // Starter survival kit (or restored server inventory)
       let nextInv: (ItemStack | null)[] | null = null;
+      let hadServerInv = false;
       if (welcome.inventoryJson) {
         try {
           const parsed = JSON.parse(welcome.inventoryJson);
-          if (Array.isArray(parsed) && parsed.length === 36) nextInv = parsed;
+          if (Array.isArray(parsed) && parsed.length === 36) {
+            nextInv = parsed;
+            hadServerInv = true;
+          }
         } catch {
           nextInv = null;
         }
@@ -3180,11 +4038,66 @@ export default function App() {
         nextInv[3] = { id: 'bread', count: 6 };
         nextInv[4] = { id: 'oak_planks', count: 32 };
       }
-      setInventory(nextInv);
+      localInvSeqRef.current = 0;
+      pickupSyncOutcomeQueueRef.current = [];
+      lastPvpDamagedAtRef.current = 0;
+      invSnapshotsBySeqRef.current.clear();
+      if (hadServerInv && welcome.inventoryJson) {
+        lastSentInvJsonRef.current = welcome.inventoryJson;
+        lastServerInvRef.current = cloneInventoryStacks(nextInv);
+        invSnapshotsBySeqRef.current.set(0, cloneInventoryStacks(nextInv));
+        localInvDirtyRef.current = false;
+        updateInventorySync(nextInv, { markDirty: false, skipPersist: true });
+      } else {
+        const emptyInv = new Array(36).fill(null);
+        lastSentInvJsonRef.current = '';
+        lastServerInvRef.current = emptyInv;
+        invSnapshotsBySeqRef.current.set(0, cloneInventoryStacks(emptyInv));
+        localInvDirtyRef.current = true;
+        updateInventorySync(nextInv, { markDirty: true });
+      }
+
+      // Hydrate persisted waypoints & advancements
+      if (welcome.waypointsJson) {
+        try {
+          const parsedWp = JSON.parse(welcome.waypointsJson);
+          if (Array.isArray(parsedWp)) {
+            lastSentWaypointsJsonRef.current = welcome.waypointsJson;
+            setWaypoints(parsedWp);
+          }
+        } catch {
+          lastSentWaypointsJsonRef.current = '[]';
+          setWaypoints([]);
+        }
+      } else {
+        lastSentWaypointsJsonRef.current = '[]';
+        setWaypoints([]);
+      }
+      if (welcome.advancementsJson) {
+        try {
+          const parsedAdv = JSON.parse(welcome.advancementsJson);
+          if (Array.isArray(parsedAdv)) {
+            lastSentAdvancementsJsonRef.current = welcome.advancementsJson;
+            setAdvancements(parsedAdv);
+          }
+        } catch {
+          const resetAdv = ADVANCEMENTS.map((a) => ({ ...a, unlocked: false }));
+          lastSentAdvancementsJsonRef.current = JSON.stringify(resetAdv);
+          setAdvancements(resetAdv);
+        }
+      } else {
+        const resetAdv = ADVANCEMENTS.map((a) => ({ ...a, unlocked: false }));
+        lastSentAdvancementsJsonRef.current = JSON.stringify(resetAdv);
+        setAdvancements(resetAdv);
+      }
+      if (welcome.weather) {
+        setGameSettings((prev) => (prev.weather === welcome.weather ? prev : { ...prev, weather: welcome.weather! }));
+      }
+      engine.weather.disableLocalThunder = true;
 
       setPvpKills(welcome.kills ?? 0);
       setPvpDeaths(welcome.deaths ?? 0);
-      const joinProtMs = welcome.spawnProtectionMs ?? 5000;
+      const joinProtMs = welcome.role === 'admin' ? 0 : (welcome.spawnProtectionMs ?? 5000);
       spawnProtectedUntilRef.current = joinProtMs > 0 ? Date.now() + joinProtMs : 0;
       const joinProtSec = Math.max(0, Math.ceil(joinProtMs / 1000));
       lastSpawnProtSecRef.current = joinProtSec;
@@ -3196,11 +4109,11 @@ export default function App() {
         hunger: welcome.hunger ?? 20,
         maxHunger: 20,
         saturation: 20,
-        oxygen: 20,
+        oxygen: welcome.oxygen ?? 20,
         maxOxygen: 20,
-        experience: 0,
-        level: 1,
-        armor: 0,
+        experience: welcome.experience ?? 0,
+        level: welcome.level ?? 1,
+        armor: welcome.armor ?? 0,
       });
 
       engine.world.setSeed(welcome.worldSeed || 42817);
@@ -3214,11 +4127,16 @@ export default function App() {
       );
       await client.requestChunkModsAndWait(engine.world.getLoadedChunkCoords(), 800);
 
-      const groundY = engine.world.findHighestSolidY(
-        Math.floor(welcome.spawn.x),
-        Math.floor(welcome.spawn.z)
-      );
-      const spawnY = Math.max(welcome.spawn.y, groundY + 1.6);
+      let spawnY = welcome.spawn.y;
+      const sx = Math.floor(welcome.spawn.x);
+      const sz = Math.floor(welcome.spawn.z);
+      while (
+        spawnY < 92 &&
+        (BLOCK_DEFS[engine.world.getBlock(sx, Math.floor(spawnY), sz)]?.isSolid ||
+          BLOCK_DEFS[engine.world.getBlock(sx, Math.floor(spawnY + 1), sz)]?.isSolid)
+      ) {
+        spawnY += 1;
+      }
       engine.playerPos.set(welcome.spawn.x, spawnY, welcome.spawn.z);
       engine.playerVel.set(0, 0, 0);
       engine.cameraYaw = welcome.spawn.yaw || 0;
@@ -3241,7 +4159,6 @@ export default function App() {
       scratchRef.current.cameraShake = 0;
       setIsUnderwater(false);
 
-      engine.entities.spawnInitialPack(engine.world, Math.floor(welcome.spawn.x), Math.floor(welcome.spawn.z), welcome.gameMode);
       engine.sky.isAutoCycle = false;
       engine.sky.setTimeOfDay(welcome.timeOfDay);
 
@@ -3272,11 +4189,13 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
 
+    flushPlayerStateImmediate();
     mpStateReadyRef.current = false;
     void networkClientRef.current?.disconnect();
     networkClientRef.current = null;
     clearRemotePlayers();
     engine.entities.isMultiplayer = false;
+    engine.weather.disableLocalThunder = false;
     setSessionMode('singleplayer');
     setPlayerRole('player');
     setNetworkStatus('disconnected');
@@ -3348,7 +4267,7 @@ export default function App() {
       newInv[11] = { id: 'chest', count: 1 };
       newInv[12] = { id: 'bucket', count: 1 };
     }
-    setInventory(newInv);
+    updateInventorySync(newInv, { markDirty: false });
 
     setPlayerStats({
       health: 20,
@@ -3491,6 +4410,12 @@ export default function App() {
   };
 
   const closeModalToGame = () => {
+    const coord = activeContainerCoordRef.current;
+    if (coord && stateRefs.current.sessionMode === 'multiplayer') {
+      networkClientRef.current?.sendContainerClose(coord.x, coord.y, coord.z);
+    }
+    setActiveContainerCoord(null);
+    setServerFurnaceContainer(null);
     setActiveModal('none');
     tryLockPointer();
   };
@@ -3704,7 +4629,7 @@ export default function App() {
           gameMode={gameMode}
           stats={playerStats}
           onClose={closeModalToGame}
-          onUpdateInventory={setInventory}
+          onUpdateInventory={updateInventorySync}
           onSelectSlot={setSelectedHotbarIndex}
         />
       )}
@@ -3747,7 +4672,7 @@ export default function App() {
           clipboardCount={clipboard.length}
           onSelectStructure={handlePlaceBlueprint}
           onSelectCreativeItem={(itemId) => {
-            setInventory((prev) => {
+            updateInventorySync((prev) => {
               const next = [...prev];
               next[selectedHotbarIndex] = { id: itemId, count: ITEM_MAX_DURABILITY[itemId] ? 1 : 64 };
               return next;
@@ -3760,7 +4685,15 @@ export default function App() {
             const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 3;
             const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 3;
             const sy = Math.floor(eng.playerPos.y);
-            eng.vehicles.spawnVehicle(type, sx, sy, sz, eng.cameraYaw);
+            if (sessionMode === 'multiplayer') {
+              if (playerRole !== 'admin') {
+                showToast('Spawning vehicles is Admin-only in Global World');
+                return;
+              }
+              networkClientRef.current?.sendVehicleSpawn(type, { x: sx, y: sy, z: sz });
+            } else {
+              eng.vehicles.spawnVehicle(type, sx, sy, sz, eng.cameraYaw);
+            }
             showToast(`Spawned ${type} ahead — Press [E] near it to drive`);
           }}
           onSpawnMob={(type) => {
@@ -3769,13 +4702,25 @@ export default function App() {
             const sx = eng.playerPos.x - Math.sin(eng.cameraYaw) * 4;
             const sz = eng.playerPos.z - Math.cos(eng.cameraYaw) * 4;
             const sy = Math.max(eng.playerPos.y, eng.world.findHighestSolidY(Math.floor(sx), Math.floor(sz)) + 1);
-            eng.entities.spawnMob(type, sx, sy, sz);
+            if (sessionMode === 'multiplayer') {
+              if (playerRole !== 'admin') {
+                showToast('Spawning entities is Admin-only in Global World');
+                return;
+              }
+              networkClientRef.current?.sendSpawnMob(type, { x: sx, y: sy, z: sz });
+            } else {
+              eng.entities.spawnMob(type, sx, sy, sz);
+            }
             unlockAdvancement('life_creator');
             showToast(`Spawned ${type.replace('_', ' ')}`);
           }}
           onLaunchBossChallenge={(boss) => {
             const eng = engineRef.current;
             if (!eng) return;
+            if (sessionMode === 'multiplayer' && playerRole !== 'admin') {
+              showToast('Boss Arena is Admin-only in Global World');
+              return;
+            }
             const arena = STRUCTURES.find((s) => s.id === 'boss_arena');
             const ox = Math.floor(eng.playerPos.x) - 8;
             const oz = Math.floor(eng.playerPos.z) - 8;
@@ -3795,12 +4740,16 @@ export default function App() {
             eng.playerVel.set(0, 0, 0);
             scratchRef.current.fallPeakY = oy + 1.2;
             const bossY = boss === 'ender_dragon' ? oy + 12 : boss === 'wither' ? oy + 7 : oy + 1.5;
-            eng.entities.spawnMob(boss, ox + 8.5, bossY, oz + 12.5);
+            if (sessionMode === 'multiplayer') {
+              networkClientRef.current?.sendSpawnMob(boss, { x: ox + 8.5, y: bossY, z: oz + 12.5 });
+            } else {
+              eng.entities.spawnMob(boss, ox + 8.5, bossY, oz + 12.5);
+            }
             soundsRef.current.playMobSound(boss);
             showToast(`⚔️ ${boss.replace('_', ' ').toUpperCase()} ARENA ENGAGED!`);
           }}
           onEquipMythicKit={() => {
-            setInventory((prev) => {
+            updateInventorySync((prev) => {
               const next = [...prev];
               next[0] = { id: 'lightning_trident', count: 1, durability: ITEM_MAX_DURABILITY.lightning_trident, maxDurability: ITEM_MAX_DURABILITY.lightning_trident };
               next[1] = { id: 'fire_staff', count: 1, durability: ITEM_MAX_DURABILITY.fire_staff, maxDurability: ITEM_MAX_DURABILITY.fire_staff };
@@ -3857,7 +4806,7 @@ export default function App() {
           isOpen={true}
           onClose={closeModalToGame}
           inventory={inventory}
-          onUpdateInventory={setInventory}
+          onUpdateInventory={updateInventorySync}
         />
       )}
 
@@ -3866,7 +4815,45 @@ export default function App() {
         isOpen={activeModal === 'furnace'}
         onClose={closeModalToGame}
         inventory={inventory}
-        onUpdateInventory={setInventory}
+        onUpdateInventory={updateInventorySync}
+        isMultiplayer={sessionMode === 'multiplayer'}
+        serverContainer={serverFurnaceContainer}
+        onServerFurnaceInsert={(slotIndex, targetSlot) => {
+          const coord = activeContainerCoord;
+          if (!coord) return;
+          flushPlayerStateImmediate();
+          networkClientRef.current?.sendContainerAction({
+            x: coord.x,
+            y: coord.y,
+            z: coord.z,
+            action: 'furnace_insert',
+            slotIndex,
+            targetSlot,
+          });
+        }}
+        onServerFurnaceTake={(targetSlot) => {
+          const coord = activeContainerCoord;
+          if (!coord) return;
+          flushPlayerStateImmediate();
+          networkClientRef.current?.sendContainerAction({
+            x: coord.x,
+            y: coord.y,
+            z: coord.z,
+            action: 'furnace_take',
+            targetSlot,
+          });
+        }}
+        onServerFurnaceCollect={() => {
+          const coord = activeContainerCoord;
+          if (!coord) return;
+          flushPlayerStateImmediate();
+          networkClientRef.current?.sendContainerAction({
+            x: coord.x,
+            y: coord.y,
+            z: coord.z,
+            action: 'furnace_collect',
+          });
+        }}
       />
 
       {/* Chest Modal */}
@@ -3875,9 +4862,60 @@ export default function App() {
           isOpen={true}
           onClose={closeModalToGame}
           inventory={inventory}
-          onUpdateInventory={setInventory}
+          onUpdateInventory={updateInventorySync}
           chestSlots={chestMap[activeChestKey] || new Array(27).fill(null)}
-          onUpdateChestSlots={(slots) => setChestMap((prev) => ({ ...prev, [activeChestKey]: slots }))}
+          onUpdateChestSlots={(slots) => {
+            if (sessionMode === 'singleplayer') {
+              setChestMap((prev) => ({ ...prev, [activeChestKey]: slots }));
+            }
+          }}
+          isMultiplayer={sessionMode === 'multiplayer'}
+          onServerChestQuickTake={(slotIndex) => {
+            if (!activeContainerCoord) return;
+            flushPlayerStateImmediate();
+            networkClientRef.current?.sendContainerAction({
+              x: activeContainerCoord.x,
+              y: activeContainerCoord.y,
+              z: activeContainerCoord.z,
+              action: 'chest_click',
+              slotIndex,
+            });
+          }}
+          onServerChestMove={(fromIndex, slotIndex) => {
+            if (!activeContainerCoord) return;
+            networkClientRef.current?.sendContainerAction({
+              x: activeContainerCoord.x,
+              y: activeContainerCoord.y,
+              z: activeContainerCoord.z,
+              action: 'chest_move',
+              fromIndex,
+              slotIndex,
+            });
+          }}
+          onServerChestSwapWithInv={(slotIndex, chestSlotIndex, target) => {
+            if (!activeContainerCoord) return;
+            flushPlayerStateImmediate();
+            networkClientRef.current?.sendContainerAction({
+              x: activeContainerCoord.x,
+              y: activeContainerCoord.y,
+              z: activeContainerCoord.z,
+              action: 'chest_swap_with_inv',
+              slotIndex,
+              chestSlotIndex,
+              targetSlot: target,
+            });
+          }}
+          onServerChestDeposit={(slotIndex) => {
+            if (!activeContainerCoord) return;
+            flushPlayerStateImmediate();
+            networkClientRef.current?.sendContainerAction({
+              x: activeContainerCoord.x,
+              y: activeContainerCoord.y,
+              z: activeContainerCoord.z,
+              action: 'chest_deposit',
+              slotIndex,
+            });
+          }}
         />
       )}
 
@@ -3894,21 +4932,20 @@ export default function App() {
           onOpenAdvancements={() => setActiveModal('advancements')}
           onOpenSettings={() => setActiveModal('settings')}
           onQuitToTitle={() => {
+            setActiveContainerCoord(null);
+            setServerFurnaceContainer(null);
             if (sessionMode === 'multiplayer') {
-              if (mpStateReadyRef.current) {
-                networkClientRef.current?.sendPlayerState(
-                  {
-                    health: playerStats.health,
-                    hunger: playerStats.hunger,
-                    inventoryJson: JSON.stringify(inventory),
-                  },
-                  true
-                );
-              }
+              flushPlayerStateImmediate();
               mpStateReadyRef.current = false;
               void networkClientRef.current?.disconnect();
               networkClientRef.current = null;
               clearRemotePlayers();
+              if (engineRef.current) {
+                engineRef.current.entities.clearAll();
+                engineRef.current.entities.isMultiplayer = false;
+                engineRef.current.vehicles.clearAll();
+                engineRef.current.weather.disableLocalThunder = false;
+              }
               setSessionMode('singleplayer');
               setPlayerRole('player');
               setNetworkStatus('disconnected');
@@ -3963,14 +5000,35 @@ export default function App() {
       {activeModal === 'settings' && (
         <SettingsModal
           settings={gameSettings}
-          onUpdateSettings={(newSettings) => setGameSettings((prev) => ({ ...prev, ...newSettings }))}
+          onUpdateSettings={(newSettings) => {
+            if (newSettings.weather !== undefined && sessionMode === 'multiplayer') {
+              if (playerRole !== 'admin') {
+                showToast('Changing global weather is Admin-only in Global World');
+                const { weather: _ignored, ...rest } = newSettings;
+                if (Object.keys(rest).length > 0) {
+                  setGameSettings((prev) => ({ ...prev, ...rest }));
+                }
+                return;
+              }
+              networkClientRef.current?.sendAdminWeather(newSettings.weather);
+            }
+            setGameSettings((prev) => ({ ...prev, ...newSettings }));
+          }}
           flightConfig={flightConfig}
           onUpdateFlightConfig={(patch) => setFlightConfig((prev) => ({ ...prev, ...patch }))}
           buildConfig={buildConfig}
           onUpdateBuildConfig={(patch) => setBuildConfig((prev) => ({ ...prev, ...patch }))}
           onClose={closeModalToGame}
           onSetTime={(t) => {
-            engineRef.current?.sky.setTimeOfDay(t);
+            if (sessionMode === 'multiplayer') {
+              if (playerRole !== 'admin') {
+                showToast('Changing world time is Admin-only in Global World');
+                return;
+              }
+              networkClientRef.current?.sendAdminTime(t);
+            } else {
+              engineRef.current?.sky.setTimeOfDay(t);
+            }
             unlockAdvancement('time_lord');
           }}
         />
