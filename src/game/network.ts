@@ -11,10 +11,14 @@ import {
   BlockRejectInboundPayload,
   BlockType,
   BossDefeatedInboundPayload,
+  CardinalFacing,
   ChunkModsInboundPayload,
   ConnectionStatus,
   ContainerClosedInboundPayload,
+  ContainerKind,
   ContainerStateInbound,
+  DecorRecord,
+  DecorStateData,
   GameMode,
   GlobalChatMessage,
   ItemPickupInboundPayload,
@@ -36,6 +40,8 @@ import {
   RemotePlayerState,
   RemoteProjectileState,
   RemoteVehicleState,
+  RespawnPointData,
+  SleepVoteState,
   TntExplodeInboundPayload,
   TntPrimedInboundPayload,
   VehicleType,
@@ -74,6 +80,8 @@ interface ServerPlayerSchemaLike {
   isSwimming?: boolean;
   isBlocking?: boolean;
   isOverdrive?: boolean;
+  isSitting?: boolean;
+  isSleeping?: boolean;
   hasArmor: boolean;
   hasHelmet: boolean;
   heldItem: string;
@@ -176,7 +184,12 @@ export interface MultiplayerHandlers {
   onReconnected?: (welcome: WelcomeSnapshot) => void;
   onBlockBatch?: (changes: NetworkBlockDelta[], source?: BlockNetworkSource) => void;
   onBlockRollback?: (changes: NetworkBlockDelta[], reason?: string) => void;
-  onChunkMods?: (blocks: NetworkBlockDelta[]) => void;
+  onChunkMods?: (blocks: NetworkBlockDelta[], decor?: DecorRecord[]) => void;
+  onDecorSync?: (payload: { x: number; y: number; z: number; type: BlockType; meta?: DecorStateData | null }) => void;
+  onSleepVote?: (state: SleepVoteState) => void;
+  onRespawnPointUpdated?: (respawnPoint: RespawnPointData | null) => void;
+  onBellRing?: (x: number, y: number, z: number, actorSessionId?: string) => void;
+  onLocalPostureSync?: (isSitting: boolean, isSleeping: boolean, x: number, y: number, z: number) => void;
   onTntPrimed?: (payload: TntPrimedInboundPayload) => void;
   onTntExplode?: (payload: TntExplodeInboundPayload) => void;
   onPvpHit?: (payload: PvpHitInboundPayload) => void;
@@ -977,6 +990,15 @@ export class MultiplayerClient {
           if (typeof player.level === 'number' && typeof player.experience === 'number') {
             this.handlers.onLocalProgressionSync?.(player.level, player.experience);
           }
+          if (typeof player.isSitting === 'boolean' || typeof player.isSleeping === 'boolean') {
+            this.handlers.onLocalPostureSync?.(
+              Boolean(player.isSitting),
+              Boolean(player.isSleeping),
+              Number.isFinite(player.x) ? player.x : 0,
+              Number.isFinite(player.y) ? player.y : 42,
+              Number.isFinite(player.z) ? player.z : 0
+            );
+          }
         } else {
           this.handlers.onPlayerUpdate?.(toRemoteSnapshot(sessionId, player));
         }
@@ -1276,10 +1298,62 @@ export class MultiplayerClient {
 
     room.onMessage('chunk_mods', (payload: ChunkModsInboundPayload) => {
       if (this.room !== room) return;
-      if (payload && Array.isArray(payload.blocks) && payload.blocks.length > 0) {
-        this.handlers.onChunkMods?.(payload.blocks);
+      const hasBlocks = Boolean(payload && Array.isArray(payload.blocks) && payload.blocks.length > 0);
+      const hasDecor = Boolean(payload && Array.isArray(payload.decor) && payload.decor.length > 0);
+      if (hasBlocks || hasDecor) {
+        this.handlers.onChunkMods?.(payload.blocks ?? [], payload.decor);
       }
       this.resolveChunkWaiters();
+    });
+
+    room.onMessage(
+      'decor_sync',
+      (payload: { x?: number; y?: number; z?: number; type?: BlockType; meta?: DecorStateData | null }) => {
+        if (this.room !== room) return;
+        if (
+          payload &&
+          typeof payload.x === 'number' &&
+          typeof payload.y === 'number' &&
+          typeof payload.z === 'number' &&
+          typeof payload.type === 'number'
+        ) {
+          this.handlers.onDecorSync?.({
+            x: payload.x,
+            y: payload.y,
+            z: payload.z,
+            type: payload.type,
+            meta: payload.meta ?? null,
+          });
+        }
+      }
+    );
+
+    room.onMessage('sleep_vote', (payload: SleepVoteState) => {
+      if (this.room !== room) return;
+      if (payload && typeof payload.sleepingCount === 'number') {
+        this.handlers.onSleepVote?.(payload);
+      }
+    });
+
+    room.onMessage(
+      'respawn_point_updated',
+      (payload: RespawnPointData | { respawnPoint?: RespawnPointData | null } | null) => {
+        if (this.room !== room) return;
+        if (!payload) {
+          this.handlers.onRespawnPointUpdated?.(null);
+        } else if ('respawnPoint' in payload) {
+          this.handlers.onRespawnPointUpdated?.(payload.respawnPoint ?? null);
+        } else if ('bedX' in payload && typeof payload.bedX === 'number') {
+          this.handlers.onRespawnPointUpdated?.(payload);
+        }
+      }
+    );
+
+    room.onMessage('bell_ring', (payload: { x: number; y: number; z: number; actorSessionId?: string }) => {
+      if (this.room !== room) return;
+      if (payload && Number.isFinite(payload.x) && Number.isFinite(payload.y) && Number.isFinite(payload.z)) {
+        this.handlers.onBellRing?.(payload.x, payload.y, payload.z, payload.actorSessionId);
+      }
     });
 
     room.onMessage('tnt_primed', (payload: TntPrimedInboundPayload) => {
@@ -1572,6 +1646,8 @@ export class MultiplayerClient {
       Boolean(payload.isDashing) !== Boolean(prev.isDashing) ||
       Boolean(payload.isSwimming) !== Boolean(prev.isSwimming) ||
       Boolean(payload.isBlocking) !== Boolean(prev.isBlocking) ||
+      Boolean(payload.isSitting) !== Boolean(prev.isSitting) ||
+      Boolean(payload.isSleeping) !== Boolean(prev.isSleeping) ||
       payload.hasArmor !== prev.hasArmor ||
       payload.hasHelmet !== prev.hasHelmet ||
       payload.heldItem !== prev.heldItem;
@@ -1696,7 +1772,7 @@ export class MultiplayerClient {
     this.room.send('pve_health', { kind, amount, cause });
   }
 
-  public sendContainerOpen(x: number, y: number, z: number, kind: 'chest' | 'furnace'): void {
+  public sendContainerOpen(x: number, y: number, z: number, kind: ContainerKind): void {
     if (!this.room || this.status !== 'connected') return;
     this.room.send('container_open', { x, y, z, kind });
   }
@@ -1734,6 +1810,80 @@ export class MultiplayerClient {
   ): void {
     if (!this.room || this.status !== 'connected') return;
     this.room.send('item_drop', { slotIndex, count, dx: dir?.dx, dy: dir?.dy, dz: dir?.dz });
+  }
+
+  public sendFarmTill(x: number, y: number, z: number, slotIndex?: number, clientInvSeq?: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('farm_till', { x, y, z, slotIndex, clientInvSeq });
+  }
+
+  public sendFarmPlant(
+    x: number,
+    y: number,
+    z: number,
+    slotIndex?: number,
+    seedItem?: string,
+    clientInvSeq?: number
+  ): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('farm_plant', { x, y, z, slotIndex, seedItem, clientInvSeq });
+  }
+
+  public sendFarmHarvest(x: number, y: number, z: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('farm_harvest', { x, y, z });
+  }
+
+  public sendFarmTrample(x: number, y: number, z: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('farm_trample', { x, y, z });
+  }
+
+  public sendDecorPlace(payload: {
+    x: number;
+    y: number;
+    z: number;
+    type: BlockType;
+    facing?: CardinalFacing;
+    half?: 'bottom' | 'top' | 'double';
+    hanging?: boolean;
+    wallMounted?: boolean;
+    slotIndex?: number;
+    clientInvSeq?: number;
+  }): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('decor_place', payload);
+  }
+
+  public sendDecorInteract(
+    x: number,
+    y: number,
+    z: number,
+    slotIndex?: number,
+    clientInvSeq?: number
+  ): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('decor_interact', { x, y, z, slotIndex, clientInvSeq });
+  }
+
+  public sendBedSleep(x: number, y: number, z: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('bed_sleep', { x, y, z });
+  }
+
+  public sendBedLeave(): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('bed_leave', {});
+  }
+
+  public sendSeatSit(x: number, y: number, z: number): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('seat_sit', { x, y, z });
+  }
+
+  public sendSeatLeave(): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('seat_leave', {});
   }
 
   public sendMobAttack(mobId: string, isCrit: boolean = false): void {
@@ -2000,6 +2150,8 @@ function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemoteP
     isSwimming: Boolean(p.isSwimming),
     isBlocking: Boolean(p.isBlocking),
     isOverdrive: Boolean(p.isOverdrive),
+    isSitting: Boolean(p.isSitting),
+    isSleeping: Boolean(p.isSleeping),
     hasArmor: Boolean(p.hasArmor),
     hasHelmet: Boolean(p.hasHelmet),
     heldItem: p.heldItem || '',

@@ -92,12 +92,13 @@ export class HandRenderer {
       return;
     }
 
-    // 3D Composite Tools & Weapons (Sword, Pickaxe, Axe, Shovel)
+    // 3D Composite Tools & Weapons (Sword, Pickaxe, Axe, Shovel, Hoe)
     if (
       itemId.includes('sword') ||
       itemId.includes('pickaxe') ||
       itemId.includes('axe') ||
-      itemId.includes('shovel')
+      itemId.includes('shovel') ||
+      itemId.includes('hoe')
     ) {
       const toolGroup = new THREE.Group();
       const isDiamond = itemId.includes('diamond');
@@ -148,6 +149,18 @@ export class HandRenderer {
         prongR.position.set(0.14, 0.115, 0);
         prongR.rotation.z = -0.35;
         toolGroup.add(prongR);
+      } else if (itemId.includes('hoe')) {
+        const collar = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.055, 0.055), headMat);
+        collar.position.set(0, 0.145, 0);
+        toolGroup.add(collar);
+
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.05, 0.045), headMat);
+        blade.position.set(0.075, 0.145, 0);
+        toolGroup.add(blade);
+
+        const tip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.075, 0.042), headMat);
+        tip.position.set(0.14, 0.11, 0);
+        toolGroup.add(tip);
       } else if (itemId.includes('axe')) {
         const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.05), headMat);
         cheek.position.set(0.06, 0.12, 0);
@@ -463,9 +476,25 @@ export class HandRenderer {
         ? 0xe2e8f0
         : itemId === 'gold_ingot'
         ? 0xfbbf24
+        : itemId === 'wheat_seeds'
+        ? 0x65a30d
+        : itemId === 'wheat'
+        ? 0xeab308
+        : itemId === 'carrot'
+        ? 0xf97316
+        : itemId === 'potato'
+        ? 0xd6a45a
+        : itemId === 'baked_potato'
+        ? 0xb45309
+        : itemId === 'bread'
+        ? 0xd97706
         : 0xa16207;
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.14, 0.06),
+      itemId === 'wheat_seeds'
+        ? new THREE.BoxGeometry(0.11, 0.11, 0.03)
+        : itemId === 'carrot'
+        ? new THREE.BoxGeometry(0.08, 0.18, 0.06)
+        : new THREE.BoxGeometry(0.14, 0.14, 0.06),
       new THREE.MeshStandardMaterial({
         color: fallbackColor,
         metalness: itemId.includes('ingot') || itemId === 'diamond' || itemId === 'golden_apple' ? 0.6 : 0.1,

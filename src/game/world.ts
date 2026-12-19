@@ -4,11 +4,37 @@
  */
 
 import * as THREE from 'three';
-import { BlockType } from './types';
+import { BlockType, DecorRecord, DecorStateData } from './types';
 import { Chunk } from './chunk';
 import { SimplexNoise } from './noise';
-import { CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_HEIGHT, SEA_LEVEL } from './constants';
+import {
+  CHUNK_SIZE_X,
+  CHUNK_SIZE_Z,
+  CHUNK_HEIGHT,
+  SEA_LEVEL,
+  BLOCK_DEFS,
+  isFarmlandBlock,
+  isCropBlock,
+  isMatureCrop,
+  getNextCropStage,
+  isCustomDecorRendered,
+  isChunkShapedBlock,
+  isDoorBlock,
+  isTrapdoorBlock,
+  isFenceBlock,
+  isFenceGateBlock,
+  isWallBlock,
+  isBedBlock,
+  isTableBlock,
+  isChairBlock,
+  isCabinetBlock,
+  isSlabBlock,
+  isStairBlock,
+  isPaneBlock,
+  isLanternBlock,
+} from './constants';
 import { TextureManager } from './textures';
+import { DecorRenderer } from './decorRenderer';
 
 function chunkHash(cx: number, cz: number): number {
   return (cx + 524288) * 1048576 + (cz + 524288);
@@ -35,6 +61,7 @@ export class VoxelWorld {
   public emissiveTexture: THREE.CanvasTexture;
   public solidMaterial: THREE.MeshStandardMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
+  public cutoutMaterial: THREE.MeshStandardMaterial;
   public timeUniform = { value: 0 };
   public windUniform = { value: 0 };
   public sunDirUniform = { value: new THREE.Vector3(0.35, 0.85, 0.25) };
@@ -46,14 +73,20 @@ export class VoxelWorld {
   private fluidQueuedKeys: Set<number> = new Set();
   private fluidAccum = 0;
   private fluidTickCount = 0;
+  private activeFarmland: Map<string, { x: number; y: number; z: number; drySeconds: number }> = new Map();
+  private activeCrops: Map<string, { x: number; y: number; z: number; growthAccum: number }> = new Map();
+  private farmAccum = 0;
   private lastStreamCx = 999999;
   private lastStreamCz = 999999;
   private lastStreamRadius = -1;
   private missingChunksCache: { cx: number; cz: number; distSq: number }[] = [];
   private hasPendingMissing = true;
+  public decorMeta: Map<string, DecorRecord> = new Map();
+  public decorRenderer: DecorRenderer;
 
   constructor(scene: THREE.Scene, seed: number = 42817) {
     this.scene = scene;
+    this.decorRenderer = new DecorRenderer(scene);
     this.seed = seed;
     this.noise = new SimplexNoise(seed);
     this.atlasTexture = TextureManager.getAtlasTexture();
@@ -162,6 +195,38 @@ export class VoxelWorld {
             #include <dithering_fragment>`
           );
     };
+
+    this.cutoutMaterial = new THREE.MeshStandardMaterial({
+      map: this.atlasTexture,
+      normalMap: this.normalTexture,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: this.roughnessTexture,
+      roughness: 0.9,
+      metalness: 0.0,
+      alphaTest: 0.5,
+      transparent: false,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+      envMapIntensity: 0.12,
+    });
+
+    this.cutoutMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uWind = this.windUniform;
+      shader.vertexShader =
+        `attribute float aWindWeight;\nuniform float uTime;\nuniform float uWind;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          if (uWind > 0.5 && aWindWeight > 0.1) {
+            vec4 cwp = modelMatrix * vec4(position, 1.0);
+            float swayX = sin(uTime * 2.4 + cwp.x * 0.9 + cwp.z * 0.7) * 0.05 * aWindWeight;
+            float swayZ = cos(uTime * 2.1 + cwp.z * 0.85 + cwp.x * 0.6) * 0.04 * aWindWeight;
+            transformed.x += swayX;
+            transformed.z += swayZ;
+          }`
+        );
+    };
   }
 
   public setUnderwaterCulling(isUnderwater: boolean) {
@@ -203,18 +268,81 @@ export class VoxelWorld {
     this.modifiedBlocks.clear();
     this.modHashMap.clear();
     this.modEntriesByChunk.clear();
+    this.activeFarmland.clear();
+    this.activeCrops.clear();
+    this.farmAccum = 0;
     this.resetFluidSimulation();
     this.lastStreamCx = 999999;
     this.lastStreamCz = 999999;
     this.lastStreamRadius = -1;
     this.missingChunksCache.length = 0;
     this.hasPendingMissing = true;
+    this.decorMeta.clear();
+    this.decorRenderer.clear();
+  }
+
+  public getDecorMeta(x: number, y: number, z: number): DecorRecord | undefined {
+    return this.decorMeta.get(`${x},${y},${z}`);
+  }
+
+  public setDecorMeta(x: number, y: number, z: number, meta: DecorStateData | null | undefined, syncVisual: boolean = true) {
+    const k = `${x},${y},${z}`;
+    const b = this.getBlock(x, y, z);
+    if (!meta || b === BlockType.AIR) {
+      this.decorMeta.delete(k);
+      if (syncVisual) {
+        this.decorRenderer.removeBlock(x, y, z);
+      }
+      return;
+    }
+    const rec: DecorRecord = { x, y, z, ...meta };
+    this.decorMeta.set(k, rec);
+    if (syncVisual) {
+      if (isCustomDecorRendered(b)) {
+        this.decorRenderer.syncBlock(x, y, z, b, rec);
+      } else if (isChunkShapedBlock(b)) {
+        const cx = Math.floor(x / CHUNK_SIZE_X);
+        const cz = Math.floor(z / CHUNK_SIZE_Z);
+        const chunk = this.chunkHashMap.get(chunkHash(cx, cz));
+        if (chunk) chunk.isDirty = true;
+      }
+    }
+  }
+
+  public deleteDecorMeta(x: number, y: number, z: number) {
+    this.decorMeta.delete(`${x},${y},${z}`);
+    this.decorRenderer.removeBlock(x, y, z);
+  }
+
+  public importDecorRecords(records: DecorRecord[]) {
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      if (!r || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)) continue;
+      const k = `${r.x},${r.y},${r.z}`;
+      this.decorMeta.set(k, r);
+      const b = this.getBlock(r.x, r.y, r.z);
+      if (isCustomDecorRendered(b)) {
+        this.decorRenderer.syncBlock(r.x, r.y, r.z, b, r);
+      } else if (isChunkShapedBlock(b)) {
+        const cx = Math.floor(r.x / CHUNK_SIZE_X);
+        const cz = Math.floor(r.z / CHUNK_SIZE_Z);
+        const chunk = this.chunkHashMap.get(chunkHash(cx, cz));
+        if (chunk) chunk.isDirty = true;
+      }
+    }
+  }
+
+  public updateDecor(dt: number, cameraPos: THREE.Vector3, timeSec: number) {
+    this.decorRenderer.update(dt, cameraPos, timeSec);
   }
 
   public importModifiedBlocks(entries: [string, BlockType][]) {
     this.modifiedBlocks.clear();
     this.modHashMap.clear();
     this.modEntriesByChunk.clear();
+    this.activeFarmland.clear();
+    this.activeCrops.clear();
+    this.decorRenderer.clear();
     for (let i = 0; i < entries.length; i++) {
       const [k, v] = entries[i];
       this.modifiedBlocks.set(k, v);
@@ -226,6 +354,13 @@ export class VoxelWorld {
         if (by >= 0 && by < CHUNK_HEIGHT) {
           this.modHashMap.set(blockHash(bx, by, bz), v);
           this.addChunkModEntry(bx, by, bz, v);
+          if (isFarmlandBlock(v)) {
+            this.activeFarmland.set(k, { x: bx, y: by, z: bz, drySeconds: 0 });
+          } else if (isCropBlock(v)) {
+            this.activeCrops.set(k, { x: bx, y: by, z: bz, growthAccum: 0 });
+          } else if (isCustomDecorRendered(v)) {
+            this.decorRenderer.syncBlock(bx, by, bz, v, this.decorMeta.get(k));
+          }
         }
       }
     }
@@ -290,9 +425,33 @@ export class VoxelWorld {
     if (y < 0 || y >= CHUNK_HEIGHT) return;
     if (y === 0 && type !== BlockType.BEDROCK) return;
 
-    this.modifiedBlocks.set(`${x},${y},${z}`, type);
+    const k = `${x},${y},${z}`;
+    this.modifiedBlocks.set(k, type);
     this.modHashMap.set(blockHash(x, y, z), type);
     this.addChunkModEntry(x, y, z, type);
+
+    if (isFarmlandBlock(type)) {
+      if (!this.activeFarmland.has(k)) {
+        this.activeFarmland.set(k, { x, y, z, drySeconds: 0 });
+      }
+    } else {
+      this.activeFarmland.delete(k);
+    }
+    if (isCropBlock(type)) {
+      if (!this.activeCrops.has(k)) {
+        this.activeCrops.set(k, { x, y, z, growthAccum: 0 });
+      }
+    } else {
+      this.activeCrops.delete(k);
+    }
+    if (type === BlockType.AIR || (!isCustomDecorRendered(type) && !isChunkShapedBlock(type))) {
+      this.decorMeta.delete(k);
+      this.decorRenderer.removeBlock(x, y, z);
+    } else if (isCustomDecorRendered(type)) {
+      this.decorRenderer.syncBlock(x, y, z, type, this.decorMeta.get(k));
+    } else {
+      this.decorRenderer.removeBlock(x, y, z);
+    }
 
     const cx = Math.floor(x / CHUNK_SIZE_X);
     const cz = Math.floor(z / CHUNK_SIZE_Z);
@@ -350,12 +509,19 @@ export class VoxelWorld {
    * Applies authoritative server block deltas locally without triggering fluid simulation or outbound network echoes.
    */
   public applyNetworkBlocks(
-    changes: { x: number; y: number; z: number; type: BlockType }[],
+    changes: { x: number; y: number; z: number; type: BlockType; meta?: DecorStateData | null }[],
     rebuildNow: boolean = true
   ) {
     if (!changes || changes.length === 0) return;
     for (let i = 0; i < changes.length; i++) {
       const c = changes[i];
+      if (c.meta !== undefined) {
+        if (c.meta && c.type !== BlockType.AIR) {
+          this.decorMeta.set(`${c.x},${c.y},${c.z}`, { x: c.x, y: c.y, z: c.z, ...c.meta });
+        } else {
+          this.decorMeta.delete(`${c.x},${c.y},${c.z}`);
+        }
+      }
       this.writeBlockOnly(c.x, c.y, c.z, c.type);
     }
     if (rebuildNow) {
@@ -416,7 +582,7 @@ export class VoxelWorld {
 
       if (cell.y > 1) {
         const belowBlock = this.getBlock(cell.x, cell.y - 1, cell.z);
-        if (belowBlock === BlockType.AIR) {
+        if (belowBlock === BlockType.AIR || (cell.type === BlockType.WATER && isCropBlock(belowBlock))) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, cell.type);
           fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: cell.type, oldType: belowBlock });
           this.enqueueFluidCell(cell.x, cell.y - 1, cell.z, cell.type, 0);
@@ -441,7 +607,7 @@ export class VoxelWorld {
           const nx = cell.x + horizDirs[d][0];
           const nz = cell.z + horizDirs[d][1];
           const nb = this.getBlock(nx, cell.y, nz);
-          if (nb === BlockType.AIR) {
+          if (nb === BlockType.AIR || (cell.type === BlockType.WATER && isCropBlock(nb))) {
             this.writeBlockOnly(nx, cell.y, nz, cell.type);
             fluidChanges.push({ x: nx, y: cell.y, z: nz, type: cell.type, oldType: nb });
             this.enqueueFluidCell(nx, cell.y, nz, cell.type, cell.spread + 1);
@@ -477,10 +643,155 @@ export class VoxelWorld {
     return anyChanged;
   }
 
+  public hasOpenSky(x: number, y: number, z: number): boolean {
+    for (let cy = y + 1; cy < CHUNK_HEIGHT; cy++) {
+      const b = this.getBlock(x, cy, z);
+      if (b !== BlockType.AIR && !isCropBlock(b)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public isFarmlandHydrated(x: number, y: number, z: number, weather: string = 'clear'): boolean {
+    for (let dy = 0; dy <= 1; dy++) {
+      const cy = y + dy;
+      if (cy <= 0 || cy >= CHUNK_HEIGHT) continue;
+      for (let dx = -4; dx <= 4; dx++) {
+        for (let dz = -4; dz <= 4; dz++) {
+          if (this.getBlock(x + dx, cy, z + dz) === BlockType.WATER) {
+            return true;
+          }
+        }
+      }
+    }
+    if ((weather === 'rain' || weather === 'thunder') && this.hasOpenSky(x, y, z)) {
+      return true;
+    }
+    return false;
+  }
+
+  public onBlocksChangedForFarming(
+    changes: { x: number; y: number; z: number; type: BlockType }[]
+  ): { cropPops: { x: number; y: number; z: number; cropType: BlockType }[] } {
+    const cropPops: { x: number; y: number; z: number; cropType: BlockType }[] = [];
+    for (let i = 0; i < changes.length; i++) {
+      const c = changes[i];
+      const def = BLOCK_DEFS[c.type];
+      if (def?.isSolid && c.y > 1) {
+        const below = this.getBlock(c.x, c.y - 1, c.z);
+        if (isFarmlandBlock(below)) {
+          this.writeBlockOnly(c.x, c.y - 1, c.z, BlockType.DIRT);
+        }
+      }
+      if (!isFarmlandBlock(c.type) && c.y < CHUNK_HEIGHT - 1) {
+        const above = this.getBlock(c.x, c.y + 1, c.z);
+        if (isCropBlock(above)) {
+          this.writeBlockOnly(c.x, c.y + 1, c.z, BlockType.AIR);
+          cropPops.push({ x: c.x, y: c.y + 1, z: c.z, cropType: above });
+        }
+      }
+    }
+    if (cropPops.length > 0) {
+      this.rebuildDirtyChunks(6, 5.0);
+    }
+    return { cropPops };
+  }
+
+  public stepFarming(
+    dt: number,
+    weather: string = 'clear'
+  ): { changed: boolean; cropPops: { x: number; y: number; z: number; cropType: BlockType }[] } {
+    if (this.activeFarmland.size === 0 && this.activeCrops.size === 0) {
+      this.farmAccum = 0;
+      return { changed: false, cropPops: [] };
+    }
+    this.farmAccum += dt;
+    if (this.farmAccum < 1.0) {
+      return { changed: false, cropPops: [] };
+    }
+    const stepDt = this.farmAccum;
+    this.farmAccum = 0;
+
+    let changed = false;
+    const cropPops: { x: number; y: number; z: number; cropType: BlockType }[] = [];
+
+    for (const [key, entry] of this.activeFarmland.entries()) {
+      const cur = this.getBlock(entry.x, entry.y, entry.z);
+      if (!isFarmlandBlock(cur)) {
+        this.activeFarmland.delete(key);
+        continue;
+      }
+      const above = this.getBlock(entry.x, entry.y + 1, entry.z);
+      if (BLOCK_DEFS[above]?.isSolid) {
+        this.writeBlockOnly(entry.x, entry.y, entry.z, BlockType.DIRT);
+        changed = true;
+        continue;
+      }
+      const hydrated = this.isFarmlandHydrated(entry.x, entry.y, entry.z, weather);
+      if (hydrated) {
+        entry.drySeconds = 0;
+        if (cur !== BlockType.FARMLAND_WET) {
+          this.writeBlockOnly(entry.x, entry.y, entry.z, BlockType.FARMLAND_WET);
+          changed = true;
+        }
+      } else {
+        if (cur !== BlockType.FARMLAND) {
+          this.writeBlockOnly(entry.x, entry.y, entry.z, BlockType.FARMLAND);
+          changed = true;
+        }
+        if (!isCropBlock(above)) {
+          entry.drySeconds += stepDt;
+          if (entry.drySeconds >= 40) {
+            this.writeBlockOnly(entry.x, entry.y, entry.z, BlockType.DIRT);
+            changed = true;
+          }
+        } else {
+          entry.drySeconds = 0;
+        }
+      }
+    }
+
+    for (const [key, crop] of this.activeCrops.entries()) {
+      const cur = this.getBlock(crop.x, crop.y, crop.z);
+      if (!isCropBlock(cur)) {
+        this.activeCrops.delete(key);
+        continue;
+      }
+      const below = this.getBlock(crop.x, crop.y - 1, crop.z);
+      if (!isFarmlandBlock(below)) {
+        this.writeBlockOnly(crop.x, crop.y, crop.z, BlockType.AIR);
+        cropPops.push({ x: crop.x, y: crop.y, z: crop.z, cropType: cur });
+        changed = true;
+        continue;
+      }
+      if (isMatureCrop(cur)) continue;
+      const above = this.getBlock(crop.x, crop.y + 1, crop.z);
+      if (below !== BlockType.FARMLAND_WET || BLOCK_DEFS[above]?.isSolid) {
+        continue;
+      }
+      crop.growthAccum += stepDt;
+      if (crop.growthAccum >= 10) {
+        crop.growthAccum = 0;
+        const nextStage = getNextCropStage(cur);
+        if (nextStage !== null) {
+          this.writeBlockOnly(crop.x, crop.y, crop.z, nextStage);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.rebuildDirtyChunks(6, 5.0);
+    }
+    return { changed, cropPops };
+  }
+
   public rebuildDirtyChunks(maxChunks: number = Infinity, timeBudgetMs: number = Infinity) {
     let built = 0;
     const startMs = timeBudgetMs < Infinity ? performance.now() : 0;
     const getBlockBound = (nx: number, ny: number, nz: number) => this.getBlock(nx, ny, nz);
+    const getDecorBound = (wx: number, wy: number, wz: number) => this.decorMeta.get(`${wx},${wy},${wz}`);
 
     for (const chunk of this.chunkHashMap.values()) {
       if (chunk.isDirty) {
@@ -493,16 +804,172 @@ export class VoxelWorld {
           getBlockBound,
           this.solidMaterial,
           this.waterMaterial,
+          this.cutoutMaterial,
           nxChunk,
           pxChunk,
           nzChunk,
-          pzChunk
+          pzChunk,
+          getDecorBound
         );
         built++;
         if (built >= maxChunks) break;
         if (timeBudgetMs < Infinity && performance.now() - startMs >= timeBudgetMs) break;
       }
     }
+  }
+
+  public forEachBlockCollider(
+    x: number,
+    y: number,
+    z: number,
+    cb: (minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number) => void
+  ): void {
+    const b = this.getBlock(x, y, z);
+    if (b === BlockType.AIR || !BLOCK_DEFS[b]?.isSolid) return;
+
+    if (!isChunkShapedBlock(b) && !isCustomDecorRendered(b)) {
+      cb(x, y, z, x + 1, y + 1, z + 1);
+      return;
+    }
+
+    const meta = this.decorMeta.get(`${x},${y},${z}`);
+    if (isSlabBlock(b)) {
+      const half = meta?.half || 'bottom';
+      if (half === 'double') {
+        cb(x, y, z, x + 1, y + 1, z + 1);
+      } else if (half === 'top') {
+        cb(x, y + 0.5, z, x + 1, y + 1, z + 1);
+      } else {
+        cb(x, y, z, x + 1, y + 0.5, z + 1);
+      }
+      return;
+    }
+
+    if (isStairBlock(b)) {
+      const facing = meta?.facing ?? 0;
+      const top = meta?.half === 'top';
+      cb(x, top ? y + 0.5 : y, z, x + 1, top ? y + 1 : y + 0.5, z + 1);
+      const sy0 = top ? y : y + 0.5;
+      const sy1 = top ? y + 0.5 : y + 1;
+      if (facing === 0) cb(x, sy0, z, x + 1, sy1, z + 0.5);
+      else if (facing === 1) cb(x + 0.5, sy0, z, x + 1, sy1, z + 1);
+      else if (facing === 2) cb(x, sy0, z + 0.5, x + 1, sy1, z + 1);
+      else cb(x, sy0, z, x + 0.5, sy1, z + 1);
+      return;
+    }
+
+    if (isFenceBlock(b)) {
+      cb(x + 0.375, y, z + 0.375, x + 0.625, y + 1.5, z + 0.625);
+      const conn = (nb: BlockType) =>
+        isFenceBlock(nb) ||
+        isFenceGateBlock(nb) ||
+        (BLOCK_DEFS[nb]?.isSolid && !BLOCK_DEFS[nb]?.isTransparent && !isCustomDecorRendered(nb) && !isChunkShapedBlock(nb));
+      if (conn(this.getBlock(x, y, z - 1))) cb(x + 0.4375, y, z, x + 0.5625, y + 1.5, z + 0.375);
+      if (conn(this.getBlock(x, y, z + 1))) cb(x + 0.4375, y, z + 0.625, x + 0.5625, y + 1.5, z + 1);
+      if (conn(this.getBlock(x - 1, y, z))) cb(x, y, z + 0.4375, x + 0.375, y + 1.5, z + 0.5625);
+      if (conn(this.getBlock(x + 1, y, z))) cb(x + 0.625, y, z + 0.4375, x + 1, y + 1.5, z + 0.5625);
+      return;
+    }
+
+    if (isWallBlock(b)) {
+      cb(x + 0.25, y, z + 0.25, x + 0.75, y + 1.5, z + 0.75);
+      const conn = (nb: BlockType) =>
+        isWallBlock(nb) ||
+        isFenceGateBlock(nb) ||
+        (BLOCK_DEFS[nb]?.isSolid && !BLOCK_DEFS[nb]?.isTransparent && !isCustomDecorRendered(nb) && !isChunkShapedBlock(nb));
+      if (conn(this.getBlock(x, y, z - 1))) cb(x + 0.3125, y, z, x + 0.6875, y + 1.5, z + 0.25);
+      if (conn(this.getBlock(x, y, z + 1))) cb(x + 0.3125, y, z + 0.75, x + 0.6875, y + 1.5, z + 1);
+      if (conn(this.getBlock(x - 1, y, z))) cb(x, y, z + 0.3125, x + 0.25, y + 1.5, z + 0.6875);
+      if (conn(this.getBlock(x + 1, y, z))) cb(x + 0.75, y, z + 0.3125, x + 1, y + 1.5, z + 0.6875);
+      return;
+    }
+
+    if (isFenceGateBlock(b)) {
+      if (meta?.open) return; // Open gate is completely passable
+      const f = meta?.facing ?? 0;
+      if (f === 1 || f === 3) {
+        cb(x + 0.375, y, z, x + 0.625, y + 1.5, z + 1);
+      } else {
+        cb(x, y, z + 0.375, x + 1, y + 1.5, z + 0.625);
+      }
+      return;
+    }
+
+    if (isDoorBlock(b)) {
+      const f = meta?.facing ?? 0;
+      const right = meta?.hinge === 'right';
+      const emitEdge = (edge: 0 | 1 | 2 | 3) => {
+        if (edge === 0) cb(x, y, z, x + 1, y + 1, z + 0.16);
+        else if (edge === 1) cb(x + 0.84, y, z, x + 1, y + 1, z + 1);
+        else if (edge === 2) cb(x, y, z + 0.84, x + 1, y + 1, z + 1);
+        else cb(x, y, z, x + 0.16, y + 1, z + 1);
+      };
+      if (!meta?.open) {
+        emitEdge((f & 3) as 0 | 1 | 2 | 3);
+      } else {
+        // Swing onto left or right side jamb matching DecorRenderer
+        const openEdge = (((right ? f + 1 : f + 3) % 4) & 3) as 0 | 1 | 2 | 3;
+        emitEdge(openEdge);
+      }
+      return;
+    }
+
+    if (isTrapdoorBlock(b)) {
+      if (!meta?.open) {
+        if (meta?.half === 'top') cb(x, y + 0.8125, z, x + 1, y + 1, z + 1);
+        else cb(x, y, z, x + 1, y + 0.1875, z + 1);
+      } else {
+        const f = meta?.facing ?? 0;
+        if (f === 0) cb(x, y, z, x + 1, y + 1, z + 0.1875);
+        else if (f === 1) cb(x + 0.8125, y, z, x + 1, y + 1, z + 1);
+        else if (f === 2) cb(x, y, z + 0.8125, x + 1, y + 1, z + 1);
+        else cb(x, y, z, x + 0.1875, y + 1, z + 1);
+      }
+      return;
+    }
+
+    if (isBedBlock(b)) {
+      cb(x, y, z, x + 1, y + 0.5625, z + 1);
+      return;
+    }
+    if (isTableBlock(b)) {
+      cb(x + 0.02, y, z + 0.02, x + 0.98, y + 1, z + 0.98);
+      return;
+    }
+    if (isChairBlock(b)) {
+      cb(x + 0.14, y, z + 0.14, x + 0.86, y + 0.52, z + 0.86);
+      return;
+    }
+    if (isCabinetBlock(b)) {
+      cb(x + 0.03, y, z + 0.03, x + 0.97, y + 1, z + 0.97);
+      return;
+    }
+    if (b === BlockType.ARMOR_STAND) {
+      cb(x + 0.22, y, z + 0.22, x + 0.78, y + 1, z + 0.78);
+      return;
+    }
+    if (b === BlockType.BELL) {
+      cb(x + 0.12, y + 0.35, z + 0.12, x + 0.88, y + 0.96, z + 0.88);
+      return;
+    }
+    if (isLanternBlock(b)) {
+      const baseY = meta?.hanging ? 0.16 : 0;
+      cb(x + 0.31, y + baseY, z + 0.31, x + 0.69, y + baseY + 0.56, z + 0.69);
+      return;
+    }
+    if (isPaneBlock(b)) {
+      cb(x + 0.4375, y, z + 0.4375, x + 0.5625, y + 1, z + 0.5625);
+      const conn = (nb: BlockType) =>
+        isPaneBlock(nb) ||
+        (BLOCK_DEFS[nb]?.isSolid && !BLOCK_DEFS[nb]?.isTransparent && !isCustomDecorRendered(nb) && !isChunkShapedBlock(nb));
+      if (conn(this.getBlock(x, y, z - 1))) cb(x + 0.4375, y, z, x + 0.5625, y + 1, z + 0.4375);
+      if (conn(this.getBlock(x, y, z + 1))) cb(x + 0.4375, y, z + 0.5625, x + 0.5625, y + 1, z + 1);
+      if (conn(this.getBlock(x - 1, y, z))) cb(x, y, z + 0.4375, x + 0.4375, y + 1, z + 0.5625);
+      if (conn(this.getBlock(x + 1, y, z))) cb(x + 0.5625, y, z + 0.4375, x + 1, y + 1, z + 0.5625);
+      return;
+    }
+
+    cb(x, y, z, x + 1, y + 1, z + 1);
   }
 
   public generateChunkData(cx: number, cz: number): Chunk {
@@ -732,6 +1199,7 @@ export class VoxelWorld {
     block: BlockType;
     normal: [number, number, number];
     distance: number;
+    point: [number, number, number];
   } {
     this.rayDir.copy(direction).normalize();
     const step = 0.08;
@@ -763,6 +1231,7 @@ export class VoxelWorld {
             block,
             normal: [lastX - bx, lastY - by, lastZ - bz],
             distance: dist,
+            point: [this.rayCur.x, this.rayCur.y, this.rayCur.z],
           };
         }
         lastX = bx;
@@ -771,6 +1240,15 @@ export class VoxelWorld {
       }
     }
 
-    return { hit: false, x: 0, y: 0, z: 0, block: BlockType.AIR, normal: [0, 1, 0], distance: maxDistance };
+    return {
+      hit: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      block: BlockType.AIR,
+      normal: [0, 1, 0],
+      distance: maxDistance,
+      point: [0, 0, 0],
+    };
   }
 }

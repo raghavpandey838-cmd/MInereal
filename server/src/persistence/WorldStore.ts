@@ -5,14 +5,17 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type BetterSqliteDatabase from 'better-sqlite3';
 import { createClient, type Client as LibsqlClient, type InStatement } from '@libsql/client';
 import {
   BlockDelta,
   BlockType,
   CHUNK_SIZE_X,
   CHUNK_SIZE_Z,
+  type ContainerKind,
   type ContainerStateData,
+  type DecorRecord,
+  type DecorStateData,
   GameMode,
   type MobType,
   PersistedChatMessage,
@@ -72,6 +75,7 @@ const SCHEMA_STATEMENTS: string[] = [
     inventory_json TEXT,
     waypoints_json TEXT,
     advancements_json TEXT,
+    respawn_json TEXT,
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL
   )`,
@@ -143,10 +147,10 @@ const SQL_UPSERT_PLAYER = `
     player_key, nickname, role, game_mode,
     x, y, z, yaw, pitch,
     health, hunger, oxygen, kills, deaths, armor, xp, level,
-    is_flying, inventory_json, waypoints_json, advancements_json,
+    is_flying, inventory_json, waypoints_json, advancements_json, respawn_json,
     first_seen, last_seen
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(player_key) DO UPDATE SET
     nickname = excluded.nickname,
     role = excluded.role,
@@ -168,6 +172,7 @@ const SQL_UPSERT_PLAYER = `
     inventory_json = COALESCE(excluded.inventory_json, players.inventory_json),
     waypoints_json = COALESCE(excluded.waypoints_json, players.waypoints_json),
     advancements_json = COALESCE(excluded.advancements_json, players.advancements_json),
+    respawn_json = COALESCE(excluded.respawn_json, players.respawn_json),
     last_seen = excluded.last_seen
 `;
 
@@ -234,20 +239,20 @@ export class WorldStore {
   private readonly isProduction: boolean;
   private readonly storageMode: WorldStorageMode;
 
-  private db: Database.Database | null = null;
+  private db: BetterSqliteDatabase.Database | null = null;
   private libsql: LibsqlClient | null = null;
 
-  private stmtSetMeta: Database.Statement | null = null;
-  private stmtUpsertBlock: Database.Statement | null = null;
-  private stmtUpsertPlayer: Database.Statement | null = null;
-  private stmtInsertChat: Database.Statement | null = null;
-  private stmtInsertAudit: Database.Statement | null = null;
-  private stmtUpsertContainer: Database.Statement | null = null;
-  private stmtDeleteContainer: Database.Statement | null = null;
-  private stmtUpsertMob: Database.Statement | null = null;
-  private stmtDeleteMob: Database.Statement | null = null;
-  private stmtUpsertVehicle: Database.Statement | null = null;
-  private stmtDeleteVehicle: Database.Statement | null = null;
+  private stmtSetMeta: BetterSqliteDatabase.Statement | null = null;
+  private stmtUpsertBlock: BetterSqliteDatabase.Statement | null = null;
+  private stmtUpsertPlayer: BetterSqliteDatabase.Statement | null = null;
+  private stmtInsertChat: BetterSqliteDatabase.Statement | null = null;
+  private stmtInsertAudit: BetterSqliteDatabase.Statement | null = null;
+  private stmtUpsertContainer: BetterSqliteDatabase.Statement | null = null;
+  private stmtDeleteContainer: BetterSqliteDatabase.Statement | null = null;
+  private stmtUpsertMob: BetterSqliteDatabase.Statement | null = null;
+  private stmtDeleteMob: BetterSqliteDatabase.Statement | null = null;
+  private stmtUpsertVehicle: BetterSqliteDatabase.Statement | null = null;
+  private stmtDeleteVehicle: BetterSqliteDatabase.Statement | null = null;
 
   private initialized = false;
   private closed = false;
@@ -262,6 +267,8 @@ export class WorldStore {
   private chunkBlocksMap = new Map<string, Map<string, BlockDelta>>();
   private playersCache = new Map<string, PersistedPlayerRecord>();
   private containersCache = new Map<string, ContainerStateData>();
+  private decorCache = new Map<string, DecorRecord>();
+  private decorChunkCache = new Map<string, Map<string, DecorRecord>>();
   private mobsCache = new Map<string, PersistedMobRecord>();
   private vehiclesCache = new Map<string, PersistedVehicleRecord>();
   private chatCache: PersistedChatMessage[] = [];
@@ -301,7 +308,7 @@ export class WorldStore {
       if (this.isProduction) {
         throw new Error('Local SQLite storage is prohibited when NODE_ENV=production.');
       }
-      this.initSqlite();
+      await this.initSqlite();
     }
 
     this.initialized = true;
@@ -335,11 +342,23 @@ export class WorldStore {
     }
   }
 
-  private initSqlite(): void {
+  private async initSqlite(): Promise<void> {
     const parentDir = path.dirname(this.dbPath);
     fs.mkdirSync(parentDir, { recursive: true });
 
-    const db = new Database(this.dbPath);
+    let DatabaseCtor: typeof BetterSqliteDatabase;
+    try {
+      const sqliteMod = await import('better-sqlite3');
+      DatabaseCtor = sqliteMod.default;
+    } catch (err) {
+      throw new Error(
+        `Local SQLite fallback could not load native "better-sqlite3" (${String(
+          (err as Error)?.message ?? err
+        )}). Configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for cloud storage or ensure native build tools are installed.`
+      );
+    }
+
+    const db = new DatabaseCtor(this.dbPath);
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
     db.pragma('foreign_keys = ON');
@@ -361,6 +380,7 @@ export class WorldStore {
     if (!playerCols.has('oxygen')) db.exec('ALTER TABLE players ADD COLUMN oxygen INTEGER NOT NULL DEFAULT 20');
     if (!playerCols.has('waypoints_json')) db.exec('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
     if (!playerCols.has('advancements_json')) db.exec('ALTER TABLE players ADD COLUMN advancements_json TEXT');
+    if (!playerCols.has('respawn_json')) db.exec('ALTER TABLE players ADD COLUMN respawn_json TEXT');
 
     this.db = db;
     this.stmtSetMeta = db.prepare(SQL_UPSERT_META);
@@ -433,6 +453,7 @@ export class WorldStore {
           inventory_json AS inventoryJson,
           waypoints_json AS waypointsJson,
           advancements_json AS advancementsJson,
+          respawn_json AS respawnJson,
           first_seen AS firstSeen,
           last_seen AS lastSeen
         FROM players`
@@ -503,6 +524,7 @@ export class WorldStore {
     if (!existingCols.has('oxygen')) migrationStmts.push('ALTER TABLE players ADD COLUMN oxygen INTEGER NOT NULL DEFAULT 20');
     if (!existingCols.has('waypoints_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
     if (!existingCols.has('advancements_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN advancements_json TEXT');
+    if (!existingCols.has('respawn_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN respawn_json TEXT');
     if (migrationStmts.length > 0) {
       await this.libsql.batch(migrationStmts, 'write');
     }
@@ -577,6 +599,7 @@ export class WorldStore {
         inventory_json AS inventoryJson,
         waypoints_json AS waypointsJson,
         advancements_json AS advancementsJson,
+        respawn_json AS respawnJson,
         first_seen AS firstSeen,
         last_seen AS lastSeen
       FROM players`
@@ -604,6 +627,7 @@ export class WorldStore {
       waypointsJson: r.waypointsJson === null || r.waypointsJson === undefined ? null : String(r.waypointsJson),
       advancementsJson:
         r.advancementsJson === null || r.advancementsJson === undefined ? null : String(r.advancementsJson),
+      respawnJson: r.respawnJson === null || r.respawnJson === undefined ? null : String(r.respawnJson),
       firstSeen: Number(r.firstSeen),
       lastSeen: Number(r.lastSeen),
     }));
@@ -723,11 +747,20 @@ export class WorldStore {
     rows: { x: number; y: number; z: number; kind: string; stateJson: string }[]
   ): void {
     this.containersCache.clear();
+    this.decorCache.clear();
+    this.decorChunkCache.clear();
     for (const r of rows) {
       try {
-        const parsed = JSON.parse(r.stateJson) as Partial<ContainerStateData>;
-        const kind = r.kind === 'furnace' ? 'furnace' : 'chest';
-        const defaultSlots = kind === 'furnace' ? 3 : 27;
+        if (r.kind === 'decor') {
+          const parsed = JSON.parse(r.stateJson) as DecorStateData;
+          const rec: DecorRecord = { x: r.x, y: r.y, z: r.z, ...parsed };
+          this.setDecorInMemory(rec);
+          continue;
+        }
+        const parsed = JSON.parse(r.stateJson) as Partial<ContainerStateData> & { facing?: DecorStateData['facing'] };
+        const kind: ContainerKind =
+          r.kind === 'furnace' || r.kind === 'cabinet' || r.kind === 'shelf' ? r.kind : 'chest';
+        const defaultSlots = kind === 'furnace' ? 3 : kind === 'shelf' ? 9 : 27;
         const slots = Array.isArray(parsed.slots)
           ? parsed.slots
           : new Array(defaultSlots).fill(null);
@@ -742,10 +775,31 @@ export class WorldStore {
           cookTime: typeof parsed.cookTime === 'number' ? parsed.cookTime : 0,
           maxCookTime: typeof parsed.maxCookTime === 'number' ? parsed.maxCookTime : 4,
         });
+        if ((kind === 'cabinet' || kind === 'shelf') && parsed.facing !== undefined) {
+          this.setDecorInMemory({ x: r.x, y: r.y, z: r.z, facing: parsed.facing });
+        }
       } catch {
         // Ignore corrupt container JSON
       }
     }
+  }
+
+  private setDecorInMemory(record: DecorRecord): void {
+    const coordKey = `${record.x},${record.y},${record.z}`;
+    const copy: DecorRecord = {
+      ...record,
+      ...(record.armor ? { armor: [...record.armor] } : {}),
+    };
+    this.decorCache.set(coordKey, copy);
+    const cx = Math.floor(record.x / CHUNK_SIZE_X);
+    const cz = Math.floor(record.z / CHUNK_SIZE_Z);
+    const chunkKey = `${cx},${cz}`;
+    let bucket = this.decorChunkCache.get(chunkKey);
+    if (!bucket) {
+      bucket = new Map();
+      this.decorChunkCache.set(chunkKey, bucket);
+    }
+    bucket.set(coordKey, copy);
   }
 
   private hydrateMobCache(
@@ -841,6 +895,10 @@ export class WorldStore {
     return this.blockMap.get(`${x},${y},${z}`);
   }
 
+  public getModifiedBlockEntries(): [string, BlockType][] {
+    return Array.from(this.blockMap.entries());
+  }
+
   public saveBlockBatch(changes: BlockDelta[], updatedBy: string): void {
     if (changes.length === 0) return;
     const now = Date.now();
@@ -932,6 +990,10 @@ export class WorldStore {
       record.advancementsJson !== undefined && record.advancementsJson !== null
         ? record.advancementsJson
         : prev?.advancementsJson ?? null;
+    const mergedRespawn =
+      record.respawnJson !== undefined && record.respawnJson !== null
+        ? record.respawnJson
+        : prev?.respawnJson ?? null;
 
     const cached: PersistedPlayerRecord = {
       ...record,
@@ -944,6 +1006,7 @@ export class WorldStore {
       inventoryJson: mergedInventory,
       waypointsJson: mergedWaypoints,
       advancementsJson: mergedAdvancements,
+      respawnJson: mergedRespawn,
     };
     this.playersCache.set(record.playerKey, cached);
 
@@ -970,6 +1033,7 @@ export class WorldStore {
         record.inventoryJson,
         record.waypointsJson ?? null,
         record.advancementsJson ?? null,
+        record.respawnJson ?? null,
         cached.firstSeen,
         cached.lastSeen
       );
@@ -999,6 +1063,7 @@ export class WorldStore {
             record.inventoryJson,
             record.waypointsJson ?? null,
             record.advancementsJson ?? null,
+            record.respawnJson ?? null,
             cached.firstSeen,
             cached.lastSeen,
           ],
@@ -1030,12 +1095,15 @@ export class WorldStore {
       slots: container.slots.map((s) => (s ? { ...s } : null)),
     };
     this.containersCache.set(key, copy);
+    const decorFacing =
+      copy.kind === 'cabinet' || copy.kind === 'shelf' ? this.decorCache.get(key)?.facing : undefined;
     const stateJson = JSON.stringify({
       slots: copy.slots,
       burnTime: copy.burnTime ?? 0,
       maxBurnTime: copy.maxBurnTime ?? 0,
       cookTime: copy.cookTime ?? 0,
       maxCookTime: copy.maxCookTime ?? 4,
+      ...(decorFacing !== undefined ? { facing: decorFacing } : {}),
     });
     const now = Date.now();
     if (this.db && this.stmtUpsertContainer) {
@@ -1053,6 +1121,7 @@ export class WorldStore {
   public deleteContainer(x: number, y: number, z: number): void {
     const key = `${x},${y},${z}`;
     if (!this.containersCache.delete(key)) return;
+    if (this.decorCache.has(key)) return;
     if (this.db && this.stmtDeleteContainer) {
       this.stmtDeleteContainer.run(x, y, z);
     } else if (this.libsql) {
@@ -1063,6 +1132,73 @@ export class WorldStore {
         });
       });
     }
+  }
+
+  public getDecorMeta(x: number, y: number, z: number): DecorRecord | undefined {
+    const d = this.decorCache.get(`${x},${y},${z}`);
+    return d ? { ...d, ...(d.armor ? { armor: [...d.armor] } : {}) } : undefined;
+  }
+
+  public saveDecorMeta(record: DecorRecord): void {
+    this.setDecorInMemory(record);
+    const key = `${record.x},${record.y},${record.z}`;
+    const existingContainer = this.containersCache.get(key);
+    if (existingContainer && (existingContainer.kind === 'cabinet' || existingContainer.kind === 'shelf')) {
+      this.saveContainer(existingContainer);
+      return;
+    }
+    const { x, y, z, ...metaOnly } = record;
+    const stateJson = JSON.stringify(metaOnly);
+    const now = Date.now();
+    if (this.db && this.stmtUpsertContainer) {
+      this.stmtUpsertContainer.run(x, y, z, 'decor', stateJson, now);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_CONTAINER,
+          args: [x, y, z, 'decor', stateJson, now],
+        });
+      });
+    }
+  }
+
+  public deleteDecorMeta(x: number, y: number, z: number): void {
+    const key = `${x},${y},${z}`;
+    if (!this.decorCache.delete(key)) return;
+    const cx = Math.floor(x / CHUNK_SIZE_X);
+    const cz = Math.floor(z / CHUNK_SIZE_Z);
+    this.decorChunkCache.get(`${cx},${cz}`)?.delete(key);
+    if (this.containersCache.has(key)) return;
+    if (this.db && this.stmtDeleteContainer) {
+      this.stmtDeleteContainer.run(x, y, z);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_DELETE_CONTAINER,
+          args: [x, y, z],
+        });
+      });
+    }
+  }
+
+  public getDecorInChunks(chunks: { cx: number; cz: number }[]): DecorRecord[] {
+    if (chunks.length === 0) return [];
+    const results: DecorRecord[] = [];
+    for (const c of chunks) {
+      const bucket = this.decorChunkCache.get(`${c.cx},${c.cz}`);
+      if (!bucket) continue;
+      bucket.forEach((rec) => {
+        results.push({ ...rec, ...(rec.armor ? { armor: [...rec.armor] } : {}) });
+      });
+    }
+    return results;
+  }
+
+  public getAllDecor(): DecorRecord[] {
+    return Array.from(this.decorCache.values()).map((rec) => ({
+      ...rec,
+      ...(rec.armor ? { armor: [...rec.armor] } : {}),
+    }));
   }
 
   public getAllMobs(): PersistedMobRecord[] {

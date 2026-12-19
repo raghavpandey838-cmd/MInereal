@@ -29,6 +29,8 @@ export class PlayerSchema extends Schema {
   @type('boolean') isOverdrive: boolean = false;
   @type('boolean') hasArmor: boolean = false;
   @type('boolean') hasHelmet: boolean = false;
+  @type('boolean') isSitting: boolean = false;
+  @type('boolean') isSleeping: boolean = false;
 
   @type('string') heldItem: string = '';
   @type('float32') health: number = 20;

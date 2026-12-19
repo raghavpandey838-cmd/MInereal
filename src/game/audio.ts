@@ -487,6 +487,45 @@ export class SoundManager {
     this.playTone('sine', 260, 1180, 0.24, 0.24);
     this.playTone('triangle', 520, 210, 0.28, 0.14, 0.08);
   }
+
+  public playDoor(open: boolean, isIron: boolean = false) {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    const p = this.pitchJitter(0.12);
+    if (isIron) {
+      this.playTone('square', (open ? 220 : 180) * p, (open ? 340 : 120) * p, 0.14, 0.18);
+      this.playFilteredNoise(0.12, 'bandpass', 1800, 900, 0.18, 2.5);
+    } else {
+      this.playTone('triangle', (open ? 160 : 210) * p, (open ? 240 : 110) * p, 0.12, 0.2);
+      this.playFilteredNoise(0.09, 'bandpass', 540, 280, 0.16, 1.8);
+    }
+  }
+
+  public playTrapdoor(open: boolean, isIron: boolean = false) {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    const p = this.pitchJitter(0.14);
+    this.playTone(isIron ? 'square' : 'triangle', (open ? 240 : 290) * p, (open ? 380 : 140) * p, 0.09, 0.17);
+  }
+
+  public playFenceGate(open: boolean) {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    const p = this.pitchJitter(0.15);
+    this.playTone('triangle', (open ? 190 : 240) * p, (open ? 270 : 130) * p, 0.1, 0.18);
+  }
+
+  public playBell() {
+    this.initCtx();
+    if (!this.ctx || this.isSilent()) return;
+    this.playTone('sine', 880, 875, 1.2, 0.28);
+    this.playTone('sine', 1320, 1315, 0.9, 0.16, 0.01);
+    this.playTone('triangle', 440, 438, 1.1, 0.18);
+  }
+
+  public playDecorPlace() {
+    this.playBlockPlace('wood');
+  }
 }
 
 export const sounds = new SoundManager();

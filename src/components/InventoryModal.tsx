@@ -78,7 +78,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   const [selectedSlotRef, setSelectedSlotRef] = useState<{ area: 'inv' | 'craft'; index: number } | null>(null);
   const [quickMove, setQuickMove] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [catalogCategory, setCatalogCategory] = useState<'all' | 'blocks' | 'nature' | 'lighting' | 'tools' | 'food'>('all');
+  const [catalogCategory, setCatalogCategory] = useState<'all' | 'blocks' | 'decor' | 'furniture' | 'nature' | 'lighting' | 'tools' | 'food'>('all');
   const [hoveredItem, setHoveredItem] = useState<ItemStack | null>(null);
 
   const craftOutput = useMemo(() => findMatchingRecipe(craftGrid, 2), [craftGrid]);
@@ -113,7 +113,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       const emptyIdx = next.findIndex((s) => s === null);
       if (emptyIdx === -1) break;
       const take = Math.min(maxStack, remaining);
-      next[emptyIdx] = { ...stack, count: take };
+      const maxDur = ITEM_MAX_DURABILITY[stack.id];
+      next[emptyIdx] = maxDur
+        ? { ...stack, count: take, durability: stack.durability ?? maxDur, maxDurability: stack.maxDurability ?? maxDur }
+        : { ...stack, count: take };
       remaining -= take;
     }
 
@@ -341,15 +344,21 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   };
 
   const handleGiveCatalogItem = (id: ItemId) => {
-    const count = ITEM_MAX_DURABILITY[id] ? 1 : 64;
+    const maxDur = ITEM_MAX_DURABILITY[id];
+    const count = maxDur ? 1 : 64;
     const next = [...inventory];
     // Prefer placing into active hotbar slot if empty or matching, otherwise add to inventory
     const cur = next[selectedSlot];
-    if (!cur || (cur.id === id && !ITEM_MAX_DURABILITY[id] && cur.count < 64)) {
-      next[selectedSlot] = { id, count };
+    if (!cur || (cur.id === id && !maxDur && cur.count < 64)) {
+      next[selectedSlot] = maxDur ? { id, count, durability: maxDur, maxDurability: maxDur } : { id, count };
       onUpdateInventory(next);
     } else {
-      onUpdateInventory(addItemToInventory({ id, count }, next));
+      onUpdateInventory(
+        addItemToInventory(
+          maxDur ? { id, count, durability: maxDur, maxDurability: maxDur } : { id, count },
+          next
+        )
+      );
     }
     sounds.playPop();
   };
@@ -657,7 +666,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   />
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
-                  {(['all', 'blocks', 'nature', 'lighting', 'tools', 'food'] as const).map((cat) => (
+                  {(['all', 'blocks', 'decor', 'furniture', 'nature', 'lighting', 'tools', 'food'] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"

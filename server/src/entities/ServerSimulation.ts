@@ -19,6 +19,7 @@ import { TerrainHelper } from '../world/TerrainHelper.js';
 
 export const SMELTING_MAP: Record<string, string> = {
   raw_beef: 'cooked_beef',
+  potato: 'baked_potato',
   iron_ore: 'iron_ingot',
   gold_ore: 'gold_ingot',
   sand: 'glass',
@@ -80,24 +81,395 @@ export const ITEM_MAX_DURABILITY: Record<string, number> = {
   wooden_pickaxe: 60,
   wooden_axe: 60,
   wooden_shovel: 60,
+  wooden_hoe: 60,
   stone_sword: 132,
   stone_pickaxe: 132,
   stone_axe: 132,
   stone_shovel: 132,
+  stone_hoe: 132,
   iron_sword: 251,
   iron_pickaxe: 251,
   iron_axe: 251,
   iron_shovel: 251,
+  iron_hoe: 251,
   diamond_sword: 1562,
   diamond_pickaxe: 1562,
   diamond_axe: 1562,
   diamond_shovel: 1562,
+  diamond_hoe: 1562,
   shield: 336,
   bow: 384,
   lightning_trident: 500,
   fire_staff: 400,
   grappling_hook: 256,
 };
+
+export const SEED_TO_CROP: Record<string, BlockType> = {
+  wheat_seeds: BlockType.WHEAT_0,
+  carrot: BlockType.CARROTS_0,
+  potato: BlockType.POTATOES_0,
+};
+
+export function isHoeItem(itemId: string): boolean {
+  return (
+    itemId === 'wooden_hoe' ||
+    itemId === 'stone_hoe' ||
+    itemId === 'iron_hoe' ||
+    itemId === 'diamond_hoe'
+  );
+}
+
+export function isFarmlandBlock(type: BlockType | number): boolean {
+  return type === BlockType.FARMLAND || type === BlockType.FARMLAND_WET;
+}
+
+export function isCropBlock(type: BlockType | number): boolean {
+  return type >= BlockType.WHEAT_0 && type <= BlockType.POTATOES_3;
+}
+
+export function isMatureCrop(type: BlockType | number): boolean {
+  return type === BlockType.WHEAT_7 || type === BlockType.CARROTS_3 || type === BlockType.POTATOES_3;
+}
+
+export function getNextCropStage(type: BlockType): BlockType | null {
+  if (type >= BlockType.WHEAT_0 && type < BlockType.WHEAT_7) return (type + 1) as BlockType;
+  if (type >= BlockType.CARROTS_0 && type < BlockType.CARROTS_3) return (type + 1) as BlockType;
+  if (type >= BlockType.POTATOES_0 && type < BlockType.POTATOES_3) return (type + 1) as BlockType;
+  return null;
+}
+
+export function computeCropDrops(
+  cropType: BlockType,
+  rng: () => number = Math.random
+): { itemId: string; count: number }[] {
+  if (cropType === BlockType.WHEAT_7) {
+    const seedCount = 1 + Math.floor(rng() * 3); // 1..3 seeds
+    return [
+      { itemId: 'wheat', count: 1 },
+      { itemId: 'wheat_seeds', count: seedCount },
+    ];
+  }
+  if (cropType >= BlockType.WHEAT_0 && cropType < BlockType.WHEAT_7) {
+    return [{ itemId: 'wheat_seeds', count: 1 }];
+  }
+  if (cropType === BlockType.CARROTS_3) {
+    return [{ itemId: 'carrot', count: 1 + Math.floor(rng() * 4) }]; // 1..4 carrots
+  }
+  if (cropType >= BlockType.CARROTS_0 && cropType < BlockType.CARROTS_3) {
+    return [{ itemId: 'carrot', count: 1 }];
+  }
+  if (cropType === BlockType.POTATOES_3) {
+    return [{ itemId: 'potato', count: 1 + Math.floor(rng() * 4) }]; // 1..4 potatoes
+  }
+  if (cropType >= BlockType.POTATOES_0 && cropType < BlockType.POTATOES_3) {
+    return [{ itemId: 'potato', count: 1 }];
+  }
+  return [];
+}
+
+export function isDoorBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_DOOR && type <= BlockType.IRON_DOOR;
+}
+
+export function isTrapdoorBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_TRAPDOOR && type <= BlockType.IRON_TRAPDOOR;
+}
+
+export function isFenceBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_FENCE && type <= BlockType.CHERRY_FENCE;
+}
+
+export function isFenceGateBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_FENCE_GATE && type <= BlockType.CHERRY_FENCE_GATE;
+}
+
+export function isWallBlock(type: BlockType | number): boolean {
+  return type >= BlockType.STONE_WALL && type <= BlockType.SANDSTONE_WALL;
+}
+
+export function isBedBlock(type: BlockType | number): boolean {
+  return type >= BlockType.RED_BED && type <= BlockType.CYAN_BED;
+}
+
+export function isTableBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_TABLE && type <= BlockType.STONE_TABLE;
+}
+
+export function isChairBlock(type: BlockType | number): boolean {
+  return type >= BlockType.OAK_CHAIR && type <= BlockType.WOODEN_STOOL;
+}
+
+export function isCabinetBlock(type: BlockType | number): boolean {
+  return type === BlockType.OAK_CABINET || type === BlockType.SPRUCE_CABINET || type === BlockType.DECORATIVE_SHELF;
+}
+
+export function isCarpetBlock(type: BlockType | number): boolean {
+  return type >= BlockType.RED_CARPET && type <= BlockType.CYAN_CARPET;
+}
+
+export function isBannerBlock(type: BlockType | number): boolean {
+  return type >= BlockType.RED_BANNER && type <= BlockType.GOLD_BANNER;
+}
+
+export function isCandleBlock(type: BlockType | number): boolean {
+  return type === BlockType.CANDLE || type === BlockType.SOUL_CANDLE || (type >= BlockType.WHITE_CANDLE && type <= BlockType.PURPLE_CANDLE);
+}
+
+export function isLanternBlock(type: BlockType | number): boolean {
+  return type === BlockType.LANTERN || type === BlockType.SOUL_LANTERN;
+}
+
+export function isSlabBlock(type: BlockType | number): boolean {
+  return (type >= BlockType.OAK_SLAB && type <= BlockType.SMOOTH_STONE_SLAB) || type === BlockType.SLATE_ROOF_SLAB;
+}
+
+export function isStairBlock(type: BlockType | number): boolean {
+  return (type >= BlockType.OAK_STAIRS && type <= BlockType.ROOF_TILE_STAIRS) || type === BlockType.SLATE_ROOF_STAIRS;
+}
+
+export function isArmorStandBlock(type: BlockType | number): boolean {
+  return type === BlockType.ARMOR_STAND;
+}
+
+export function isWallAttachableDecor(type: BlockType | number): boolean {
+  return type === BlockType.PAINTING || type === BlockType.ITEM_FRAME;
+}
+
+export const POTTABLE_ITEMS = new Set<string>([
+  'poppy',
+  'dandelion',
+  'blue_orchid',
+  'fern',
+  'lavender',
+  'oak_sapling',
+  'cactus',
+]);
+
+export function getArmorSlotIndex(itemId: string): number {
+  if (itemId.endsWith('_helmet')) return 0;
+  if (itemId.endsWith('_chestplate')) return 1;
+  if (itemId.endsWith('_leggings')) return 2;
+  if (itemId.endsWith('_boots')) return 3;
+  return -1;
+}
+
+export const PAINTING_ARTWORKS: { artId: number; w: number; h: number }[] = [
+  { artId: 0, w: 1, h: 1 },
+  { artId: 1, w: 1, h: 1 },
+  { artId: 2, w: 2, h: 1 },
+  { artId: 3, w: 1, h: 2 },
+  { artId: 4, w: 2, h: 2 },
+  { artId: 5, w: 2, h: 2 },
+  { artId: 6, w: 4, h: 2 },
+  { artId: 7, w: 2, h: 1 },
+];
+
+export const BLOCK_TO_ITEM: Record<number, string> = {
+  [BlockType.GRASS]: 'dirt',
+  [BlockType.DIRT]: 'dirt',
+  [BlockType.STONE]: 'cobblestone',
+  [BlockType.COBBLESTONE]: 'cobblestone',
+  [BlockType.OAK_WOOD]: 'oak_wood',
+  [BlockType.OAK_LEAVES]: 'oak_sapling',
+  [BlockType.SAND]: 'sand',
+  [BlockType.GRAVEL]: 'gravel',
+  [BlockType.GLASS]: 'glass',
+  [BlockType.OAK_PLANKS]: 'oak_planks',
+  [BlockType.BRICKS]: 'bricks',
+  [BlockType.COAL_ORE]: 'coal',
+  [BlockType.IRON_ORE]: 'iron_ore',
+  [BlockType.GOLD_ORE]: 'gold_ore',
+  [BlockType.DIAMOND_ORE]: 'diamond',
+  [BlockType.CRAFTING_TABLE]: 'crafting_table',
+  [BlockType.FURNACE]: 'furnace',
+  [BlockType.CHEST]: 'chest',
+  [BlockType.BOOKSHELF]: 'bookshelf',
+  [BlockType.TNT]: 'tnt',
+  [BlockType.OBSIDIAN]: 'obsidian',
+  [BlockType.SNOW]: 'snow',
+  [BlockType.CACTUS]: 'cactus',
+  [BlockType.CLAY]: 'clay',
+  [BlockType.MOSSY_COBBLESTONE]: 'mossy_cobblestone',
+  [BlockType.TORCH]: 'torch',
+  [BlockType.WHITE_CONCRETE]: 'white_concrete',
+  [BlockType.BLACK_CONCRETE]: 'black_concrete',
+  [BlockType.YELLOW_CONCRETE]: 'yellow_concrete',
+  [BlockType.RED_CONCRETE]: 'red_concrete',
+  [BlockType.STONE_BRICKS]: 'stone_bricks',
+  [BlockType.CRACKED_STONE_BRICKS]: 'cracked_stone_bricks',
+  [BlockType.SMOOTH_STONE]: 'smooth_stone',
+  [BlockType.IRON_BLOCK]: 'iron_block',
+  [BlockType.GOLD_BLOCK]: 'gold_block',
+  [BlockType.DIAMOND_BLOCK]: 'diamond_block',
+  [BlockType.EMERALD_BLOCK]: 'emerald_block',
+  [BlockType.LAPIS_BLOCK]: 'lapis_block',
+  [BlockType.REDSTONE_BLOCK]: 'redstone_block',
+  [BlockType.COAL_BLOCK]: 'coal_block',
+  [BlockType.SLIME_BLOCK]: 'slime_block',
+  [BlockType.HONEY_BLOCK]: 'honey_block',
+  [BlockType.REDSTONE_ORE]: 'redstone',
+  [BlockType.LANTERN]: 'lantern',
+  [BlockType.SOUL_LANTERN]: 'soul_lantern',
+  [BlockType.CANDLE]: 'candle',
+  [BlockType.SOUL_CANDLE]: 'soul_candle',
+  [BlockType.REDSTONE_LAMP]: 'redstone_lamp',
+  [BlockType.SEA_LANTERN]: 'sea_lantern',
+  [BlockType.GLOWSTONE]: 'glowstone',
+  [BlockType.QUARTZ_BLOCK]: 'quartz_block',
+  [BlockType.SANDSTONE]: 'sandstone',
+  [BlockType.RED_SANDSTONE]: 'red_sandstone',
+  [BlockType.STAINED_GLASS_CYAN]: 'stained_glass_cyan',
+  [BlockType.STAINED_GLASS_RED]: 'stained_glass_red',
+  [BlockType.STAINED_GLASS_WHITE]: 'stained_glass_white',
+  [BlockType.OAK_LOG]: 'oak_log',
+  [BlockType.POPPY]: 'poppy',
+  [BlockType.DANDELION]: 'dandelion',
+  [BlockType.BLUE_ORCHID]: 'blue_orchid',
+  [BlockType.NETHERRACK]: 'netherrack',
+  [BlockType.FARMLAND]: 'dirt',
+  [BlockType.FARMLAND_WET]: 'dirt',
+  [BlockType.SPRUCE_PLANKS]: 'spruce_planks',
+  [BlockType.BIRCH_PLANKS]: 'birch_planks',
+  [BlockType.JUNGLE_PLANKS]: 'jungle_planks',
+  [BlockType.ACACIA_PLANKS]: 'acacia_planks',
+  [BlockType.DARK_OAK_PLANKS]: 'dark_oak_planks',
+  [BlockType.MANGROVE_PLANKS]: 'mangrove_planks',
+  [BlockType.CHERRY_PLANKS]: 'cherry_planks',
+  [BlockType.SPRUCE_LOG]: 'spruce_log',
+  [BlockType.BIRCH_LOG]: 'birch_log',
+  [BlockType.JUNGLE_LOG]: 'jungle_log',
+  [BlockType.ACACIA_LOG]: 'acacia_log',
+  [BlockType.DARK_OAK_LOG]: 'dark_oak_log',
+  [BlockType.MANGROVE_LOG]: 'mangrove_log',
+  [BlockType.CHERRY_LOG]: 'cherry_log',
+  [BlockType.OAK_DOOR]: 'oak_door',
+  [BlockType.SPRUCE_DOOR]: 'spruce_door',
+  [BlockType.BIRCH_DOOR]: 'birch_door',
+  [BlockType.JUNGLE_DOOR]: 'jungle_door',
+  [BlockType.ACACIA_DOOR]: 'acacia_door',
+  [BlockType.DARK_OAK_DOOR]: 'dark_oak_door',
+  [BlockType.MANGROVE_DOOR]: 'mangrove_door',
+  [BlockType.CHERRY_DOOR]: 'cherry_door',
+  [BlockType.IRON_DOOR]: 'iron_door',
+  [BlockType.OAK_TRAPDOOR]: 'oak_trapdoor',
+  [BlockType.SPRUCE_TRAPDOOR]: 'spruce_trapdoor',
+  [BlockType.BIRCH_TRAPDOOR]: 'birch_trapdoor',
+  [BlockType.JUNGLE_TRAPDOOR]: 'jungle_trapdoor',
+  [BlockType.ACACIA_TRAPDOOR]: 'acacia_trapdoor',
+  [BlockType.DARK_OAK_TRAPDOOR]: 'dark_oak_trapdoor',
+  [BlockType.MANGROVE_TRAPDOOR]: 'mangrove_trapdoor',
+  [BlockType.CHERRY_TRAPDOOR]: 'cherry_trapdoor',
+  [BlockType.IRON_TRAPDOOR]: 'iron_trapdoor',
+  [BlockType.OAK_FENCE]: 'oak_fence',
+  [BlockType.SPRUCE_FENCE]: 'spruce_fence',
+  [BlockType.BIRCH_FENCE]: 'birch_fence',
+  [BlockType.JUNGLE_FENCE]: 'jungle_fence',
+  [BlockType.ACACIA_FENCE]: 'acacia_fence',
+  [BlockType.DARK_OAK_FENCE]: 'dark_oak_fence',
+  [BlockType.MANGROVE_FENCE]: 'mangrove_fence',
+  [BlockType.CHERRY_FENCE]: 'cherry_fence',
+  [BlockType.OAK_FENCE_GATE]: 'oak_fence_gate',
+  [BlockType.SPRUCE_FENCE_GATE]: 'spruce_fence_gate',
+  [BlockType.BIRCH_FENCE_GATE]: 'birch_fence_gate',
+  [BlockType.JUNGLE_FENCE_GATE]: 'jungle_fence_gate',
+  [BlockType.ACACIA_FENCE_GATE]: 'acacia_fence_gate',
+  [BlockType.DARK_OAK_FENCE_GATE]: 'dark_oak_fence_gate',
+  [BlockType.MANGROVE_FENCE_GATE]: 'mangrove_fence_gate',
+  [BlockType.CHERRY_FENCE_GATE]: 'cherry_fence_gate',
+  [BlockType.STONE_WALL]: 'stone_wall',
+  [BlockType.COBBLESTONE_WALL]: 'cobblestone_wall',
+  [BlockType.MOSSY_COBBLESTONE_WALL]: 'mossy_cobblestone_wall',
+  [BlockType.STONE_BRICK_WALL]: 'stone_brick_wall',
+  [BlockType.BRICK_WALL]: 'brick_wall',
+  [BlockType.SANDSTONE_WALL]: 'sandstone_wall',
+  [BlockType.RED_BED]: 'red_bed',
+  [BlockType.WHITE_BED]: 'white_bed',
+  [BlockType.BLUE_BED]: 'blue_bed',
+  [BlockType.GREEN_BED]: 'green_bed',
+  [BlockType.YELLOW_BED]: 'yellow_bed',
+  [BlockType.PURPLE_BED]: 'purple_bed',
+  [BlockType.BLACK_BED]: 'black_bed',
+  [BlockType.CYAN_BED]: 'cyan_bed',
+  [BlockType.OAK_TABLE]: 'oak_table',
+  [BlockType.SPRUCE_TABLE]: 'spruce_table',
+  [BlockType.DARK_OAK_TABLE]: 'dark_oak_table',
+  [BlockType.STONE_TABLE]: 'stone_table',
+  [BlockType.OAK_CHAIR]: 'oak_chair',
+  [BlockType.SPRUCE_CHAIR]: 'spruce_chair',
+  [BlockType.DARK_OAK_CHAIR]: 'dark_oak_chair',
+  [BlockType.WOODEN_STOOL]: 'wooden_stool',
+  [BlockType.OAK_CABINET]: 'oak_cabinet',
+  [BlockType.SPRUCE_CABINET]: 'spruce_cabinet',
+  [BlockType.DECORATIVE_SHELF]: 'decorative_shelf',
+  [BlockType.FLOWER_POT]: 'flower_pot',
+  [BlockType.ARMOR_STAND]: 'armor_stand',
+  [BlockType.PAINTING]: 'painting',
+  [BlockType.ITEM_FRAME]: 'item_frame',
+  [BlockType.CHAIN]: 'chain',
+  [BlockType.BELL]: 'bell',
+  [BlockType.WHITE_CANDLE]: 'white_candle',
+  [BlockType.RED_CANDLE]: 'red_candle',
+  [BlockType.BLUE_CANDLE]: 'blue_candle',
+  [BlockType.GREEN_CANDLE]: 'green_candle',
+  [BlockType.PURPLE_CANDLE]: 'purple_candle',
+  [BlockType.RED_CARPET]: 'red_carpet',
+  [BlockType.WHITE_CARPET]: 'white_carpet',
+  [BlockType.BLUE_CARPET]: 'blue_carpet',
+  [BlockType.GREEN_CARPET]: 'green_carpet',
+  [BlockType.YELLOW_CARPET]: 'yellow_carpet',
+  [BlockType.PURPLE_CARPET]: 'purple_carpet',
+  [BlockType.BLACK_CARPET]: 'black_carpet',
+  [BlockType.CYAN_CARPET]: 'cyan_carpet',
+  [BlockType.RED_BANNER]: 'red_banner',
+  [BlockType.BLUE_BANNER]: 'blue_banner',
+  [BlockType.WHITE_BANNER]: 'white_banner',
+  [BlockType.GOLD_BANNER]: 'gold_banner',
+  [BlockType.FERN]: 'fern',
+  [BlockType.LAVENDER]: 'lavender',
+  [BlockType.POTTED_SHRUB]: 'potted_shrub',
+  [BlockType.OAK_SAPLING]: 'oak_sapling',
+  [BlockType.OAK_SLAB]: 'oak_slab',
+  [BlockType.SPRUCE_SLAB]: 'spruce_slab',
+  [BlockType.BIRCH_SLAB]: 'birch_slab',
+  [BlockType.DARK_OAK_SLAB]: 'dark_oak_slab',
+  [BlockType.CHERRY_SLAB]: 'cherry_slab',
+  [BlockType.STONE_SLAB]: 'stone_slab',
+  [BlockType.COBBLESTONE_SLAB]: 'cobblestone_slab',
+  [BlockType.STONE_BRICK_SLAB]: 'stone_brick_slab',
+  [BlockType.BRICK_SLAB]: 'brick_slab',
+  [BlockType.SANDSTONE_SLAB]: 'sandstone_slab',
+  [BlockType.QUARTZ_SLAB]: 'quartz_slab',
+  [BlockType.SMOOTH_STONE_SLAB]: 'smooth_stone_slab',
+  [BlockType.OAK_STAIRS]: 'oak_stairs',
+  [BlockType.SPRUCE_STAIRS]: 'spruce_stairs',
+  [BlockType.BIRCH_STAIRS]: 'birch_stairs',
+  [BlockType.DARK_OAK_STAIRS]: 'dark_oak_stairs',
+  [BlockType.CHERRY_STAIRS]: 'cherry_stairs',
+  [BlockType.STONE_STAIRS]: 'stone_stairs',
+  [BlockType.COBBLESTONE_STAIRS]: 'cobblestone_stairs',
+  [BlockType.STONE_BRICK_STAIRS]: 'stone_brick_stairs',
+  [BlockType.BRICK_STAIRS]: 'brick_stairs',
+  [BlockType.SANDSTONE_STAIRS]: 'sandstone_stairs',
+  [BlockType.QUARTZ_STAIRS]: 'quartz_stairs',
+  [BlockType.ROOF_TILE_STAIRS]: 'roof_tile_stairs',
+  [BlockType.GLASS_PANE]: 'glass_pane',
+  [BlockType.STAINED_GLASS_PANE_CYAN]: 'stained_glass_pane_cyan',
+  [BlockType.STAINED_GLASS_PANE_RED]: 'stained_glass_pane_red',
+  [BlockType.STAINED_GLASS_PANE_WHITE]: 'stained_glass_pane_white',
+  [BlockType.QUARTZ_PILLAR]: 'quartz_pillar',
+  [BlockType.STONE_PILLAR]: 'stone_pillar',
+  [BlockType.WOODEN_BEAM]: 'wooden_beam',
+  [BlockType.TERRACOTTA_ROOF]: 'terracotta_roof',
+  [BlockType.SLATE_ROOF]: 'slate_roof',
+  [BlockType.SLATE_ROOF_STAIRS]: 'slate_roof_stairs',
+  [BlockType.SLATE_ROOF_SLAB]: 'slate_roof_slab',
+  [BlockType.POLISHED_ANDESITE]: 'polished_andesite',
+  [BlockType.CHECKERED_TILE]: 'checkered_tile',
+};
+
+export function getBlockDropItemId(type: BlockType | number): string | null {
+  return BLOCK_TO_ITEM[type] ?? null;
+}
 
 export function addItemToSlots(
   slots: (ItemStackData | null)[],
@@ -208,6 +580,8 @@ export class ServerSimulation {
   private fluidQueuedKeys = new Set<string>();
   private fluidTick = 0;
   private entityCounter = 1;
+  private activeFarmland = new Map<string, { x: number; y: number; z: number; drySeconds: number }>();
+  private activeCrops = new Map<string, { x: number; y: number; z: number; growthAccum: number }>();
 
   constructor(
     private readonly state: GlobalWorldState,
@@ -220,6 +594,24 @@ export class ServerSimulation {
   }
 
   public hydratePersistentEntities(): void {
+    this.activeFarmland.clear();
+    this.activeCrops.clear();
+    const modEntries = this.worldStore.getModifiedBlockEntries();
+    for (const [key, blockType] of modEntries) {
+      if (!isFarmlandBlock(blockType) && !isCropBlock(blockType)) continue;
+      const parts = key.split(',');
+      if (parts.length !== 3) continue;
+      const bx = Number(parts[0]);
+      const by = Number(parts[1]);
+      const bz = Number(parts[2]);
+      if (!Number.isInteger(bx) || !Number.isInteger(by) || !Number.isInteger(bz)) continue;
+      if (isFarmlandBlock(blockType)) {
+        this.activeFarmland.set(key, { x: bx, y: by, z: bz, drySeconds: 0 });
+      } else if (isCropBlock(blockType)) {
+        this.activeCrops.set(key, { x: bx, y: by, z: bz, growthAccum: 0 });
+      }
+    }
+
     const savedMobs = this.worldStore.getAllMobs();
     for (const m of savedMobs) {
       if (!VALID_MOB_TYPES.has(m.type)) continue;
@@ -591,7 +983,7 @@ export class ServerSimulation {
       if (cur !== head.type) continue;
 
       const below = this.getBlock(head.x, head.y - 1, head.z);
-      if (head.y > 2 && below === BlockType.AIR) {
+      if (head.y > 2 && (below === BlockType.AIR || (head.type === BlockType.WATER && isCropBlock(below)))) {
         pushFluidDelta(head.x, head.y - 1, head.z, head.type);
         this.enqueueFluid(head.x, head.y - 1, head.z, head.type, 0);
         continue;
@@ -618,7 +1010,7 @@ export class ServerSimulation {
         const nx = head.x + dx;
         const nz = head.z + dz;
         const nb = this.getBlock(nx, head.y, nz);
-        if (nb === BlockType.AIR) {
+        if (nb === BlockType.AIR || (head.type === BlockType.WATER && isCropBlock(nb))) {
           pushFluidDelta(nx, head.y, nz, head.type);
           this.enqueueFluid(nx, head.y, nz, head.type, head.spread + 1);
         } else if (head.type === BlockType.WATER && nb === BlockType.LAVA) {
@@ -638,6 +1030,213 @@ export class ServerSimulation {
 
   public getBlock(x: number, y: number, z: number): BlockType {
     return this.terrain.getBlock(x, y, z, (bx, by, bz) => this.worldStore.getModifiedBlock(bx, by, bz));
+  }
+
+  public registerFarmland(x: number, y: number, z: number): void {
+    const key = `${x},${y},${z}`;
+    const existing = this.activeFarmland.get(key);
+    if (existing) {
+      existing.drySeconds = 0;
+    } else {
+      this.activeFarmland.set(key, { x, y, z, drySeconds: 0 });
+    }
+  }
+
+  public unregisterFarmland(x: number, y: number, z: number): void {
+    this.activeFarmland.delete(`${x},${y},${z}`);
+  }
+
+  public registerCrop(x: number, y: number, z: number): void {
+    const key = `${x},${y},${z}`;
+    this.activeCrops.set(key, { x, y, z, growthAccum: 0 });
+  }
+
+  public unregisterCrop(x: number, y: number, z: number): void {
+    this.activeCrops.delete(`${x},${y},${z}`);
+  }
+
+  public getTrackedFarmCounts(): { farmland: number; crops: number } {
+    return { farmland: this.activeFarmland.size, crops: this.activeCrops.size };
+  }
+
+  public hasOpenSky(x: number, y: number, z: number): boolean {
+    for (let cy = y + 1; cy < CHUNK_HEIGHT; cy++) {
+      const b = this.getBlock(x, cy, z);
+      if (b !== BlockType.AIR && !isCropBlock(b)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public isFarmlandHydrated(x: number, y: number, z: number, weather: string = this.state.weather): boolean {
+    for (let dy = 0; dy <= 1; dy++) {
+      const cy = y + dy;
+      if (cy <= 0 || cy >= CHUNK_HEIGHT) continue;
+      for (let dx = -4; dx <= 4; dx++) {
+        for (let dz = -4; dz <= 4; dz++) {
+          if (this.getBlock(x + dx, cy, z + dz) === BlockType.WATER) {
+            return true;
+          }
+        }
+      }
+    }
+    if ((weather === 'rain' || weather === 'thunder') && this.hasOpenSky(x, y, z)) {
+      return true;
+    }
+    return false;
+  }
+
+  public spawnCropDropsAt(cropType: BlockType, x: number, y: number, z: number): { itemId: string; count: number }[] {
+    const drops = computeCropDrops(cropType);
+    for (const d of drops) {
+      if (d.count <= 0) continue;
+      this.spawnItemDrop(
+        d.itemId,
+        d.count,
+        x + 0.5,
+        y + 0.35,
+        z + 0.5,
+        (Math.random() - 0.5) * 1.8,
+        3.2,
+        (Math.random() - 0.5) * 1.8
+      );
+    }
+    return drops;
+  }
+
+  public onBlocksChangedForFarming(changes: BlockDelta[]): {
+    cascadeDeltas: BlockDelta[];
+    cropPops: { x: number; y: number; z: number; cropType: BlockType }[];
+  } {
+    const cascadeDeltas: BlockDelta[] = [];
+    const cropPops: { x: number; y: number; z: number; cropType: BlockType }[] = [];
+    const replacedSet = new Set<string>(changes.map((c) => `${c.x},${c.y},${c.z}`));
+
+    for (const c of changes) {
+      if (isFarmlandBlock(c.type)) {
+        this.registerFarmland(c.x, c.y, c.z);
+      } else {
+        this.unregisterFarmland(c.x, c.y, c.z);
+      }
+
+      if (isCropBlock(c.type)) {
+        this.registerCrop(c.x, c.y, c.z);
+      } else {
+        this.unregisterCrop(c.x, c.y, c.z);
+      }
+
+      // Placing a solid block onto farmland reverts farmland to dirt
+      if (this.terrain.isSolid(c.type) && c.y > 1) {
+        const below = this.getBlock(c.x, c.y - 1, c.z);
+        if (isFarmlandBlock(below) && !replacedSet.has(`${c.x},${c.y - 1},${c.z}`)) {
+          this.unregisterFarmland(c.x, c.y - 1, c.z);
+          cascadeDeltas.push({ x: c.x, y: c.y - 1, z: c.z, type: BlockType.DIRT });
+          replacedSet.add(`${c.x},${c.y - 1},${c.z}`);
+        }
+      }
+
+      // Breaking or replacing farmland beneath a crop pops the crop
+      if (!isFarmlandBlock(c.type) && c.y < CHUNK_HEIGHT - 1) {
+        const aboveKey = `${c.x},${c.y + 1},${c.z}`;
+        if (!replacedSet.has(aboveKey)) {
+          const above = this.getBlock(c.x, c.y + 1, c.z);
+          if (isCropBlock(above)) {
+            this.unregisterCrop(c.x, c.y + 1, c.z);
+            cascadeDeltas.push({ x: c.x, y: c.y + 1, z: c.z, type: BlockType.AIR });
+            cropPops.push({ x: c.x, y: c.y + 1, z: c.z, cropType: above });
+            replacedSet.add(aboveKey);
+          }
+        }
+      }
+    }
+
+    return { cascadeDeltas, cropPops };
+  }
+
+  public stepFarming(
+    dtSec: number,
+    weather: string = this.state.weather,
+    options?: { stageDurationSec?: number; dryRevertSec?: number }
+  ): { deltas: BlockDelta[]; cropPops: { x: number; y: number; z: number; cropType: BlockType }[] } {
+    const stageDurationSec = options?.stageDurationSec ?? 10;
+    const dryRevertSec = options?.dryRevertSec ?? 40;
+    const deltas: BlockDelta[] = [];
+    const cropPops: { x: number; y: number; z: number; cropType: BlockType }[] = [];
+
+    // 1. Update Farmland hydration & reversion
+    for (const [key, entry] of this.activeFarmland.entries()) {
+      const cur = this.getBlock(entry.x, entry.y, entry.z);
+      if (!isFarmlandBlock(cur)) {
+        this.activeFarmland.delete(key);
+        continue;
+      }
+
+      const above = this.getBlock(entry.x, entry.y + 1, entry.z);
+      if (this.terrain.isSolid(above)) {
+        deltas.push({ x: entry.x, y: entry.y, z: entry.z, type: BlockType.DIRT });
+        this.activeFarmland.delete(key);
+        continue;
+      }
+
+      const hydrated = this.isFarmlandHydrated(entry.x, entry.y, entry.z, weather);
+      if (hydrated) {
+        entry.drySeconds = 0;
+        if (cur !== BlockType.FARMLAND_WET) {
+          deltas.push({ x: entry.x, y: entry.y, z: entry.z, type: BlockType.FARMLAND_WET });
+        }
+      } else {
+        if (cur !== BlockType.FARMLAND) {
+          deltas.push({ x: entry.x, y: entry.y, z: entry.z, type: BlockType.FARMLAND });
+        }
+        if (!isCropBlock(above)) {
+          entry.drySeconds += dtSec;
+          if (entry.drySeconds >= dryRevertSec) {
+            deltas.push({ x: entry.x, y: entry.y, z: entry.z, type: BlockType.DIRT });
+            this.activeFarmland.delete(key);
+          }
+        } else {
+          entry.drySeconds = 0;
+        }
+      }
+    }
+
+    // 2. Update Crop support & growth stages
+    for (const [key, crop] of this.activeCrops.entries()) {
+      const cur = this.getBlock(crop.x, crop.y, crop.z);
+      if (!isCropBlock(cur)) {
+        this.activeCrops.delete(key);
+        continue;
+      }
+
+      const below = this.getBlock(crop.x, crop.y - 1, crop.z);
+      if (!isFarmlandBlock(below)) {
+        deltas.push({ x: crop.x, y: crop.y, z: crop.z, type: BlockType.AIR });
+        cropPops.push({ x: crop.x, y: crop.y, z: crop.z, cropType: cur });
+        this.activeCrops.delete(key);
+        continue;
+      }
+
+      if (isMatureCrop(cur)) continue;
+
+      const hydratedBelow = below === BlockType.FARMLAND_WET;
+      const above = this.getBlock(crop.x, crop.y + 1, crop.z);
+      const unsuitable = !hydratedBelow || this.terrain.isSolid(above);
+      if (unsuitable) {
+        continue;
+      }
+
+      crop.growthAccum += dtSec;
+      if (crop.growthAccum >= stageDurationSec) {
+        const nextStage = getNextCropStage(cur);
+        crop.growthAccum = 0;
+        if (nextStage !== null) {
+          deltas.push({ x: crop.x, y: crop.y, z: crop.z, type: nextStage });
+        }
+      }
+    }
+
+    return { deltas, cropPops };
   }
 
   public stepEntities(

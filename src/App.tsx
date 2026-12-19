@@ -29,7 +29,13 @@ import {
   GlobalChatMessage,
   OnlinePlayerEntry,
   KillFeedEntry,
+  ContainerKind,
   ContainerStateInbound,
+  DecorRecord,
+  DecorStateData,
+  CardinalFacing,
+  RespawnPointData,
+  SleepVoteState,
   RemoteVehicleState,
 } from './game/types';
 import { MultiplayerClient } from './game/network';
@@ -50,6 +56,25 @@ import {
   FOOD_RESTORE,
   ITEM_TO_BLOCK,
   ITEM_MAX_DURABILITY,
+  SEED_TO_CROP,
+  isHoeItem,
+  isFarmlandBlock,
+  isCropBlock,
+  isDoorBlock,
+  isTrapdoorBlock,
+  isFenceGateBlock,
+  isBedBlock,
+  isChairBlock,
+  isCabinetBlock,
+  isBannerBlock,
+  isCandleBlock,
+  isLanternBlock,
+  isSlabBlock,
+  isStairBlock,
+  isPottableFlowerItem,
+  isCustomDecorRendered,
+  isChunkShapedBlock,
+  computeCropDrops,
   getItemDisplayName,
 } from './game/constants';
 import { TitleScreen } from './components/TitleScreen';
@@ -77,6 +102,47 @@ type ModalType =
   | 'advancements';
 
 const SAVE_KEY = 'mc_save_world_v2';
+
+function yawToCardinalFacing(yaw: number): CardinalFacing {
+  const fx = -Math.sin(yaw);
+  const fz = -Math.cos(yaw);
+  if (Math.abs(fx) > Math.abs(fz)) {
+    return fx > 0 ? 1 : 3;
+  }
+  return fz < 0 ? 0 : 2;
+}
+
+function wallNormalToFacing(normal: [number, number, number], fallbackYaw: number): CardinalFacing {
+  const [nx, , nz] = normal;
+  if (nz === 1) return 0; // Wall is at -Z
+  if (nx === -1) return 1; // Wall is at +X
+  if (nz === -1) return 2; // Wall is at +Z
+  if (nx === 1) return 3; // Wall is at -X
+  return yawToCardinalFacing(fallbackYaw);
+}
+
+function facingToDelta(facing: CardinalFacing): { dx: number; dz: number } {
+  if (facing === 0) return { dx: 0, dz: -1 };
+  if (facing === 1) return { dx: 1, dz: 0 };
+  if (facing === 2) return { dx: 0, dz: 1 };
+  return { dx: -1, dz: 0 };
+}
+
+function getLeftNeighborDelta(facing: CardinalFacing): { dx: number; dz: number } {
+  if (facing === 0) return { dx: -1, dz: 0 };
+  if (facing === 1) return { dx: 0, dz: -1 };
+  if (facing === 2) return { dx: 1, dz: 0 };
+  return { dx: 0, dz: 1 };
+}
+
+function getArmorStandSlot(itemId: string): number {
+  const low = itemId.toLowerCase();
+  if (low.includes('helmet') || low.includes('cap') || low.includes('crown')) return 0;
+  if (low.includes('chestplate') || low.includes('tunic')) return 1;
+  if (low.includes('leggings') || low.includes('pants')) return 2;
+  if (low.includes('boots')) return 3;
+  return -1;
+}
 
 function addItemToInventoryList(
   inv: (ItemStack | null)[],
@@ -392,9 +458,17 @@ export default function App() {
   const lastPvpDamagedAtRef = useRef<number>(0);
   const damageFlashTimerRef = useRef<number | null>(null);
   const [activeContainerCoord, setActiveContainerCoord] = useState<{ x: number; y: number; z: number } | null>(null);
+  const [activeContainerKind, setActiveContainerKind] = useState<ContainerKind>('chest');
   const [serverFurnaceContainer, setServerFurnaceContainer] = useState<ContainerStateInbound | null>(null);
   const activeContainerCoordRef = useRef<{ x: number; y: number; z: number } | null>(null);
   activeContainerCoordRef.current = activeContainerCoord;
+  const [isSitting, setIsSitting] = useState<boolean>(false);
+  const [isSleeping, setIsSleeping] = useState<boolean>(false);
+  const [sleepVoteState, setSleepVoteState] = useState<SleepVoteState | null>(null);
+  const [respawnPoint, setRespawnPoint] = useState<RespawnPointData | null>(null);
+  const spSleepTimerRef = useRef<number | null>(null);
+  const activeSeatCoordRef = useRef<{ x: number; y: number; z: number } | null>(null);
+  const activeBedCoordRef = useRef<{ x: number; y: number; z: number } | null>(null);
   const isBlockingMouseRef = useRef<boolean>(false);
   const lastVehicleSentAtRef = useRef<number>(0);
 
@@ -550,6 +624,9 @@ export default function App() {
     isPlayersOpen,
     waypoints,
     advancements,
+    isSitting,
+    isSleeping,
+    respawnPoint,
   });
   stateRefs.current = {
     gameState,
@@ -573,6 +650,9 @@ export default function App() {
     isPlayersOpen,
     waypoints,
     advancements,
+    isSitting,
+    isSleeping,
+    respawnPoint,
   };
 
   const tryLockPointer = useCallback(() => {
@@ -923,6 +1003,30 @@ export default function App() {
   const applyDamageRef = useRef(applyPlayerDamage);
   applyDamageRef.current = applyPlayerDamage;
 
+  const standUpFromSeatOrBed = useCallback(() => {
+    if (spSleepTimerRef.current !== null) {
+      window.clearTimeout(spSleepTimerRef.current);
+      spSleepTimerRef.current = null;
+    }
+    const { isSleeping: sleepingNow, isSitting: sittingNow, sessionMode: sMode } = stateRefs.current;
+    if (sleepingNow) {
+      activeBedCoordRef.current = null;
+      setIsSleeping(false);
+      if (sMode === 'multiplayer') {
+        networkClientRef.current?.sendBedLeave();
+      }
+    }
+    if (sittingNow) {
+      activeSeatCoordRef.current = null;
+      setIsSitting(false);
+      if (sMode === 'multiplayer') {
+        networkClientRef.current?.sendSeatLeave();
+      }
+    }
+  }, []);
+  const standUpRef = useRef(standUpFromSeatOrBed);
+  standUpRef.current = standUpFromSeatOrBed;
+
   // Save World to localStorage
   const handleSaveWorld = useCallback(() => {
     const engine = engineRef.current;
@@ -937,6 +1041,9 @@ export default function App() {
         inventory,
         gameSettings,
         modifiedBlocks: Array.from(engine.world.modifiedBlocks.entries()),
+        decorMeta: Array.from(engine.world.decorMeta.values()),
+        chestMap,
+        respawnPoint,
         advancements,
         waypoints,
       };
@@ -946,7 +1053,7 @@ export default function App() {
     } catch {
       showToast('Could not save world (storage limit reached)');
     }
-  }, [inventory, gameSettings, advancements, waypoints, showToast]);
+  }, [inventory, gameSettings, chestMap, respawnPoint, advancements, waypoints, showToast]);
 
   // Load World from localStorage (Singleplayer)
   const handleLoadWorld = useCallback(() => {
@@ -976,6 +1083,14 @@ export default function App() {
       if (Array.isArray(data.modifiedBlocks)) {
         engine.world.importModifiedBlocks(data.modifiedBlocks);
       }
+      if (Array.isArray(data.decorMeta)) {
+        engine.world.importDecorRecords(data.decorMeta);
+      }
+      if (data.chestMap && typeof data.chestMap === 'object') {
+        setChestMap(data.chestMap);
+      }
+      setRespawnPoint(data.respawnPoint ?? null);
+      standUpRef.current();
       engine.world.setUnderwaterCulling(false);
 
       const px = data.playerPos?.x ?? 0;
@@ -1259,11 +1374,16 @@ export default function App() {
 
       if (curState !== 'playing') return;
 
-      // Escape: close chat / players panel / modal or toggle pause menu
+      // Escape: close chat / players panel / modal, exit bed/seat, or toggle pause menu
       if (e.code === 'Escape') {
         e.preventDefault();
         if (playersOpen) {
           setIsPlayersOpen(false);
+          tryLockPointer();
+          return;
+        }
+        if (curModal === 'none' && (stateRefs.current.isSleeping || stateRefs.current.isSitting)) {
+          standUpRef.current();
           tryLockPointer();
           return;
         }
@@ -1852,6 +1972,7 @@ export default function App() {
       } = engine;
 
       world.updateShaders(time * 0.001, sky.sunDir, sky.horizonColor, s.gameSettings.windSway);
+      world.updateDecor(dt, camera.position, time * 0.001);
       if (s.sessionMode !== 'multiplayer') {
         world.stepFluids(
           dt,
@@ -1859,8 +1980,39 @@ export default function App() {
           (rx, ry, rz) => {
             entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
             soundsRef.current.playFizz();
+          },
+          (fluidChanges) => {
+            if (stateRefs.current.gameMode === 'creative') return;
+            const washedDrops: { itemId: ItemId; count: number }[] = [];
+            for (const ch of fluidChanges) {
+              if (isCropBlock(ch.oldType)) {
+                washedDrops.push(...computeCropDrops(ch.oldType));
+              }
+            }
+            if (washedDrops.length > 0) {
+              updateInventorySync((prev) => {
+                let next = prev.map((st) => (st ? { ...st } : null));
+                for (const d of washedDrops) {
+                  next = addItemToInventoryList(next, d.itemId, d.count);
+                }
+                return next;
+              });
+            }
           }
         );
+
+        const farmRes = world.stepFarming(dt, s.gameSettings.weather);
+        if (farmRes.cropPops.length > 0 && s.gameMode !== 'creative') {
+          updateInventorySync((prev) => {
+            let next = prev.map((st) => (st ? { ...st } : null));
+            for (const pop of farmRes.cropPops) {
+              for (const d of computeCropDrops(pop.cropType)) {
+                next = addItemToInventoryList(next, d.itemId, d.count);
+              }
+            }
+            return next;
+          });
+        }
       }
       weather.setWeather(s.gameSettings.weather);
       weather.update(dt, playerPos, sky.timeOfDay, true);
@@ -1972,6 +2124,29 @@ export default function App() {
         playerPos.set(v.x, v.y + 0.5, v.z);
         playerVel.set(0, 0, 0);
         sc.fallPeakY = playerPos.y;
+      } else if (s.isSleeping || s.isSitting) {
+        playerVel.set(0, 0, 0);
+        sc.fallPeakY = playerPos.y;
+        const wantsExitPosture =
+          spaceJustPressed ||
+          Boolean(keys['ShiftLeft'] || keys['ShiftRight']) ||
+          Math.abs(moveForward) > 0.1 ||
+          Math.abs(moveRight) > 0.1;
+        if (wantsExitPosture) {
+          standUpRef.current();
+        } else if (s.sessionMode !== 'multiplayer') {
+          if (s.isSitting && activeSeatCoordRef.current) {
+            const scd = activeSeatCoordRef.current;
+            if (!isChairBlock(world.getBlock(scd.x, scd.y, scd.z))) {
+              standUpRef.current();
+            }
+          } else if (s.isSleeping && activeBedCoordRef.current) {
+            const bcd = activeBedCoordRef.current;
+            if (!isBedBlock(world.getBlock(bcd.x, bcd.y, bcd.z))) {
+              standUpRef.current();
+            }
+          }
+        }
       } else {
         const flySpeedBoost = s.isFlying ? s.flightConfig.speedMultiplier : 1;
         let baseSpeed = s.isFlying
@@ -2182,6 +2357,45 @@ export default function App() {
                 }
               }
 
+              // Farmland trampling when jumping/falling hard onto tilled soil while not sneaking
+              if (
+                !sc.wasGrounded &&
+                moveRes.impactVy > 2.8 &&
+                !isSneaking &&
+                !s.isFlying &&
+                s.gameMode !== 'spectator' &&
+                isFarmlandBlock(moveRes.underBlock)
+              ) {
+                if (s.sessionMode === 'multiplayer') {
+                  networkClientRef.current?.sendFarmTrample(moveRes.underX, moveRes.underY, moveRes.underZ);
+                } else {
+                  world.setBlock(moveRes.underX, moveRes.underY, moveRes.underZ, BlockType.DIRT);
+                  const cascade = world.onBlocksChangedForFarming([
+                    { x: moveRes.underX, y: moveRes.underY, z: moveRes.underZ, type: BlockType.DIRT },
+                  ]);
+                  world.rebuildDirtyChunks(6, 5.0);
+                  if (cascade.cropPops.length > 0 && s.gameMode !== 'creative') {
+                    updateInventorySync((prev) => {
+                      let next = prev.map((st) => (st ? { ...st } : null));
+                      for (const pop of cascade.cropPops) {
+                        for (const d of computeCropDrops(pop.cropType)) {
+                          next = addItemToInventoryList(next, d.itemId, d.count);
+                        }
+                      }
+                      return next;
+                    });
+                  }
+                }
+                soundsRef.current.playDig('grass');
+                entities.spawnParticleBurst(
+                  moveRes.underX + 0.5,
+                  moveRes.underY + 1.0,
+                  moveRes.underZ + 0.5,
+                  '#78350f',
+                  8
+                );
+              }
+
               if (moveRes.onSlime && moveRes.impactVy > 3.2 && !isSneaking) {
                 playerVel.y = Math.max(9.0, moveRes.impactVy * 0.86);
               } else if (
@@ -2298,26 +2512,27 @@ export default function App() {
           : camera.rotation.z + (targetRoll - camera.rotation.z) * Math.min(1, 10 * dt);
 
       const headBob =
-        !s.isFlying && !vehicles.mountedVehicle
+        !s.isFlying && !vehicles.mountedVehicle && !s.isSitting && !s.isSleeping
           ? Math.sin(engine.headBobPhase || 0) * (isSprinting ? 0.05 : 0.03)
           : 0;
+      const postureEyeOffset = s.isSleeping ? -1.02 : s.isSitting ? -0.36 : 0;
       const shakeX = sc.cameraShake > 0.01 ? (Math.random() - 0.5) * sc.cameraShake * 0.25 : 0;
       const shakeY = sc.cameraShake > 0.01 ? (Math.random() - 0.5) * sc.cameraShake * 0.25 : 0;
 
       if (s.gameSettings.cameraMode === 'first-person') {
         camera.position.set(
           playerPos.x + shakeX,
-          playerPos.y + 1.62 + headBob - sc.landingDip + shakeY,
+          playerPos.y + 1.62 + postureEyeOffset + headBob - sc.landingDip + shakeY,
           playerPos.z
         );
         camera.rotation.order = 'YXZ';
         camera.rotation.y = engine.cameraYaw;
         camera.rotation.x = engine.cameraPitch;
         camera.rotation.z = nextRoll;
-        hand.setVisible(true);
+        hand.setVisible(!s.isSleeping);
       } else if (s.gameSettings.cameraMode === 'third-person-back') {
         hand.setVisible(false);
-        sc.eyePos.set(playerPos.x, playerPos.y + 1.62, playerPos.z);
+        sc.eyePos.set(playerPos.x, playerPos.y + 1.62 + postureEyeOffset, playerPos.z);
         sc.lookEuler.set(engine.cameraPitch, engine.cameraYaw, 0, 'YXZ');
         sc.lookDir.set(0, 0, -1).applyEuler(sc.lookEuler);
         const maxDist = 3.5;
@@ -2331,7 +2546,7 @@ export default function App() {
         camera.rotation.z = 0;
       } else {
         hand.setVisible(false);
-        sc.eyePos.set(playerPos.x, playerPos.y + 1.62, playerPos.z);
+        sc.eyePos.set(playerPos.x, playerPos.y + 1.62 + postureEyeOffset, playerPos.z);
         sc.lookEuler.set(engine.cameraPitch, engine.cameraYaw, 0, 'YXZ');
         sc.lookDir.set(0, 0, -1).applyEuler(sc.lookEuler);
         const maxDist = 3.0;
@@ -2399,7 +2614,9 @@ export default function App() {
         s.gameSettings.cameraMode !== 'first-person',
         isBlockingNow,
         isSprinting,
-        sc.wasInWater
+        sc.wasInWater,
+        s.isSitting,
+        s.isSleeping
       );
 
       // Multiplayer sync: send local movement/animation & smoothly interpolate remote avatars
@@ -2424,6 +2641,8 @@ export default function App() {
             isDashing: sc.dashCooldown > 1.65,
             isSwimming: sc.wasInWater,
             isBlocking: isBlockingNow,
+            isSitting: s.isSitting,
+            isSleeping: s.isSleeping,
             oxygen: s.playerStats.oxygen,
             armor: s.playerStats.armor,
             heldItem: heldItemId || '',
@@ -2831,8 +3050,123 @@ export default function App() {
       return;
     }
 
-    // Standard single block break with drop + undo + falling sand/gravel trigger
+    // Crop harvesting (authoritative drops in multiplayer, local drops in singleplayer)
+    if (isCropBlock(oldType)) {
+      soundsRef.current.playDig('grass');
+      engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.4, hit.z + 0.5, '#65a30d', 8);
+      if (sessionMode === 'multiplayer') {
+        networkClientRef.current?.sendFarmHarvest(hit.x, hit.y, hit.z);
+        return;
+      }
+      engine.world.setBlock(hit.x, hit.y, hit.z, BlockType.AIR);
+      engine.world.rebuildDirtyChunks();
+      pushUndo([{ x: hit.x, y: hit.y, z: hit.z, oldType, newType: BlockType.AIR }]);
+      if (gameMode !== 'creative') {
+        const drops = computeCropDrops(oldType);
+        updateInventorySync((prev) => {
+          let updated = prev.map((s) => (s ? { ...s } : null));
+          for (const d of drops) {
+            updated = addItemToInventoryList(updated, d.itemId, d.count);
+          }
+          return updated;
+        });
+      }
+      return;
+    }
+
+    // Standard single block break with drop + undo + decor cascades + falling sand/gravel trigger
+    const brokenMeta = engine.world.getDecorMeta(hit.x, hit.y, hit.z);
+    const spExtraDrops: { itemId: ItemId; count: number }[] = [];
+    const spExtraAirCoords: { x: number; y: number; z: number; oldType: BlockType }[] = [];
+
+    if (sessionMode !== 'multiplayer') {
+      if (isDoorBlock(oldType)) {
+        const py = brokenMeta?.part === 'upper' ? hit.y - 1 : hit.y + 1;
+        if (py > 0 && py < 127 && engine.world.getBlock(hit.x, py, hit.z) === oldType) {
+          spExtraAirCoords.push({ x: hit.x, y: py, z: hit.z, oldType });
+        }
+      } else if (isBedBlock(oldType)) {
+        const f = (brokenMeta?.facing ?? 0) as CardinalFacing;
+        const d = facingToDelta(f);
+        const px = brokenMeta?.part === 'head' ? hit.x - d.dx : hit.x + d.dx;
+        const pz = brokenMeta?.part === 'head' ? hit.z - d.dz : hit.z + d.dz;
+        if (engine.world.getBlock(px, hit.y, pz) === oldType) {
+          spExtraAirCoords.push({ x: px, y: hit.y, z: pz, oldType });
+        }
+      } else if (oldType === BlockType.ARMOR_STAND) {
+        const py = brokenMeta?.part === 'upper' ? hit.y - 1 : hit.y + 1;
+        if (py > 0 && py < 127 && engine.world.getBlock(hit.x, py, hit.z) === BlockType.ARMOR_STAND) {
+          const otherMeta = engine.world.getDecorMeta(hit.x, py, hit.z);
+          if (otherMeta?.armor) {
+            for (const ai of otherMeta.armor) {
+              if (ai) spExtraDrops.push({ itemId: ai as ItemId, count: 1 });
+            }
+          }
+          spExtraAirCoords.push({ x: hit.x, y: py, z: hit.z, oldType: BlockType.ARMOR_STAND });
+        }
+        if (brokenMeta?.armor) {
+          for (const ai of brokenMeta.armor) {
+            if (ai) spExtraDrops.push({ itemId: ai as ItemId, count: 1 });
+          }
+        }
+      } else if (oldType === BlockType.FLOWER_POT && brokenMeta?.pottedItem) {
+        spExtraDrops.push({ itemId: brokenMeta.pottedItem as ItemId, count: 1 });
+      } else if (oldType === BlockType.ITEM_FRAME && brokenMeta?.itemId) {
+        spExtraDrops.push({ itemId: brokenMeta.itemId as ItemId, count: 1 });
+      } else if (isCandleBlock(oldType) && (brokenMeta?.candles ?? 1) > 1 && def) {
+        spExtraDrops.push({ itemId: def.itemId, count: (brokenMeta!.candles ?? 1) - 1 });
+      }
+
+      if (isCabinetBlock(oldType) || oldType === BlockType.CHEST) {
+        const ck = `${hit.x},${hit.y},${hit.z}`;
+        const slots = chestMap[ck];
+        if (slots) {
+          for (const sl of slots) {
+            if (sl && sl.count > 0) spExtraDrops.push({ itemId: sl.id, count: sl.count });
+          }
+          setChestMap((prev) => {
+            if (!prev[ck]) return prev;
+            const nxt = { ...prev };
+            delete nxt[ck];
+            return nxt;
+          });
+        }
+      }
+
+      // Detach wall-mounted Paintings, Item Frames, or Wall Banners if backing wall broken
+      const attachNeighbors: [number, number, number, CardinalFacing][] = [
+        [hit.x, hit.y, hit.z + 1, 0],
+        [hit.x - 1, hit.y, hit.z, 1],
+        [hit.x, hit.y, hit.z - 1, 2],
+        [hit.x + 1, hit.y, hit.z, 3],
+      ];
+      for (const [nx, ny, nz, reqF] of attachNeighbors) {
+        const nb = engine.world.getBlock(nx, ny, nz);
+        if (nb === BlockType.PAINTING || nb === BlockType.ITEM_FRAME || isBannerBlock(nb)) {
+          const nm = engine.world.getDecorMeta(nx, ny, nz);
+          if ((nb === BlockType.PAINTING || nb === BlockType.ITEM_FRAME || nm?.wallMounted) && (nm?.facing ?? 0) === reqF) {
+            spExtraAirCoords.push({ x: nx, y: ny, z: nz, oldType: nb });
+            const nbDef = BLOCK_DEFS[nb];
+            if (nbDef) spExtraDrops.push({ itemId: nbDef.itemId, count: 1 });
+            if (nb === BlockType.ITEM_FRAME && nm?.itemId) {
+              spExtraDrops.push({ itemId: nm.itemId as ItemId, count: 1 });
+            }
+          }
+        }
+      }
+    }
+
     engine.world.setBlock(hit.x, hit.y, hit.z, BlockType.AIR);
+    for (const ec of spExtraAirCoords) {
+      engine.world.setBlock(ec.x, ec.y, ec.z, BlockType.AIR);
+    }
+    const spCascade =
+      sessionMode !== 'multiplayer'
+        ? engine.world.onBlocksChangedForFarming([
+            { x: hit.x, y: hit.y, z: hit.z, type: BlockType.AIR },
+            ...spExtraAirCoords.map((ec) => ({ x: ec.x, y: ec.y, z: ec.z, type: BlockType.AIR })),
+          ])
+        : { cropPops: [] };
     engine.world.rebuildDirtyChunks();
     pushUndo([{ x: hit.x, y: hit.y, z: hit.z, oldType, newType: BlockType.AIR }]);
     if (sessionMode === 'multiplayer') {
@@ -2857,8 +3191,21 @@ export default function App() {
 
     if (gameMode !== 'creative' && def) {
       const dropId = def.dropItem || (def.dropsSelf ? def.itemId : undefined);
+      const dropCount = isSlabBlock(oldType) && brokenMeta?.half === 'double' ? 2 : 1;
+      const bonusSeeds = oldType === BlockType.GRASS && Math.random() < 0.15;
       updateInventorySync((prev) => {
-        let updated = dropId ? addItemToInventoryList(prev, dropId, 1) : prev.map((s) => (s ? { ...s } : null));
+        let updated = dropId ? addItemToInventoryList(prev, dropId, dropCount) : prev.map((s) => (s ? { ...s } : null));
+        if (bonusSeeds) {
+          updated = addItemToInventoryList(updated, 'wheat_seeds', 1);
+        }
+        for (const extra of spExtraDrops) {
+          updated = addItemToInventoryList(updated, extra.itemId, extra.count);
+        }
+        for (const pop of spCascade.cropPops) {
+          for (const d of computeCropDrops(pop.cropType)) {
+            updated = addItemToInventoryList(updated, d.itemId, d.count);
+          }
+        }
         const curSlot = updated[selectedHotbarIndex];
         if (curSlot && curSlot.durability !== undefined) {
           curSlot.durability -= 1;
@@ -2869,7 +3216,7 @@ export default function App() {
     }
   };
 
-  // Interact / Workstations / Bow / Pearl / Food / Multi-Brush Place (Right Click)
+  // Interact / Workstations / Decor / Beds / Chairs / Bow / Pearl / Food / Multi-Brush Place (Right Click)
   const handleInteract = () => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -2877,6 +3224,7 @@ export default function App() {
     const sc = scratchRef.current;
     const forwardDir = sc.actionForward.set(0, 0, -1).applyQuaternion(engine.camera.quaternion);
     const held = inventory[selectedHotbarIndex];
+    const isSneaking = Boolean(engine.keys['ShiftLeft'] || engine.keys['ShiftRight']);
 
     const hit = engine.world.raycast(engine.camera.position, forwardDir, buildConfig.reachDistance);
 
@@ -2888,9 +3236,9 @@ export default function App() {
       return;
     }
 
-    // Workstation & TNT Interaction
-    if (hit.hit) {
-      if (hit.block === BlockType.TNT && !engine.keys['ShiftLeft']) {
+    // Workstation, TNT, Storage Furniture, Beds, Chairs & Interactive Decor
+    if (hit.hit && !isSneaking) {
+      if (hit.block === BlockType.TNT) {
         if (sessionMode === 'multiplayer') {
           networkClientRef.current?.sendTntIgnite(hit.x, hit.y, hit.z);
         } else {
@@ -2915,17 +3263,309 @@ export default function App() {
         setActiveModal('furnace');
         return;
       }
-      if (hit.block === BlockType.CHEST) {
+      if (hit.block === BlockType.CHEST || isCabinetBlock(hit.block)) {
         const key = `${hit.x},${hit.y},${hit.z}`;
-        setChestMap((prev) => (prev[key] ? prev : { ...prev, [key]: new Array(27).fill(null) }));
+        const cKind: ContainerKind =
+          hit.block === BlockType.CHEST
+            ? 'chest'
+            : hit.block === BlockType.DECORATIVE_SHELF
+            ? 'shelf'
+            : 'cabinet';
+        const slotCount = cKind === 'shelf' ? 9 : 27;
+        setActiveContainerKind(cKind);
+        setChestMap((prev) => (prev[key] ? prev : { ...prev, [key]: new Array(slotCount).fill(null) }));
         setActiveChestKey(key);
         if (sessionMode === 'multiplayer') {
           setActiveContainerCoord({ x: hit.x, y: hit.y, z: hit.z });
-          networkClientRef.current?.sendContainerOpen(hit.x, hit.y, hit.z, 'chest');
+          networkClientRef.current?.sendContainerOpen(hit.x, hit.y, hit.z, cKind);
         }
         document.exitPointerLock?.();
         setActiveModal('chest');
         return;
+      }
+
+      // Chairs & Stools: Sit down
+      if (isChairBlock(hit.block)) {
+        soundsRef.current.playPop();
+        if (sessionMode === 'multiplayer') {
+          activeSeatCoordRef.current = { x: hit.x, y: hit.y, z: hit.z };
+          networkClientRef.current?.sendSeatSit(hit.x, hit.y, hit.z);
+        } else {
+          if (spSleepTimerRef.current !== null) {
+            window.clearTimeout(spSleepTimerRef.current);
+            spSleepTimerRef.current = null;
+          }
+          setIsSleeping(false);
+          activeBedCoordRef.current = null;
+          activeSeatCoordRef.current = { x: hit.x, y: hit.y, z: hit.z };
+          engine.playerPos.set(hit.x + 0.5, hit.y + 0.52, hit.z + 0.5);
+          engine.playerVel.set(0, 0, 0);
+          setIsSitting(true);
+          showToast('Sitting — Press Space or Shift to stand up');
+        }
+        return;
+      }
+
+      // Beds: Set Respawn Point + Sleep through Night / Thunderstorm
+      if (isBedBlock(hit.block)) {
+        soundsRef.current.playPop();
+        if (sessionMode === 'multiplayer') {
+          activeBedCoordRef.current = { x: hit.x, y: hit.y, z: hit.z };
+          networkClientRef.current?.sendBedSleep(hit.x, hit.y, hit.z);
+          return;
+        }
+        const meta = engine.world.getDecorMeta(hit.x, hit.y, hit.z);
+        const f = (meta?.facing ?? 0) as CardinalFacing;
+        const d = facingToDelta(f);
+        const isHead = meta?.part === 'head';
+        const headX = isHead ? hit.x : hit.x + d.dx;
+        const headZ = isHead ? hit.z : hit.z + d.dz;
+        const footX = isHead ? hit.x - d.dx : hit.x;
+        const footZ = isHead ? hit.z - d.dz : hit.z;
+        const nextRp: RespawnPointData = {
+          x: hit.x + 0.5,
+          y: hit.y + 0.6,
+          z: hit.z + 0.5,
+          bedX: hit.x,
+          bedY: hit.y,
+          bedZ: hit.z,
+        };
+        setRespawnPoint(nextRp);
+        const tod = engine.sky.timeOfDay;
+        const canSleepNow = tod >= 0.78 || tod <= 0.22 || gameSettings.weather === 'thunder';
+        if (!canSleepNow) {
+          showToast('Respawn point set! You can only sleep at night or during a thunderstorm.');
+          return;
+        }
+        setIsSitting(false);
+        activeSeatCoordRef.current = null;
+        activeBedCoordRef.current = { x: hit.x, y: hit.y, z: hit.z };
+        engine.playerPos.set((headX + footX) * 0.5 + 0.5, hit.y + 0.56, (headZ + footZ) * 0.5 + 0.5);
+        engine.playerVel.set(0, 0, 0);
+        setIsSleeping(true);
+        if (spSleepTimerRef.current !== null) window.clearTimeout(spSleepTimerRef.current);
+        spSleepTimerRef.current = window.setTimeout(() => {
+          spSleepTimerRef.current = null;
+          if (!engineRef.current) return;
+          engineRef.current.sky.setTimeOfDay(0.25);
+          setGameSettings((prev) =>
+            prev.weather === 'thunder' || prev.weather === 'rain' ? { ...prev, weather: 'clear' } : prev
+          );
+          setIsSleeping(false);
+          activeBedCoordRef.current = null;
+          showToast('Good morning! Slept through the night.');
+        }, 1600);
+        return;
+      }
+
+      // Interactive Decor: Doors, Trapdoors, Fence Gates, Bell, Candles, Flower Pot, Item Frame, Armor Stand
+      if (
+        isDoorBlock(hit.block) ||
+        isTrapdoorBlock(hit.block) ||
+        isFenceGateBlock(hit.block) ||
+        hit.block === BlockType.BELL ||
+        isCandleBlock(hit.block) ||
+        hit.block === BlockType.FLOWER_POT ||
+        hit.block === BlockType.ITEM_FRAME ||
+        hit.block === BlockType.ARMOR_STAND
+      ) {
+        engine.hand.swing();
+        const curMeta: DecorStateData = engine.world.getDecorMeta(hit.x, hit.y, hit.z) ?? {};
+        if (sessionMode === 'multiplayer') {
+          if (isDoorBlock(hit.block)) {
+            soundsRef.current.playDoor(!curMeta.open, hit.block === BlockType.IRON_DOOR);
+          } else if (isTrapdoorBlock(hit.block)) {
+            soundsRef.current.playTrapdoor(!curMeta.open, hit.block === BlockType.IRON_TRAPDOOR);
+          } else if (isFenceGateBlock(hit.block)) {
+            soundsRef.current.playFenceGate(!curMeta.open);
+          } else if (hit.block !== BlockType.BELL) {
+            soundsRef.current.playPop();
+          }
+          if (
+            localInvDirtyRef.current ||
+            JSON.stringify(stateRefs.current.inventory) !== lastSentInvJsonRef.current
+          ) {
+            flushPlayerStateImmediate();
+          }
+          networkClientRef.current?.sendDecorInteract(
+            hit.x,
+            hit.y,
+            hit.z,
+            selectedHotbarIndex,
+            localInvSeqRef.current
+          );
+          return;
+        }
+
+        // Singleplayer interactive decor
+        if (isDoorBlock(hit.block)) {
+          const nextOpen = !curMeta.open;
+          const lowerY = curMeta.part === 'upper' ? hit.y - 1 : hit.y;
+          const upperY = lowerY + 1;
+          const toggleSingleDoor = (dx: number, dz: number, req?: { facing: CardinalFacing; hinge: 'left' | 'right' }) => {
+            if (engine.world.getBlock(dx, lowerY, dz) !== hit.block) return;
+            const lm: DecorStateData = engine.world.getDecorMeta(dx, lowerY, dz) ?? {};
+            const df = (lm.facing ?? 0) as CardinalFacing;
+            const dh = lm.hinge === 'right' ? 'right' : 'left';
+            if (req && (df !== req.facing || dh !== req.hinge)) return;
+            engine.world.setDecorMeta(dx, lowerY, dz, { ...lm, facing: df, hinge: dh, part: 'lower', open: nextOpen }, true);
+            if (upperY < 127 && engine.world.getBlock(dx, upperY, dz) === hit.block) {
+              const um: DecorStateData = engine.world.getDecorMeta(dx, upperY, dz) ?? {};
+              engine.world.setDecorMeta(dx, upperY, dz, { ...um, facing: df, hinge: dh, part: 'upper', open: nextOpen }, true);
+            }
+          };
+          toggleSingleDoor(hit.x, hit.z);
+          const df = (curMeta.facing ?? 0) as CardinalFacing;
+          const dh = curMeta.hinge === 'right' ? 'right' : 'left';
+          const leftDir = getLeftNeighborDelta(df);
+          if (dh === 'right') {
+            toggleSingleDoor(hit.x + leftDir.dx, hit.z + leftDir.dz, { facing: df, hinge: 'left' });
+          } else {
+            toggleSingleDoor(hit.x - leftDir.dx, hit.z - leftDir.dz, { facing: df, hinge: 'right' });
+          }
+          soundsRef.current.playDoor(nextOpen, hit.block === BlockType.IRON_DOOR);
+          return;
+        }
+
+        if (isTrapdoorBlock(hit.block)) {
+          const nextOpen = !curMeta.open;
+          engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, open: nextOpen }, true);
+          soundsRef.current.playTrapdoor(nextOpen, hit.block === BlockType.IRON_TRAPDOOR);
+          return;
+        }
+
+        if (isFenceGateBlock(hit.block)) {
+          const nextOpen = !curMeta.open;
+          engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, open: nextOpen }, true);
+          soundsRef.current.playFenceGate(nextOpen);
+          return;
+        }
+
+        if (hit.block === BlockType.BELL) {
+          engine.world.decorRenderer.triggerBellRing(hit.x, hit.y, hit.z);
+          soundsRef.current.playBell();
+          return;
+        }
+
+        if (isCandleBlock(hit.block)) {
+          const matchingBlock = held ? ITEM_TO_BLOCK[held.id] : undefined;
+          if (matchingBlock === hit.block && (curMeta.candles ?? 1) < 4) {
+            engine.world.setDecorMeta(
+              hit.x,
+              hit.y,
+              hit.z,
+              { ...curMeta, candles: (curMeta.candles ?? 1) + 1, lit: curMeta.lit !== false },
+              true
+            );
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => {
+                const next = [...prev];
+                const slot = next[selectedHotbarIndex];
+                if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+                return next;
+              });
+            }
+          } else {
+            engine.world.setDecorMeta(
+              hit.x,
+              hit.y,
+              hit.z,
+              { ...curMeta, candles: curMeta.candles ?? 1, lit: !(curMeta.lit !== false) },
+              true
+            );
+          }
+          soundsRef.current.playPop();
+          return;
+        }
+
+        if (hit.block === BlockType.FLOWER_POT) {
+          if (curMeta.pottedItem) {
+            const popped = curMeta.pottedItem as ItemId;
+            engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, pottedItem: null }, true);
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => addItemToInventoryList(prev, popped, 1));
+            }
+            soundsRef.current.playPop();
+            return;
+          }
+          if (held && isPottableFlowerItem(held.id)) {
+            engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, pottedItem: held.id }, true);
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => {
+                const next = [...prev];
+                const slot = next[selectedHotbarIndex];
+                if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+                return next;
+              });
+            }
+            soundsRef.current.playBlockPlace('grass');
+          }
+          return;
+        }
+
+        if (hit.block === BlockType.ITEM_FRAME) {
+          if (curMeta.itemId) {
+            const nextRot = ((curMeta.rotation ?? 0) + 1) % 8;
+            engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, rotation: nextRot }, true);
+            soundsRef.current.playPop();
+            return;
+          }
+          if (held) {
+            engine.world.setDecorMeta(hit.x, hit.y, hit.z, { ...curMeta, itemId: held.id, rotation: 0 }, true);
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => {
+                const next = [...prev];
+                const slot = next[selectedHotbarIndex];
+                if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+                return next;
+              });
+            }
+            soundsRef.current.playPop();
+          }
+          return;
+        }
+
+        if (hit.block === BlockType.ARMOR_STAND) {
+          const anchorY = curMeta.part === 'upper' ? hit.y - 1 : hit.y;
+          if (engine.world.getBlock(hit.x, anchorY, hit.z) !== BlockType.ARMOR_STAND) return;
+          const anchorMeta: DecorStateData = engine.world.getDecorMeta(hit.x, anchorY, hit.z) ?? {
+            part: 'lower',
+            facing: curMeta.facing ?? 0,
+          };
+          const armorArr: (string | null)[] = Array.isArray(anchorMeta.armor)
+            ? [...anchorMeta.armor.slice(0, 4)]
+            : [null, null, null, null];
+          while (armorArr.length < 4) armorArr.push(null);
+
+          const equipIdx = held ? getArmorStandSlot(held.id) : -1;
+          if (held && equipIdx >= 0) {
+            const prevEquipped = armorArr[equipIdx];
+            armorArr[equipIdx] = held.id;
+            engine.world.setDecorMeta(hit.x, anchorY, hit.z, { ...anchorMeta, part: 'lower', armor: armorArr }, true);
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => {
+                let next = [...prev];
+                const slot = next[selectedHotbarIndex];
+                if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+                if (prevEquipped) next = addItemToInventoryList(next, prevEquipped as ItemId, 1);
+                return next;
+              });
+            }
+            soundsRef.current.playPop();
+            return;
+          }
+          const popIdx = armorArr.findIndex((a) => Boolean(a));
+          if (popIdx >= 0) {
+            const popped = armorArr[popIdx]!;
+            armorArr[popIdx] = null;
+            engine.world.setDecorMeta(hit.x, anchorY, hit.z, { ...anchorMeta, part: 'lower', armor: armorArr }, true);
+            if (gameMode !== 'creative') {
+              updateInventorySync((prev) => addItemToInventoryList(prev, popped as ItemId, 1));
+            }
+            soundsRef.current.playPop();
+          }
+          return;
+        }
       }
     }
 
@@ -3085,6 +3725,100 @@ export default function App() {
       return;
     }
 
+    // Hoe Tilling: Grass or Dirt with Air above -> Farmland
+    if (held && isHoeItem(held.id) && hit.hit) {
+      if ((hit.block === BlockType.GRASS || hit.block === BlockType.DIRT) && hit.y > 0 && hit.y < 126) {
+        const above = engine.world.getBlock(hit.x, hit.y + 1, hit.z);
+        if (above === BlockType.AIR) {
+          engine.hand.swing();
+          soundsRef.current.playDig('grass');
+          engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 1.0, hit.z + 0.5, '#78350f', 7);
+          if (sessionMode === 'multiplayer') {
+            if (
+              localInvDirtyRef.current ||
+              JSON.stringify(stateRefs.current.inventory) !== lastSentInvJsonRef.current
+            ) {
+              flushPlayerStateImmediate();
+            }
+            networkClientRef.current?.sendFarmTill(
+              hit.x,
+              hit.y,
+              hit.z,
+              selectedHotbarIndex,
+              localInvSeqRef.current
+            );
+            return;
+          }
+          const hydrated = engine.world.isFarmlandHydrated(hit.x, hit.y, hit.z, gameSettings.weather);
+          const farmType = hydrated ? BlockType.FARMLAND_WET : BlockType.FARMLAND;
+          engine.world.setBlock(hit.x, hit.y, hit.z, farmType);
+          engine.world.rebuildDirtyChunks(4, 5.0);
+          pushUndo([{ x: hit.x, y: hit.y, z: hit.z, oldType: hit.block, newType: farmType }]);
+          if (gameMode !== 'creative') {
+            updateInventorySync((prev) => {
+              const next = cloneInventoryStacks(prev);
+              const cur = next[selectedHotbarIndex];
+              if (cur && cur.id === held.id) {
+                const maxDur = cur.maxDurability ?? ITEM_MAX_DURABILITY[held.id] ?? 60;
+                const nextDur = (cur.durability ?? maxDur) - 1;
+                if (nextDur <= 0) next[selectedHotbarIndex] = null;
+                else cur.durability = nextDur;
+              }
+              return next;
+            });
+          }
+          return;
+        }
+      }
+    }
+
+    // Crop Planting: Wheat Seeds, Carrot, Potato onto Farmland (checked before eating so aiming at farmland plants!)
+    const cropToPlant = held ? SEED_TO_CROP[held.id] : undefined;
+    if (held && cropToPlant !== undefined && hit.hit) {
+      const targetingTopOfFarmland = isFarmlandBlock(hit.block) && hit.normal[1] === 1;
+      const plantX = targetingTopOfFarmland ? hit.x : hit.x + hit.normal[0];
+      const plantY = targetingTopOfFarmland ? hit.y + 1 : hit.y + hit.normal[1];
+      const plantZ = targetingTopOfFarmland ? hit.z : hit.z + hit.normal[2];
+      if (plantY > 1 && plantY < 127) {
+        const atPos = engine.world.getBlock(plantX, plantY, plantZ);
+        const belowPos = engine.world.getBlock(plantX, plantY - 1, plantZ);
+        if (atPos === BlockType.AIR && isFarmlandBlock(belowPos)) {
+          engine.hand.swing();
+          soundsRef.current.playBlockPlace('grass');
+          engine.entities.spawnParticleBurst(plantX + 0.5, plantY + 0.25, plantZ + 0.5, '#84cc16', 6);
+          if (sessionMode === 'multiplayer') {
+            if (
+              localInvDirtyRef.current ||
+              JSON.stringify(stateRefs.current.inventory) !== lastSentInvJsonRef.current
+            ) {
+              flushPlayerStateImmediate();
+            }
+            networkClientRef.current?.sendFarmPlant(
+              plantX,
+              plantY,
+              plantZ,
+              selectedHotbarIndex,
+              held.id,
+              localInvSeqRef.current
+            );
+            return;
+          }
+          engine.world.setBlock(plantX, plantY, plantZ, cropToPlant);
+          engine.world.rebuildDirtyChunks(4, 5.0);
+          pushUndo([{ x: plantX, y: plantY, z: plantZ, oldType: BlockType.AIR, newType: cropToPlant }]);
+          if (gameMode !== 'creative') {
+            updateInventorySync((prev) => {
+              const next = [...prev];
+              const slot = next[selectedHotbarIndex];
+              if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+              return next;
+            });
+          }
+          return;
+        }
+      }
+    }
+
     // Food Consumption
     if (held && FOOD_RESTORE[held.id] && (playerStats.hunger < 20 || held.id === 'golden_apple')) {
       soundsRef.current.playEat();
@@ -3171,7 +3905,7 @@ export default function App() {
       }
     }
 
-    // Block / Multi-Brush Placement
+    // Block / Decor / Shaped / Multi-Brush Placement
     if (hit.hit && held) {
       const blockType = ITEM_TO_BLOCK[held.id];
       if (!blockType) return;
@@ -3179,6 +3913,44 @@ export default function App() {
       if (sessionMode === 'multiplayer' && playerRole !== 'admin' && (buildConfig.brushMode !== 'single' || buildConfig.symmetry !== 'none')) {
         showToast('WorldEdit brushes & symmetry are Admin-only in Global World');
         return;
+      }
+
+      // Double-slab stacking on clicked matching half-slab
+      if (buildConfig.brushMode === 'single' && buildConfig.symmetry === 'none' && isSlabBlock(blockType) && hit.block === blockType) {
+        const hitMeta = engine.world.getDecorMeta(hit.x, hit.y, hit.z);
+        if (hitMeta?.half !== 'double') {
+          engine.hand.swing();
+          soundsRef.current.playDecorPlace();
+          if (sessionMode === 'multiplayer') {
+            if (
+              localInvDirtyRef.current ||
+              JSON.stringify(stateRefs.current.inventory) !== lastSentInvJsonRef.current
+            ) {
+              flushPlayerStateImmediate();
+            }
+            networkClientRef.current?.sendDecorPlace({
+              x: hit.x,
+              y: hit.y,
+              z: hit.z,
+              type: blockType,
+              half: 'double',
+              slotIndex: selectedHotbarIndex,
+              clientInvSeq: localInvSeqRef.current,
+            });
+            return;
+          }
+          engine.world.setDecorMeta(hit.x, hit.y, hit.z, { half: 'double' }, true);
+          engine.world.rebuildDirtyChunks(4, 5.0);
+          if (gameMode !== 'creative') {
+            updateInventorySync((prev) => {
+              const next = [...prev];
+              const slot = next[selectedHotbarIndex];
+              if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+              return next;
+            });
+          }
+          return;
+        }
       }
 
       const placeX = hit.x + hit.normal[0];
@@ -3190,6 +3962,7 @@ export default function App() {
         const py = engine.playerPos.y;
         const pz = engine.playerPos.z;
         const intersectsPlayer =
+          BLOCK_DEFS[blockType]?.isSolid &&
           placeX + 1 > px - 0.3 &&
           placeX < px + 0.3 &&
           placeZ + 1 > pz - 0.3 &&
@@ -3197,6 +3970,163 @@ export default function App() {
           placeY + 1 > py &&
           placeY < py + 1.8;
         if (intersectsPlayer) return;
+      }
+
+      // Oriented Decor & Shaped Block placement
+      if (
+        buildConfig.brushMode === 'single' &&
+        buildConfig.symmetry === 'none' &&
+        (isCustomDecorRendered(blockType) || isChunkShapedBlock(blockType))
+      ) {
+        if (placeY <= 0 || placeY >= 127) return;
+        const playerFacing = yawToCardinalFacing(engine.cameraYaw);
+        const isWallMountBlock = blockType === BlockType.PAINTING || blockType === BlockType.ITEM_FRAME;
+        const isWallBanner =
+          isBannerBlock(blockType) && hit.normal[1] === 0 && (hit.normal[0] !== 0 || hit.normal[2] !== 0);
+        const facing =
+          isWallMountBlock || isWallBanner
+            ? wallNormalToFacing(hit.normal, engine.cameraYaw)
+            : playerFacing;
+        const isTopHalf = hit.normal[1] === -1 || (hit.normal[1] !== 1 && hit.point[1] - hit.y >= 0.5);
+        const half: 'bottom' | 'top' = isTopHalf ? 'top' : 'bottom';
+        const aboveBlock = placeY + 1 < 128 ? engine.world.getBlock(placeX, placeY + 1, placeZ) : BlockType.AIR;
+        const belowBlock = placeY > 0 ? engine.world.getBlock(placeX, placeY - 1, placeZ) : BlockType.STONE;
+        const canHang = Boolean(BLOCK_DEFS[aboveBlock]?.isSolid) || aboveBlock === BlockType.CHAIN;
+        const hanging =
+          isLanternBlock(blockType) &&
+          canHang &&
+          (hit.normal[1] === -1 || !BLOCK_DEFS[belowBlock]?.isSolid);
+
+        if (sessionMode === 'multiplayer') {
+          if (
+            localInvDirtyRef.current ||
+            JSON.stringify(stateRefs.current.inventory) !== lastSentInvJsonRef.current
+          ) {
+            flushPlayerStateImmediate();
+          }
+          networkClientRef.current?.sendDecorPlace({
+            x: placeX,
+            y: placeY,
+            z: placeZ,
+            type: blockType,
+            facing,
+            half,
+            hanging,
+            wallMounted: isWallMountBlock || isWallBanner,
+            slotIndex: selectedHotbarIndex,
+            clientInvSeq: localInvSeqRef.current,
+          });
+          engine.hand.swing();
+          soundsRef.current.playDecorPlace();
+          return;
+        }
+
+        // Singleplayer oriented decor placement
+        const curAt = engine.world.getBlock(placeX, placeY, placeZ);
+        if (curAt !== BlockType.AIR && curAt !== BlockType.WATER) return;
+        const dVec = facingToDelta(facing);
+        const toPlace: { x: number; y: number; z: number; type: BlockType; meta: DecorStateData }[] = [];
+
+        if (isDoorBlock(blockType)) {
+          if (placeY + 1 >= 128 || engine.world.getBlock(placeX, placeY + 1, placeZ) !== BlockType.AIR) return;
+          const lDir = getLeftNeighborDelta(facing);
+          const lb = engine.world.getBlock(placeX + lDir.dx, placeY, placeZ + lDir.dz);
+          const lm = engine.world.getDecorMeta(placeX + lDir.dx, placeY, placeZ + lDir.dz);
+          const rb = engine.world.getBlock(placeX - lDir.dx, placeY, placeZ - lDir.dz);
+          const rm = engine.world.getDecorMeta(placeX - lDir.dx, placeY, placeZ - lDir.dz);
+          let hinge: 'left' | 'right' = 'left';
+          if (lb === blockType && lm?.facing === facing && lm?.hinge !== 'right') hinge = 'right';
+          else if (rb === blockType && rm?.facing === facing && rm?.hinge === 'right') hinge = 'left';
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, open: false, part: 'lower', hinge } });
+          toPlace.push({ x: placeX, y: placeY + 1, z: placeZ, type: blockType, meta: { facing, open: false, part: 'upper', hinge } });
+        } else if (isBedBlock(blockType)) {
+          const hx = placeX + dVec.dx;
+          const hz = placeZ + dVec.dz;
+          const hCur = engine.world.getBlock(hx, placeY, hz);
+          if (hCur !== BlockType.AIR && hCur !== BlockType.WATER) {
+            showToast('Not enough space for bed (requires 2 blocks)');
+            return;
+          }
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, part: 'foot' } });
+          toPlace.push({ x: hx, y: placeY, z: hz, type: blockType, meta: { facing, part: 'head' } });
+        } else if (blockType === BlockType.ARMOR_STAND) {
+          if (placeY + 1 >= 128 || engine.world.getBlock(placeX, placeY + 1, placeZ) !== BlockType.AIR) {
+            showToast('Armor stand requires 2 blocks of vertical space');
+            return;
+          }
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, part: 'lower', armor: [null, null, null, null] } });
+          toPlace.push({ x: placeX, y: placeY + 1, z: placeZ, type: blockType, meta: { facing, part: 'upper' } });
+        } else if (blockType === BlockType.PAINTING) {
+          const wb = engine.world.getBlock(placeX + dVec.dx, placeY, placeZ + dVec.dz);
+          if (!BLOCK_DEFS[wb]?.isSolid) {
+            showToast('Paintings must be placed on a solid wall');
+            return;
+          }
+          const artSpecs = [
+            { artId: 0, w: 1, h: 1 },
+            { artId: 1, w: 1, h: 1 },
+            { artId: 2, w: 2, h: 1 },
+            { artId: 3, w: 2, h: 1 },
+            { artId: 4, w: 2, h: 2 },
+            { artId: 5, w: 2, h: 2 },
+            { artId: 6, w: 4, h: 2 },
+            { artId: 7, w: 2, h: 2 },
+          ];
+          const chosen = artSpecs[Math.floor(Math.random() * artSpecs.length)];
+          toPlace.push({
+            x: placeX,
+            y: placeY,
+            z: placeZ,
+            type: blockType,
+            meta: { facing, wallMounted: true, artId: chosen.artId, artW: chosen.w, artH: chosen.h },
+          });
+        } else if (blockType === BlockType.ITEM_FRAME) {
+          const wb = engine.world.getBlock(placeX + dVec.dx, placeY, placeZ + dVec.dz);
+          if (!BLOCK_DEFS[wb]?.isSolid) {
+            showToast('Item Frames must be placed against a solid wall');
+            return;
+          }
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, wallMounted: true, itemId: null, rotation: 0 } });
+        } else if (isBannerBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, wallMounted: isWallBanner } });
+        } else if (isTrapdoorBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, half, open: false } });
+        } else if (isFenceGateBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, open: false } });
+        } else if (isSlabBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { half } });
+        } else if (isStairBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing, half } });
+        } else if (isLanternBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { hanging } });
+        } else if (isCandleBlock(blockType)) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { candles: 1, lit: true } });
+        } else if (blockType === BlockType.FLOWER_POT) {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { pottedItem: null } });
+        } else {
+          toPlace.push({ x: placeX, y: placeY, z: placeZ, type: blockType, meta: { facing } });
+        }
+
+        const spChanges: BlockChange[] = [];
+        for (const p of toPlace) {
+          const prevT = engine.world.getBlock(p.x, p.y, p.z);
+          engine.world.setBlock(p.x, p.y, p.z, p.type);
+          engine.world.setDecorMeta(p.x, p.y, p.z, p.meta, true);
+          spChanges.push({ x: p.x, y: p.y, z: p.z, oldType: prevT, newType: p.type });
+        }
+        engine.world.rebuildDirtyChunks(4, 5.0);
+        pushUndo(spChanges);
+        engine.hand.swing();
+        soundsRef.current.playDecorPlace();
+        if (gameMode !== 'creative') {
+          updateInventorySync((prev) => {
+            const next = [...prev];
+            const slot = next[selectedHotbarIndex];
+            if (slot) next[selectedHotbarIndex] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+            return next;
+          });
+        }
+        return;
       }
 
       const changes = WorldBuilder.applyBrush(
@@ -3213,6 +4143,12 @@ export default function App() {
         gameMode === 'creative'
       );
       if (changes.length > 0) {
+        if (sessionMode !== 'multiplayer') {
+          engine.world.onBlocksChangedForFarming(
+            changes.map((c) => ({ x: c.x, y: c.y, z: c.z, type: c.newType }))
+          );
+          engine.world.rebuildDirtyChunks(4, 5.0);
+        }
         pushUndo(changes);
         if (sessionMode === 'multiplayer') {
           if (changes.length === 1 && buildConfig.brushMode === 'single' && buildConfig.symmetry === 'none') {
@@ -3465,8 +4401,58 @@ export default function App() {
           }
           if (reason) showToast(reason);
         },
-        onChunkMods: (blocks) => {
-          engineRef.current?.world.applyNetworkBlocks(blocks, true);
+        onChunkMods: (blocks, decor) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          if (decor && decor.length > 0) {
+            eng.world.importDecorRecords(decor);
+          }
+          if (blocks.length > 0) {
+            eng.world.applyNetworkBlocks(blocks, true);
+          } else if (decor && decor.length > 0) {
+            eng.world.rebuildDirtyChunks(12, 12);
+          }
+        },
+        onDecorSync: (payload) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.world.setDecorMeta(payload.x, payload.y, payload.z, payload.meta, true);
+          if (isChunkShapedBlock(payload.type)) {
+            eng.world.rebuildDirtyChunks(4, 5.0);
+          }
+        },
+        onSleepVote: (state) => {
+          setSleepVoteState(state);
+        },
+        onRespawnPointUpdated: (rp) => {
+          setRespawnPoint(rp);
+        },
+        onBellRing: (x, y, z) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.world.decorRenderer.triggerBellRing(x, y, z);
+          const dist = Math.hypot(x + 0.5 - eng.playerPos.x, y + 0.5 - eng.playerPos.y, z + 0.5 - eng.playerPos.z);
+          if (dist <= 32) {
+            soundsRef.current.playBell();
+          }
+        },
+        onLocalPostureSync: (sitting, sleeping, px, py, pz) => {
+          const prevSitting = stateRefs.current.isSitting;
+          const prevSleeping = stateRefs.current.isSleeping;
+          if (sitting !== prevSitting) {
+            setIsSitting(sitting);
+            if (!sitting) activeSeatCoordRef.current = null;
+          }
+          if (sleeping !== prevSleeping) {
+            setIsSleeping(sleeping);
+            if (!sleeping) activeBedCoordRef.current = null;
+          }
+          const eng = engineRef.current;
+          if (eng && ((sitting && !prevSitting) || (sleeping && !prevSleeping))) {
+            eng.playerPos.set(px, py, pz);
+            eng.playerVel.set(0, 0, 0);
+            scratchRef.current.fallPeakY = py;
+          }
         },
         onTntPrimed: (p) => {
           const eng = engineRef.current;
@@ -3582,6 +4568,10 @@ export default function App() {
             spawnProtectedUntilRef.current = 0;
             lastSpawnProtSecRef.current = 0;
             setSpawnProtectionSec(0);
+            setIsSitting(false);
+            setIsSleeping(false);
+            activeSeatCoordRef.current = null;
+            activeBedCoordRef.current = null;
             setPvpDeaths(p.victimDeaths);
             setPvpDeathInfo({ killerName: p.killerName, weaponName: p.weaponName });
             setPlayerStats((prev) => ({ ...prev, health: 0 }));
@@ -3684,11 +4674,13 @@ export default function App() {
         },
         onContainerState: (container) => {
           const key = `${container.x},${container.y},${container.z}`;
-          if (container.kind === 'chest') {
-            const slots: (ItemStack | null)[] = new Array(27).fill(null);
-            for (let i = 0; i < 27; i++) {
+          if (container.kind === 'chest' || container.kind === 'cabinet' || container.kind === 'shelf') {
+            const slotCount = container.kind === 'shelf' ? 9 : 27;
+            const slots: (ItemStack | null)[] = new Array(slotCount).fill(null);
+            for (let i = 0; i < slotCount; i++) {
               slots[i] = container.slots[i] ?? null;
             }
+            setActiveContainerKind(container.kind);
             setChestMap((prev) => ({ ...prev, [key]: slots }));
           } else if (container.kind === 'furnace') {
             setServerFurnaceContainer(container);
@@ -3859,6 +4851,12 @@ export default function App() {
           setIsRespawningMp(false);
           setActiveContainerCoord(null);
           setServerFurnaceContainer(null);
+          setIsSitting(false);
+          setIsSleeping(false);
+          activeSeatCoordRef.current = null;
+          activeBedCoordRef.current = null;
+          if (welcome.sleepVote) setSleepVoteState(welcome.sleepVote);
+          if (welcome.respawnPoint !== undefined) setRespawnPoint(welcome.respawnPoint ?? null);
           pickupSyncOutcomeQueueRef.current = [];
           lastPvpDamagedAtRef.current = 0;
           if (stateRefs.current.activeModal === 'chest' || stateRefs.current.activeModal === 'furnace') {
@@ -4005,6 +5003,12 @@ export default function App() {
       setRedoStack([]);
       setActiveContainerCoord(null);
       setServerFurnaceContainer(null);
+      setIsSitting(false);
+      setIsSleeping(false);
+      activeSeatCoordRef.current = null;
+      activeBedCoordRef.current = null;
+      setSleepVoteState(welcome.sleepVote ?? null);
+      setRespawnPoint(welcome.respawnPoint ?? null);
 
       // Starter survival kit (or restored server inventory)
       let nextInv: (ItemStack | null)[] | null = null;
@@ -4211,6 +5215,9 @@ export default function App() {
     setIsChatOpen(false);
     setIsPlayersOpen(false);
     setUnreadChatCount(0);
+    standUpRef.current();
+    setSleepVoteState(null);
+    setRespawnPoint(null);
 
     setGameMode(mode);
     setIsFlying(mode === 'creative' || mode === 'spectator');
@@ -4856,14 +5863,18 @@ export default function App() {
         }}
       />
 
-      {/* Chest Modal */}
+      {/* Chest / Cabinet / Shelf Modal */}
       {activeModal === 'chest' && (
         <ChestModal
           isOpen={true}
+          kind={activeContainerKind}
           onClose={closeModalToGame}
           inventory={inventory}
           onUpdateInventory={updateInventorySync}
-          chestSlots={chestMap[activeChestKey] || new Array(27).fill(null)}
+          chestSlots={
+            chestMap[activeChestKey] ||
+            new Array(activeContainerKind === 'shelf' ? 9 : 27).fill(null)
+          }
           onUpdateChestSlots={(slots) => {
             if (sessionMode === 'singleplayer') {
               setChestMap((prev) => ({ ...prev, [activeChestKey]: slots }));
@@ -5034,6 +6045,41 @@ export default function App() {
         />
       )}
 
+      {/* Sleeping Bed Overlay */}
+      {gameState === 'playing' && isSleeping && (
+        <div className="fixed inset-0 z-40 bg-indigo-950/55 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-white pointer-events-auto">
+          <div className="bg-stone-950/90 border border-indigo-400/50 rounded-lg px-6 py-5 max-w-sm w-full text-center shadow-2xl space-y-3">
+            <h2 className="text-lg font-bold tracking-wider uppercase text-indigo-200">
+              Sleeping in Bed
+            </h2>
+            {sessionMode === 'multiplayer' && sleepVoteState ? (
+              <div className="space-y-1">
+                <p className="text-xs text-stone-300">
+                  {sleepVoteState.sleepingCount} / {sleepVoteState.requiredCount} players sleeping ({sleepVoteState.percentage}% required to skip night)
+                </p>
+                {sleepVoteState.sleepers.length > 0 && (
+                  <p className="text-[11px] text-indigo-300">
+                    Sleepers: {sleepVoteState.sleepers.join(', ')}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-stone-300">Passing the night until dawn...</p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                standUpFromSeatOrBed();
+                tryLockPointer();
+              }}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 border border-indigo-300/60 rounded text-xs font-bold uppercase tracking-wider cursor-pointer"
+            >
+              Leave Bed
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Death Screen */}
       {gameState === 'dead' && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-md p-4 text-white text-center">
@@ -5073,7 +6119,49 @@ export default function App() {
                     tryLockPointer();
                   }
                 } else {
-                  handleStartGame(gameMode, engineRef.current?.world.seed || 42817);
+                  const eng = engineRef.current;
+                  if (eng && respawnPoint) {
+                    let spawnedAtBed = false;
+                    if (isBedBlock(eng.world.getBlock(respawnPoint.bedX, respawnPoint.bedY, respawnPoint.bedZ))) {
+                      const offsets: [number, number, number][] = [
+                        [0, 1, 0],
+                        [1, 0, 0],
+                        [-1, 0, 0],
+                        [0, 0, 1],
+                        [0, 0, -1],
+                        [1, 0, 1],
+                        [-1, 0, -1],
+                      ];
+                      for (const [ox, oy, oz] of offsets) {
+                        const cx = respawnPoint.bedX + ox;
+                        const cy = respawnPoint.bedY + oy;
+                        const cz = respawnPoint.bedZ + oz;
+                        const feet = eng.world.getBlock(cx, cy, cz);
+                        const head = eng.world.getBlock(cx, cy + 1, cz);
+                        const below = eng.world.getBlock(cx, cy - 1, cz);
+                        if (!BLOCK_DEFS[feet]?.isSolid && !BLOCK_DEFS[head]?.isSolid && below !== BlockType.LAVA && (BLOCK_DEFS[below]?.isSolid || oy === 1)) {
+                          eng.playerPos.set(cx + 0.5, cy + 0.1, cz + 0.5);
+                          eng.playerVel.set(0, 0, 0);
+                          scratchRef.current.fallPeakY = cy + 0.1;
+                          spawnedAtBed = true;
+                          break;
+                        }
+                      }
+                    }
+                    if (!spawnedAtBed) {
+                      setRespawnPoint(null);
+                      const safe = eng.world.findSafeDryLandSpawn(0, 0);
+                      eng.playerPos.set(safe.x + 0.5, safe.y + 1.6, safe.z + 0.5);
+                      eng.playerVel.set(0, 0, 0);
+                      scratchRef.current.fallPeakY = safe.y + 1.6;
+                      showToast('Your home bed was missing or obstructed; respawning at world spawn.');
+                    }
+                    setPlayerStats((p) => ({ ...p, health: p.maxHealth, hunger: p.maxHunger, oxygen: p.maxOxygen }));
+                    setGameState('playing');
+                    tryLockPointer();
+                  } else {
+                    handleStartGame(gameMode, eng?.world.seed || 42817);
+                  }
                 }
               }}
               className="w-full py-3 bg-red-700 hover:bg-red-600 disabled:opacity-60 border-2 border-red-400 rounded font-bold uppercase tracking-wider text-sm cursor-pointer"

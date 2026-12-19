@@ -192,6 +192,8 @@ export class PlayerModel {
   private remoteBlocking = false;
   private remoteOverdrive = false;
   private remoteSwimming = false;
+  private remoteSitting = false;
+  private remoteSleeping = false;
   private remoteArmor = false;
   private remoteHelmet = false;
   private remoteDead = false;
@@ -341,6 +343,7 @@ export class PlayerModel {
       clean.includes('pickaxe') ||
       clean.includes('axe') ||
       clean.includes('shovel') ||
+      clean.includes('hoe') ||
       clean === 'lightning_trident' ||
       clean === 'fire_staff' ||
       clean === 'grappling_hook'
@@ -364,12 +367,12 @@ export class PlayerModel {
       this.heldItemGroup.add(handle);
 
       const headGeom =
-        clean.includes('pickaxe') || clean === 'lightning_trident'
-          ? new THREE.BoxGeometry(0.32, 0.08, 0.08)
+        clean.includes('pickaxe') || clean === 'lightning_trident' || clean.includes('hoe')
+          ? new THREE.BoxGeometry(clean.includes('hoe') ? 0.22 : 0.32, 0.08, 0.08)
           : new THREE.BoxGeometry(0.1, 0.48, 0.08);
       const blade = new THREE.Mesh(headGeom, mat);
       blade.rotation.x = Math.PI * 0.28;
-      blade.position.set(0, 0.14, 0.28);
+      blade.position.set(clean.includes('hoe') ? 0.07 : 0, 0.14, 0.28);
       this.heldItemGroup.add(blade);
       return;
     }
@@ -514,6 +517,8 @@ export class PlayerModel {
     this.remoteBlocking = Boolean(remote.isBlocking);
     this.remoteOverdrive = Boolean(remote.isOverdrive);
     this.remoteSwimming = Boolean(remote.isSwimming);
+    this.remoteSitting = Boolean(remote.isSitting);
+    this.remoteSleeping = Boolean(remote.isSleeping);
     this.remoteArmor = remote.hasArmor;
     this.remoteHelmet = remote.hasHelmet;
     this.setHeldItemMesh(remote.heldItem);
@@ -599,7 +604,9 @@ export class PlayerModel {
       nowMs,
       this.remoteSprinting,
       this.remoteBlocking,
-      this.remoteSwimming
+      this.remoteSwimming,
+      this.remoteSitting,
+      this.remoteSleeping
     );
   }
 
@@ -616,7 +623,9 @@ export class PlayerModel {
     visible: boolean,
     isBlocking = false,
     isSprinting = false,
-    isSwimming = false
+    isSwimming = false,
+    isSitting = false,
+    isSleeping = false
   ) {
     this.setHeldItemMesh(heldItem || '');
     this.applyPose(
@@ -633,7 +642,9 @@ export class PlayerModel {
       performance.now(),
       isSprinting,
       isBlocking,
-      isSwimming
+      isSwimming,
+      isSitting,
+      isSleeping
     );
   }
 
@@ -651,7 +662,9 @@ export class PlayerModel {
     nowMs: number,
     isSprinting = false,
     isBlocking = false,
-    isSwimming = false
+    isSwimming = false,
+    isSitting = false,
+    isSleeping = false
   ): void {
     this.group.visible = visible;
     if (!visible) return;
@@ -661,8 +674,32 @@ export class PlayerModel {
 
     this.group.position.copy(pos);
     this.group.rotation.y = yaw + Math.PI;
-    this.head.rotation.x = pitch;
-    this.group.rotation.x = isSwimming ? 0.55 : isSprinting && isMoving ? 0.12 : 0;
+    this.head.rotation.x = isSleeping ? 0 : pitch;
+    this.group.rotation.x = isSleeping
+      ? -Math.PI * 0.5
+      : isSwimming
+      ? 0.55
+      : isSprinting && isMoving
+      ? 0.12
+      : 0;
+
+    if (isSleeping) {
+      this.group.position.y = pos.y + 0.34;
+      this.leftArm.rotation.x = 0;
+      this.rightArm.rotation.x = 0;
+      this.leftLeg.rotation.x = 0;
+      this.rightLeg.rotation.x = 0;
+      return;
+    }
+
+    if (isSitting) {
+      this.group.position.y = pos.y - 0.36;
+      this.leftLeg.rotation.x = -Math.PI * 0.44;
+      this.rightLeg.rotation.x = -Math.PI * 0.44;
+      this.leftArm.rotation.x = -0.22;
+      this.rightArm.rotation.x = isMining ? -Math.sin(nowMs * 0.024) * 0.9 - 0.55 : -0.22;
+      return;
+    }
 
     if (isMoving) {
       const rate = isSprinting ? 11.5 : 7.2;

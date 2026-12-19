@@ -8,7 +8,11 @@
     "build": "vite build",
     "build:docs": "vite build --base=./ --outDir=docs",
     "lint": "NODE_OPTIONS='--max-old-space-size=4096' tsc --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "start": "node index.js",
+    "server:install": "npm --prefix server ci --include=dev",
+    "server:build": "npm --prefix server run build",
+    "server:start": "npm --prefix server start"
   },
   "dependencies": {
     "@colyseus/sdk": "^0.18.10",

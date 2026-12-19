@@ -6,7 +6,23 @@
 import * as THREE from 'three';
 import { BlockType } from './types';
 import { VoxelWorld } from './world';
-import { BLOCK_DEFS } from './constants';
+import {
+  BLOCK_DEFS,
+  isBannerBlock,
+  isBedBlock,
+  isCabinetBlock,
+  isCarpetBlock,
+  isChairBlock,
+  isDoorBlock,
+  isFenceBlock,
+  isFenceGateBlock,
+  isPaneBlock,
+  isSlabBlock,
+  isStairBlock,
+  isTableBlock,
+  isTrapdoorBlock,
+  isWallBlock,
+} from './constants';
 
 export interface AABB {
   minX: number;
@@ -33,6 +49,10 @@ export interface MoveResult {
   touchingHoneyWall: boolean;
   groundMaterial: string;
   impactVy: number;
+  underBlock: BlockType;
+  underX: number;
+  underY: number;
+  underZ: number;
 }
 
 const EPS = 0.0005;
@@ -52,63 +72,58 @@ const SCRATCH_STEP_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, ma
 const SCRATCH_PROBE_BOX: AABB = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
 
 export function getBlockMaterialName(block: BlockType): string {
-  switch (block) {
-    case BlockType.WATER:
-      return 'water';
-    case BlockType.SAND:
-    case BlockType.SANDSTONE:
-    case BlockType.RED_SANDSTONE:
-      return 'sand';
-    case BlockType.GRAVEL:
-    case BlockType.CLAY:
-      return 'gravel';
-    case BlockType.SNOW:
-      return 'snow';
-    case BlockType.ICE:
-      return 'ice';
-    case BlockType.SLIME_BLOCK:
-      return 'slime';
-    case BlockType.HONEY_BLOCK:
-      return 'honey';
-    case BlockType.GLASS:
-    case BlockType.STAINED_GLASS_CYAN:
-    case BlockType.STAINED_GLASS_RED:
-    case BlockType.STAINED_GLASS_WHITE:
-    case BlockType.SEA_LANTERN:
-    case BlockType.GLOWSTONE:
-      return 'glass';
-    case BlockType.OAK_WOOD:
-    case BlockType.OAK_LOG:
-    case BlockType.OAK_PLANKS:
-    case BlockType.CRAFTING_TABLE:
-    case BlockType.CHEST:
-    case BlockType.BOOKSHELF:
-      return 'wood';
-    case BlockType.STONE:
-    case BlockType.COBBLESTONE:
-    case BlockType.MOSSY_COBBLESTONE:
-    case BlockType.BEDROCK:
-    case BlockType.OBSIDIAN:
-    case BlockType.STONE_BRICKS:
-    case BlockType.CRACKED_STONE_BRICKS:
-    case BlockType.SMOOTH_STONE:
-    case BlockType.IRON_BLOCK:
-    case BlockType.GOLD_BLOCK:
-    case BlockType.DIAMOND_BLOCK:
-    case BlockType.EMERALD_BLOCK:
-    case BlockType.QUARTZ_BLOCK:
-    case BlockType.FURNACE:
-    case BlockType.BRICKS:
-    case BlockType.COAL_ORE:
-    case BlockType.IRON_ORE:
-    case BlockType.GOLD_ORE:
-    case BlockType.DIAMOND_ORE:
-    case BlockType.REDSTONE_ORE:
-    case BlockType.NETHERRACK:
-      return 'stone';
-    default:
-      return 'grass';
+  const def = BLOCK_DEFS[block];
+  if (block === BlockType.WATER) return 'water';
+  if (block === BlockType.SAND || block === BlockType.SANDSTONE || block === BlockType.RED_SANDSTONE) return 'sand';
+  if (block === BlockType.GRAVEL || block === BlockType.CLAY) return 'gravel';
+  if (block === BlockType.SNOW) return 'snow';
+  if (block === BlockType.ICE) return 'ice';
+  if (block === BlockType.SLIME_BLOCK) return 'slime';
+  if (block === BlockType.HONEY_BLOCK) return 'honey';
+  if (
+    block === BlockType.GLASS ||
+    block === BlockType.STAINED_GLASS_CYAN ||
+    block === BlockType.STAINED_GLASS_RED ||
+    block === BlockType.STAINED_GLASS_WHITE ||
+    block === BlockType.SEA_LANTERN ||
+    block === BlockType.GLOWSTONE ||
+    isPaneBlock(block)
+  ) {
+    return 'glass';
   }
+  if (
+    block === BlockType.OAK_WOOD ||
+    block === BlockType.OAK_LOG ||
+    block === BlockType.OAK_PLANKS ||
+    block === BlockType.CRAFTING_TABLE ||
+    block === BlockType.CHEST ||
+    block === BlockType.BOOKSHELF ||
+    (block >= BlockType.SPRUCE_PLANKS && block <= BlockType.CHERRY_LOG) ||
+    isDoorBlock(block) ||
+    isTrapdoorBlock(block) ||
+    isFenceBlock(block) ||
+    isFenceGateBlock(block) ||
+    isTableBlock(block) ||
+    isChairBlock(block) ||
+    isCabinetBlock(block) ||
+    isBedBlock(block) ||
+    isCarpetBlock(block) ||
+    isBannerBlock(block)
+  ) {
+    if (block === BlockType.IRON_DOOR || block === BlockType.IRON_TRAPDOOR || block === BlockType.STONE_TABLE) {
+      return 'stone';
+    }
+    return 'wood';
+  }
+  if (
+    isWallBlock(block) ||
+    isSlabBlock(block) ||
+    isStairBlock(block) ||
+    def?.soundType === 'stone'
+  ) {
+    return def?.soundType === 'wood' ? 'wood' : 'stone';
+  }
+  return 'grass';
 }
 
 export class PhysicsEngine {
@@ -131,17 +146,29 @@ export class PhysicsEngine {
   public static checkCollision(world: VoxelWorld, box: AABB): boolean {
     const minX = Math.floor(box.minX);
     const maxX = Math.floor(box.maxX);
-    const minY = Math.floor(box.minY);
+    const minY = Math.max(0, Math.floor(box.minY - 0.5));
     const maxY = Math.floor(box.maxY);
     const minZ = Math.floor(box.minZ);
     const maxZ = Math.floor(box.maxZ);
 
+    let hit = false;
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] === 1) {
-            return true;
-          }
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] !== 1) continue;
+          world.forEachBlockCollider(x, y, z, (cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ) => {
+            if (
+              cMaxX > box.minX &&
+              cMinX < box.maxX &&
+              cMaxY > box.minY &&
+              cMinY < box.maxY &&
+              cMaxZ > box.minZ &&
+              cMinZ < box.maxZ
+            ) {
+              hit = true;
+            }
+          });
+          if (hit) return true;
         }
       }
     }
@@ -161,7 +188,7 @@ export class PhysicsEngine {
   private static findHighestFloorY(world: VoxelWorld, box: AABB): number {
     const minX = Math.floor(box.minX);
     const maxX = Math.floor(box.maxX);
-    const minY = Math.floor(box.minY);
+    const minY = Math.max(0, Math.floor(box.minY - 0.5));
     const maxY = Math.floor(box.maxY);
     const minZ = Math.floor(box.minZ);
     const maxZ = Math.floor(box.maxZ);
@@ -170,9 +197,19 @@ export class PhysicsEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (this.isSolidBlock(world, x, y, z) && y + 1 > topY) {
-            topY = y + 1;
-          }
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] !== 1) continue;
+          world.forEachBlockCollider(x, y, z, (cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ) => {
+            if (
+              cMaxX > box.minX &&
+              cMinX < box.maxX &&
+              cMaxY > box.minY &&
+              cMinY < box.maxY &&
+              cMaxZ > box.minZ &&
+              cMinZ < box.maxZ
+            ) {
+              if (cMaxY > topY) topY = cMaxY;
+            }
+          });
         }
       }
     }
@@ -182,7 +219,7 @@ export class PhysicsEngine {
   private static findLowestCeilingY(world: VoxelWorld, box: AABB): number {
     const minX = Math.floor(box.minX);
     const maxX = Math.floor(box.maxX);
-    const minY = Math.floor(box.minY);
+    const minY = Math.max(0, Math.floor(box.minY - 0.5));
     const maxY = Math.floor(box.maxY);
     const minZ = Math.floor(box.minZ);
     const maxZ = Math.floor(box.maxZ);
@@ -191,9 +228,19 @@ export class PhysicsEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (this.isSolidBlock(world, x, y, z) && y < botY) {
-            botY = y;
-          }
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] !== 1) continue;
+          world.forEachBlockCollider(x, y, z, (cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ) => {
+            if (
+              cMaxX > box.minX &&
+              cMinX < box.maxX &&
+              cMaxY > box.minY &&
+              cMinY < box.maxY &&
+              cMaxZ > box.minZ &&
+              cMinZ < box.maxZ
+            ) {
+              if (cMinY < botY) botY = cMinY;
+            }
+          });
         }
       }
     }
@@ -203,7 +250,7 @@ export class PhysicsEngine {
   private static findBlockingWallX(world: VoxelWorld, box: AABB, movingPos: boolean): number {
     const minX = Math.floor(box.minX);
     const maxX = Math.floor(box.maxX);
-    const minY = Math.floor(box.minY);
+    const minY = Math.max(0, Math.floor(box.minY - 0.5));
     const maxY = Math.floor(box.maxY);
     const minZ = Math.floor(box.minZ);
     const maxZ = Math.floor(box.maxZ);
@@ -212,10 +259,20 @@ export class PhysicsEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (this.isSolidBlock(world, x, y, z)) {
-            if (movingPos && x < edge) edge = x;
-            if (!movingPos && x + 1 > edge) edge = x + 1;
-          }
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] !== 1) continue;
+          world.forEachBlockCollider(x, y, z, (cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ) => {
+            if (
+              cMaxX > box.minX &&
+              cMinX < box.maxX &&
+              cMaxY > box.minY &&
+              cMinY < box.maxY &&
+              cMaxZ > box.minZ &&
+              cMinZ < box.maxZ
+            ) {
+              if (movingPos && cMinX < edge) edge = cMinX;
+              if (!movingPos && cMaxX > edge) edge = cMaxX;
+            }
+          });
         }
       }
     }
@@ -225,7 +282,7 @@ export class PhysicsEngine {
   private static findBlockingWallZ(world: VoxelWorld, box: AABB, movingPos: boolean): number {
     const minX = Math.floor(box.minX);
     const maxX = Math.floor(box.maxX);
-    const minY = Math.floor(box.minY);
+    const minY = Math.max(0, Math.floor(box.minY - 0.5));
     const maxY = Math.floor(box.maxY);
     const minZ = Math.floor(box.minZ);
     const maxZ = Math.floor(box.maxZ);
@@ -234,10 +291,20 @@ export class PhysicsEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
-          if (this.isSolidBlock(world, x, y, z)) {
-            if (movingPos && z < edge) edge = z;
-            if (!movingPos && z + 1 > edge) edge = z + 1;
-          }
+          if (BLOCK_SOLID_LUT[world.getBlock(x, y, z)] !== 1) continue;
+          world.forEachBlockCollider(x, y, z, (cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ) => {
+            if (
+              cMaxX > box.minX &&
+              cMinX < box.maxX &&
+              cMaxY > box.minY &&
+              cMinY < box.maxY &&
+              cMaxZ > box.minZ &&
+              cMinZ < box.maxZ
+            ) {
+              if (movingPos && cMinZ < edge) edge = cMinZ;
+              if (!movingPos && cMaxZ > edge) edge = cMaxZ;
+            }
+          });
         }
       }
     }
@@ -279,6 +346,10 @@ export class PhysicsEngine {
         touchingHoneyWall: false,
         groundMaterial: 'grass',
         impactVy: 0,
+        underBlock: BlockType.AIR,
+        underX: 0,
+        underY: 0,
+        underZ: 0,
       };
     }
 
@@ -450,7 +521,8 @@ export class PhysicsEngine {
     const feetBlock = world.getBlock(bx, byFeet, bz);
     const waistBlock = world.getBlock(bx, byWaist, bz);
     const headBlock = world.getBlock(bx, byHead, bz);
-    const underBlock = world.getBlock(bx, Math.floor(pos.y - 0.12), bz);
+    const underY = Math.floor(pos.y - 0.12);
+    const underBlock = world.getBlock(bx, underY, bz);
 
     let waterTopY = -Infinity;
     if (headBlock === BlockType.WATER) waterTopY = byHead + 0.9;
@@ -516,6 +588,10 @@ export class PhysicsEngine {
       touchingHoneyWall,
       groundMaterial,
       impactVy,
+      underBlock,
+      underX: bx,
+      underY,
+      underZ: bz,
     };
   }
 }

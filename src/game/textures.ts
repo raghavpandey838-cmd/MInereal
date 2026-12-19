@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { ItemId } from './types';
 
 export const ATLAS_COLS = 8;
-export const ATLAS_ROWS = 8;
+export const ATLAS_ROWS = 32;
 export const TILE_SIZE = 32;
 
 // Deterministic fast spatial hash for repeatable crisp voxel art
@@ -37,6 +37,7 @@ export class TextureManager {
   private static roughnessTexture: THREE.CanvasTexture | null = null;
   private static emissiveTexture: THREE.CanvasTexture | null = null;
   private static iconCache: Map<string, string> = new Map();
+  private static paintingCache: Map<string, THREE.CanvasTexture> = new Map();
 
   // Height, roughness (0..255), and emissive RGB buffers across the full 256x256 atlas
   private static atlasW = ATLAS_COLS * TILE_SIZE;
@@ -311,6 +312,529 @@ export class TextureManager {
     this.paintSolidNoise(5, 7, ['#6e2b2b', '#5b2020', '#823838', '#4f1818'], 0.90);
     this.paintFlower(6, 7, '#ef4444');
     this.paintFlower(7, 7, '#facc15');
+
+    // Row 8 (Farmland & Wheat stages 0..4)
+    this.paintFarmlandTop(0, 8, false);
+    this.paintFarmlandTop(1, 8, true);
+    this.paintFarmlandWetSide(2, 8);
+    for (let s = 0; s < 5; s++) {
+      this.paintWheatStage(3 + s, 8, s);
+    }
+
+    // Row 9 (Wheat stages 5..7, Carrots 0..3, Potatoes 0)
+    this.paintWheatStage(0, 9, 5);
+    this.paintWheatStage(1, 9, 6);
+    this.paintWheatStage(2, 9, 7);
+    for (let s = 0; s < 4; s++) {
+      this.paintCarrotStage(3 + s, 9, s);
+    }
+    this.paintPotatoStage(7, 9, 0);
+
+    // Row 10 (Potatoes 1..3 + Wood Planks 83..87)
+    this.paintPotatoStage(0, 10, 1);
+    this.paintPotatoStage(1, 10, 2);
+    this.paintPotatoStage(2, 10, 3);
+    this.paintColoredPlanks(3, 10, ['#5e4023', '#6b4929', '#4d331b', '#75512e'], '#352210'); // 83 spruce
+    this.paintColoredPlanks(4, 10, ['#cbb584', '#d8c393', '#baa270', '#e1cd9f'], '#8d764d'); // 84 birch
+    this.paintColoredPlanks(5, 10, ['#9f6c4a', '#ad7956', '#8d5d3d', '#b88561'], '#5c3a23'); // 85 jungle
+    this.paintColoredPlanks(6, 10, ['#a85932', '#b8653b', '#934c29', '#c47147'], '#612f17'); // 86 acacia
+    this.paintColoredPlanks(7, 10, ['#3d2817', '#49311d', '#311f11', '#543922'], '#1e1209'); // 87 dark oak
+
+    // Row 11 (88..95)
+    this.paintColoredPlanks(0, 11, ['#723131', '#823939', '#5f2626', '#904242'], '#3e1616'); // 88 mangrove
+    this.paintColoredPlanks(1, 11, ['#d89da6', '#e3aeb6', '#c58993', '#ecc0c7'], '#995c66'); // 89 cherry
+    this.paintColoredLogTop(2, 11, '#2b1c10', '#5e4023'); // 90 spruce log top
+    this.paintColoredLogTop(3, 11, '#d8d5cc', '#cbb584'); // 91 birch log top
+    this.paintColoredLogTop(4, 11, '#544028', '#9f6c4a'); // 92 jungle log top
+    this.paintColoredLogTop(5, 11, '#5b564f', '#a85932'); // 93 acacia log top
+    this.paintColoredLogTop(6, 11, '#23170d', '#3d2817'); // 94 dark oak log top
+    this.paintColoredLogTop(7, 11, '#4f2c27', '#723131'); // 95 mangrove log top
+
+    // Row 12 (96..103)
+    this.paintColoredLogTop(0, 12, '#472830', '#d89da6'); // 96 cherry log top
+    this.paintColoredLogSide(1, 12, ['#2c1c0f', '#382414', '#442d1a', '#1e1209']); // 97 spruce
+    this.paintBirchLogSide(2, 12); // 98 birch
+    this.paintColoredLogSide(3, 12, ['#4b3c21', '#5a4929', '#3d3018', '#685531']); // 99 jungle
+    this.paintColoredLogSide(4, 12, ['#5b564f', '#6b655e', '#4c4741', '#787169']); // 100 acacia
+    this.paintColoredLogSide(5, 12, ['#26190f', '#312114', '#1d120a', '#3b2819']); // 101 dark oak
+    this.paintColoredLogSide(6, 12, ['#4a2824', '#59322d', '#3a1d1a', '#683d37']); // 102 mangrove
+    this.paintColoredLogSide(7, 12, ['#3d232b', '#4e2e38', '#2f1a21', '#d18a98']); // 103 cherry
+
+    // Row 13 (104..111: Architecture, Roofs & Metal)
+    this.paintFlutedPillar(0, 13, '#ede7df', '#d7cfc4', '#ffffff'); // 104 quartz pillar
+    this.paintFlutedPillar(1, 13, '#888d94', '#686c73', '#a6abb3'); // 105 stone pillar
+    this.paintWoodenBeam(2, 13); // 106 wooden beam
+    this.paintRoofTiles(3, 13, '#b84a27', '#96381a', '#cf5c36'); // 107 terracotta roof
+    this.paintRoofTiles(4, 13, '#334155', '#1e293b', '#475569'); // 108 slate roof
+    this.paintSmoothBlock(5, 13, '#868b92', '#a3a8b0', '#63676e', 0.42); // 109 polished andesite
+    this.paintCheckeredTile(6, 13); // 110 checkered tile
+    this.paintChainTile(7, 13); // 111 chain / iron grille
+
+    // Row 14 (112..119: Fabric / Carpet / Bed Swatches)
+    this.paintFabric(0, 14, ['#c82d2d', '#b42323', '#da3b3b']); // 112 red
+    this.paintFabric(1, 14, ['#f1f5f9', '#e2e8f0', '#ffffff']); // 113 white
+    this.paintFabric(2, 14, ['#2563eb', '#1d4ed8', '#3b82f6']); // 114 blue
+    this.paintFabric(3, 14, ['#228b3b', '#19732e', '#2ea34a']); // 115 green
+    this.paintFabric(4, 14, ['#eab308', '#ca8a04', '#facc15']); // 116 yellow
+    this.paintFabric(5, 14, ['#8b35d6', '#7424ba', '#a24ce9']); // 117 purple
+    this.paintFabric(6, 14, ['#20242c', '#15181e', '#2c313b']); // 118 black
+    this.paintFabric(7, 14, ['#0ea5b7', '#088898', '#22bed1']); // 119 cyan
+
+    // Row 15 (120..127: Plants, Terracotta Pot, White Glass, Doors)
+    this.paintFlower(0, 15, '#38bdf8'); // 120 blue orchid
+    this.paintFernTile(1, 15); // 121 fern
+    this.paintLavenderTile(2, 15); // 122 lavender
+    this.paintSaplingTile(3, 15); // 123 oak sapling
+    this.paintSolidNoise(4, 15, ['#9b5239', '#8a462f', '#ac5e43'], 0.85); // 124 flower pot clay
+    this.paintStainedGlass(5, 15, '#f8fafc'); // 125 stained glass white
+    this.paintDoorPanelTile(6, 15, '#8e6739', '#583d1d', false); // 126 oak door
+    this.paintDoorPanelTile(7, 15, '#5e4023', '#3f2814', false); // 127 spruce door
+
+    // Row 16 (128..134: Door / Trapdoor variants)
+    this.paintDoorPanelTile(0, 16, '#cbb584', '#9c8353', false); // 128 birch
+    this.paintDoorPanelTile(1, 16, '#9f6c4a', '#6b442b', false); // 129 jungle
+    this.paintDoorPanelTile(2, 16, '#a85932', '#70371c', false); // 130 acacia
+    this.paintDoorPanelTile(3, 16, '#3d2817', '#26170b', false); // 131 dark oak
+    this.paintDoorPanelTile(4, 16, '#723131', '#4b1c1c', false); // 132 mangrove
+    this.paintDoorPanelTile(5, 16, '#d89da6', '#a66570', false); // 133 cherry
+    this.paintDoorPanelTile(6, 16, '#cbd5e1', '#64748b', true);  // 134 iron door
+  }
+
+  private static paintColoredPlanks(tx: number, ty: number, woods: string[], seam: string) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const isBorder =
+          y % 4 === 0 ||
+          ((y < 4 || (y >= 8 && y < 12)) && x === 7) ||
+          (((y >= 4 && y < 8) || y >= 12) && x === 11);
+        const n = hash2(tx, ty, x, y, 134);
+        const c = isBorder ? seam : woods[Math.floor(n * woods.length)];
+        this.setTexel(tx, ty, x, y, c, isBorder ? 0.22 : 0.62 + n * 0.14, 0.87, null);
+      }
+    }
+  }
+
+  private static paintColoredLogTop(tx: number, ty: number, bark: string, core: string) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const dist = Math.hypot(x - 7.5, y - 7.5);
+        let c = core;
+        let h = 0.55;
+        if (dist > 6.6) {
+          c = bark;
+          h = 0.72;
+        } else if ((dist > 4.2 && dist < 5.3) || (dist > 1.8 && dist < 2.8)) {
+          c = bark;
+          h = 0.44;
+        }
+        this.setTexel(tx, ty, x, y, c, h, 0.88, null);
+      }
+    }
+  }
+
+  private static paintColoredLogSide(tx: number, ty: number, barks: string[]) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const n = hash2(tx, ty, x, y, 128);
+        const groove = x % 3 === 0 || (x + y) % 11 === 0;
+        const c = groove ? barks[barks.length - 1] : barks[Math.floor(n * (barks.length - 1))];
+        this.setTexel(tx, ty, x, y, c, groove ? 0.22 : 0.68 + n * 0.16, 0.92, null);
+      }
+    }
+  }
+
+  private static paintBirchLogSide(tx: number, ty: number) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const n = hash2(tx, ty, x, y, 129);
+        const streak = (y === 3 && x >= 2 && x <= 7) || (y === 8 && x >= 9 && x <= 14) || (y === 13 && x >= 4 && x <= 10);
+        const c = streak ? '#2a2926' : n > 0.6 ? '#ecebe4' : n < 0.25 ? '#cfcdc4' : '#e0ded5';
+        this.setTexel(tx, ty, x, y, c, streak ? 0.30 : 0.62 + n * 0.12, 0.85, null);
+      }
+    }
+  }
+
+  private static paintFlutedPillar(tx: number, ty: number, base: string, groove: string, highlight: string) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const cap = y === 0 || y === 1 || y === 14 || y === 15;
+        const flute = !cap && x % 4 === 0;
+        const hi = !cap && x % 4 === 2;
+        const col = cap ? highlight : flute ? groove : hi ? highlight : base;
+        this.setTexel(tx, ty, x, y, col, flute ? 0.25 : cap ? 0.8 : 0.65, 0.42, null);
+      }
+    }
+  }
+
+  private static paintWoodenBeam(tx: number, ty: number) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const ironBand = y === 3 || y === 12;
+        const n = hash2(tx, ty, x, y, 140);
+        const col = ironBand ? '#334155' : x % 4 === 0 ? '#493017' : n > 0.5 ? '#6b4724' : '#593a1c';
+        this.setTexel(tx, ty, x, y, col, ironBand ? 0.84 : 0.6, ironBand ? 0.32 : 0.86, null);
+      }
+    }
+  }
+
+  private static paintRoofTiles(tx: number, ty: number, base: string, shadow: string, hi: string) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const rowEdge = y % 4 === 0;
+        const colEdge = ((Math.floor(y / 4) % 2 === 0 ? x : x + 2) % 4) === 0;
+        const c = rowEdge ? shadow : colEdge ? shadow : y % 4 === 1 ? hi : base;
+        this.setTexel(tx, ty, x, y, c, rowEdge ? 0.22 : 0.70, 0.72, null);
+      }
+    }
+  }
+
+  private static paintCheckeredTile(tx: number, ty: number) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const dark = (Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0;
+        const seam = x === 0 || x === 8 || y === 0 || y === 8;
+        const col = seam ? '#64748b' : dark ? '#1e293b' : '#f1f5f9';
+        this.setTexel(tx, ty, x, y, col, seam ? 0.28 : 0.68, 0.25, null);
+      }
+    }
+  }
+
+  private static paintChainTile(tx: number, ty: number) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const isLink = (x >= 6 && x <= 9 && y % 4 !== 0) || (x === 7 || x === 8);
+        if (isLink) {
+          this.setTexel(tx, ty, x, y, x === 7 ? '#64748b' : '#334155', 0.75, 0.3, null);
+        }
+      }
+    }
+  }
+
+  private static paintFabric(tx: number, ty: number, pal: string[]) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const weave = (x + y) % 2 === 0;
+        const n = hash2(tx, ty, x, y, 150);
+        const col = weave ? pal[0] : pal[n > 0.5 ? 1 : 2];
+        this.setTexel(tx, ty, x, y, col, weave ? 0.56 : 0.48, 0.94, null);
+      }
+    }
+  }
+
+  private static paintFernTile(tx: number, ty: number) {
+    for (let y = 2; y < 16; y++) {
+      for (let x = 2; x < 14; x++) {
+        const frond = Math.abs(x - 7.5) <= (16 - y) * 0.55 && ((x + y) % 2 === 0 || x === 7 || x === 8);
+        if (frond) {
+          this.setTexel(tx, ty, x, y, y < 7 ? '#4ade80' : '#15803d', 0.62, 0.85, null);
+        }
+      }
+    }
+  }
+
+  private static paintLavenderTile(tx: number, ty: number) {
+    for (let y = 2; y < 16; y++) {
+      for (let x = 4; x < 12; x++) {
+        const isStem = (x === 6 || x === 9) && y >= 7;
+        const isBloom = y >= 2 && y <= 8 && (x === 5 || x === 6 || x === 9 || x === 10) && (x + y) % 2 === 0;
+        if (isBloom) this.setTexel(tx, ty, x, y, y < 5 ? '#c084fc' : '#9333ea', 0.72, 0.75, null);
+        else if (isStem) this.setTexel(tx, ty, x, y, '#3f7a24', 0.54, 0.86, null);
+      }
+    }
+  }
+
+  private static paintSaplingTile(tx: number, ty: number) {
+    for (let y = 2; y < 16; y++) {
+      for (let x = 3; x < 13; x++) {
+        const isTrunk = (x === 7 || x === 8) && y >= 9;
+        const isCrown = y >= 2 && y <= 9 && Math.hypot(x - 7.5, y - 5.5) <= 4.2 && (x + y * 2) % 3 !== 0;
+        if (isCrown) this.setTexel(tx, ty, x, y, y < 5 ? '#4ade80' : '#228b22', 0.66, 0.86, null);
+        else if (isTrunk) this.setTexel(tx, ty, x, y, '#6b4724', 0.55, 0.9, null);
+      }
+    }
+  }
+
+  private static paintDoorPanelTile(tx: number, ty: number, primary: string, trim: string, isMetal: boolean) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const frame = x <= 1 || x >= 14 || y <= 1 || y >= 14 || y === 7 || y === 8;
+        const windowCut = !isMetal && x >= 4 && x <= 11 && y >= 3 && y <= 5 && x % 3 !== 0;
+        if (windowCut) {
+          this.setTexel(tx, ty, x, y, '#93c5fd', 0.3, 0.15, null);
+        } else {
+          const handle = x === 12 && y === 9;
+          const col = handle ? (isMetal ? '#475569' : '#facc15') : frame ? trim : primary;
+          this.setTexel(tx, ty, x, y, col, handle ? 0.9 : frame ? 0.7 : 0.5, isMetal ? 0.3 : 0.82, null);
+        }
+      }
+    }
+  }
+
+  // Original procedural artworks for Paintings (100% original MInereal voxel art)
+  public static getPaintingTexture(artId: number, wBlocks: number, hBlocks: number): THREE.CanvasTexture {
+    const key = `${artId}_${wBlocks}x${hBlocks}`;
+    const cached = this.paintingCache.get(key);
+    if (cached) return cached;
+
+    const pw = Math.max(32, wBlocks * 32);
+    const ph = Math.max(32, hBlocks * 32);
+    const c = document.createElement('canvas');
+    c.width = pw;
+    c.height = ph;
+    const g = c.getContext('2d')!;
+    const id = ((artId % 8) + 8) % 8;
+
+    if (id === 0) {
+      // Sunset Alpine Valley
+      const sky = g.createLinearGradient(0, 0, 0, ph);
+      sky.addColorStop(0, '#1e1b4b');
+      sky.addColorStop(0.45, '#be185d');
+      sky.addColorStop(0.75, '#f97316');
+      sky.addColorStop(1, '#fde047');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#fef08a';
+      g.beginPath();
+      g.arc(pw * 0.65, ph * 0.42, Math.min(pw, ph) * 0.16, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#312e81';
+      g.beginPath();
+      g.moveTo(0, ph);
+      g.lineTo(pw * 0.28, ph * 0.48);
+      g.lineTo(pw * 0.55, ph * 0.76);
+      g.lineTo(pw * 0.85, ph * 0.42);
+      g.lineTo(pw, ph * 0.68);
+      g.lineTo(pw, ph);
+      g.closePath();
+      g.fill();
+    } else if (id === 1) {
+      // Starry Celestial Night
+      g.fillStyle = '#090d24';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#fef08a';
+      g.beginPath();
+      g.arc(pw * 0.74, ph * 0.28, Math.min(pw, ph) * 0.14, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#090d24';
+      g.beginPath();
+      g.arc(pw * 0.79, ph * 0.25, Math.min(pw, ph) * 0.12, 0, Math.PI * 2);
+      g.fill();
+      for (let i = 0; i < 24; i++) {
+        g.fillStyle = i % 3 === 0 ? '#93c5fd' : '#ffffff';
+        g.fillRect(((i * 37) % pw), ((i * 53) % Math.floor(ph * 0.72)), 2, 2);
+      }
+      g.fillStyle = '#0f766e';
+      g.fillRect(0, ph * 0.75, pw, ph * 0.25);
+    } else if (id === 2) {
+      // Botanical Vase Still Life
+      g.fillStyle = '#f5e8d0';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#78350f';
+      g.fillRect(0, ph * 0.74, pw, ph * 0.26);
+      g.fillStyle = '#0284c7';
+      g.fillRect(pw * 0.36, ph * 0.52, pw * 0.28, ph * 0.24);
+      g.fillStyle = '#15803d';
+      g.fillRect(pw * 0.47, ph * 0.28, pw * 0.06, ph * 0.25);
+      const petals = ['#ef4444', '#facc15', '#a855f7'];
+      petals.forEach((p, idx) => {
+        g.fillStyle = p;
+        g.beginPath();
+        g.arc(pw * (0.34 + idx * 0.16), ph * (0.28 + (idx % 2) * 0.08), Math.min(pw, ph) * 0.1, 0, Math.PI * 2);
+        g.fill();
+      });
+    } else if (id === 3) {
+      // Golden Geometric Bauhaus
+      g.fillStyle = '#18181b';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#eab308';
+      g.fillRect(pw * 0.12, ph * 0.12, pw * 0.38, ph * 0.38);
+      g.fillStyle = '#dc2626';
+      g.beginPath();
+      g.arc(pw * 0.66, ph * 0.48, Math.min(pw, ph) * 0.22, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#2563eb';
+      g.fillRect(pw * 0.2, ph * 0.64, pw * 0.6, ph * 0.2);
+    } else if (id === 4) {
+      // Ocean Sailboat Horizon
+      g.fillStyle = '#7dd3fc';
+      g.fillRect(0, 0, pw, ph * 0.58);
+      g.fillStyle = '#0369a1';
+      g.fillRect(0, ph * 0.58, pw, ph * 0.42);
+      g.fillStyle = '#78350f';
+      g.fillRect(pw * 0.28, ph * 0.56, pw * 0.44, ph * 0.12);
+      g.fillStyle = '#f8fafc';
+      g.beginPath();
+      g.moveTo(pw * 0.48, ph * 0.16);
+      g.lineTo(pw * 0.72, ph * 0.52);
+      g.lineTo(pw * 0.48, ph * 0.52);
+      g.closePath();
+      g.fill();
+    } else if (id === 5) {
+      // Autumn Birch Grove
+      g.fillStyle = '#fef3c7';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#d97706';
+      g.fillRect(0, ph * 0.72, pw, ph * 0.28);
+      for (const tx of [0.22, 0.52, 0.78]) {
+        g.fillStyle = '#f8fafc';
+        g.fillRect(pw * tx - 3, ph * 0.12, 6, ph * 0.68);
+        g.fillStyle = '#ea580c';
+        g.beginPath();
+        g.arc(pw * tx, ph * 0.22, Math.min(pw, ph) * 0.15, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (id === 6) {
+      // Crystal Amethyst Cavern
+      g.fillStyle = '#1e1b4b';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#7e22ce';
+      g.beginPath();
+      g.moveTo(pw * 0.2, ph);
+      g.lineTo(pw * 0.34, ph * 0.32);
+      g.lineTo(pw * 0.48, ph);
+      g.fill();
+      g.fillStyle = '#c084fc';
+      g.beginPath();
+      g.moveTo(pw * 0.45, ph);
+      g.lineTo(pw * 0.62, ph * 0.22);
+      g.lineTo(pw * 0.78, ph);
+      g.fill();
+      g.fillStyle = '#38bdf8';
+      g.fillRect(pw * 0.58, ph * 0.4, 4, 4);
+    } else {
+      // Emerald Aurora Peaks
+      g.fillStyle = '#020617';
+      g.fillRect(0, 0, pw, ph);
+      g.fillStyle = '#10b981';
+      g.fillRect(0, ph * 0.16, pw, ph * 0.18);
+      g.fillStyle = '#22d3ee';
+      g.fillRect(0, ph * 0.26, pw, ph * 0.1);
+      g.fillStyle = '#334155';
+      g.beginPath();
+      g.moveTo(0, ph);
+      g.lineTo(pw * 0.4, ph * 0.42);
+      g.lineTo(pw * 0.75, ph * 0.7);
+      g.lineTo(pw, ph * 0.46);
+      g.lineTo(pw, ph);
+      g.closePath();
+      g.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.paintingCache.set(key, tex);
+    return tex;
+  }
+
+  private static paintFarmlandTop(tx: number, ty: number, wet: boolean) {
+    const base = wet
+      ? ['#3b2412', '#331e0e', '#452b16', '#2b190b']
+      : ['#7c5838', '#6e4d30', '#87613f', '#644429'];
+    const furrow = wet ? '#241408' : '#533720';
+    for (let y = 0; y < 16; y++) {
+      const isFurrow = y % 4 === 1;
+      for (let x = 0; x < 16; x++) {
+        const n = hash2(tx, ty, x, y, wet ? 102 : 101);
+        const col = isFurrow && n > 0.15 ? furrow : base[Math.floor(n * base.length)];
+        const h = isFurrow ? 0.25 : 0.62 + n * 0.12;
+        this.setTexel(tx, ty, x, y, col, h, wet ? 0.52 : 0.92, null);
+      }
+    }
+  }
+
+  private static paintFarmlandWetSide(tx: number, ty: number) {
+    const dirts = ['#4a2e18', '#3e2512', '#56361d', '#341f0e'];
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const n = hash2(tx, ty, x, y, 103);
+        this.setTexel(tx, ty, x, y, dirts[Math.floor(n * dirts.length)], 0.44 + n * 0.14, 0.7, null);
+      }
+    }
+  }
+
+  private static paintWheatStage(tx: number, ty: number, stage: number) {
+    // 8 distinct stages: 0..7 growing from short bright green sprouts to tall golden wheat ears
+    const stalkCols = [2, 5, 7, 10, 13];
+    const heightPx = 2 + Math.round((stage / 7) * 12); // 2px up to 14px (bottom = y=15)
+    const isGolden = stage >= 6;
+    const isRipening = stage >= 4 && stage < 6;
+    const stemBase = isGolden ? '#b59436' : isRipening ? '#7ea332' : '#438a27';
+    const stemLight = isGolden ? '#d9b84a' : isRipening ? '#a7c43f' : '#64b838';
+    const headCol = stage === 7 ? '#eab308' : '#d4a72c';
+
+    for (const cx of stalkCols) {
+      const hOff = Math.floor(hash2(tx, ty, cx, stage, 110) * 2);
+      const topY = Math.max(1, 16 - heightPx + hOff);
+      for (let y = 15; y >= topY; y--) {
+        const isHead = (isGolden || stage === 5) && y <= topY + (stage === 7 ? 3 : 2);
+        const col = isHead ? (y === topY ? '#fde047' : headCol) : (cx + y) % 2 === 0 ? stemBase : stemLight;
+        this.setTexel(tx, ty, cx, y, col, isHead ? 0.72 : 0.6, isGolden ? 0.85 : 0.88, null);
+        if (stage >= 3 && y >= topY + 2 && y <= 14) {
+          const leafSide = (cx + y) % 3 === 0 ? -1 : 1;
+          if (cx + leafSide >= 0 && cx + leafSide < 16 && (y % 4 === 0)) {
+            this.setTexel(tx, ty, cx + leafSide, y, stemLight, 0.56, 0.88, null);
+          }
+        }
+      }
+    }
+  }
+
+  private static paintCarrotStage(tx: number, ty: number, stage: number) {
+    // 4 stages: 0..3 — lush feathery green carrot tops + visible orange carrot crowns at mature stage 3
+    const tufts = stage === 0 ? [4, 11] : [2, 6, 10, 13];
+    const leafHeight = stage === 0 ? 3 : stage === 1 ? 6 : stage === 2 ? 9 : 11;
+    const topY = 16 - leafHeight;
+
+    for (const cx of tufts) {
+      for (let y = 15; y >= topY; y--) {
+        const green = y % 2 === 0 ? '#2f8f24' : '#4cc337';
+        this.setTexel(tx, ty, cx, y, green, 0.62, 0.86, null);
+        if (stage >= 1 && y < 14 && cx + 1 < 16) {
+          this.setTexel(tx, ty, cx + 1, y + 1, '#3ba62b', 0.58, 0.86, null);
+        }
+        if (stage >= 2 && y < 13 && cx - 1 >= 0 && y % 2 === 1) {
+          this.setTexel(tx, ty, cx - 1, y, '#62d948', 0.58, 0.86, null);
+        }
+      }
+      if (stage === 3) {
+        // Vibrant orange carrot roots peeking right above soil level
+        this.setTexel(tx, ty, cx, 14, '#ea580c', 0.76, 0.75, null);
+        this.setTexel(tx, ty, cx, 15, '#c2410c', 0.72, 0.78, null);
+        if (cx + 1 < 16) {
+          this.setTexel(tx, ty, cx + 1, 15, '#f97316', 0.74, 0.76, null);
+        }
+      }
+    }
+  }
+
+  private static paintPotatoStage(tx: number, ty: number, stage: number) {
+    // 4 stages: 0..3 — bushy green potato leaves + golden tubers & pale blossoms at stage 3
+    const centers = stage === 0 ? [5, 10] : [3, 7, 11, 14];
+    const h = stage === 0 ? 4 : stage === 1 ? 7 : stage === 2 ? 10 : 11;
+    const topY = 16 - h;
+
+    for (const cx of centers) {
+      for (let y = 15; y >= topY; y--) {
+        const col = y % 2 === 0 ? '#277a28' : '#3ea33a';
+        this.setTexel(tx, ty, cx, y, col, 0.62, 0.87, null);
+        if (stage >= 1 && cx + 1 < 16 && y >= topY + 1) {
+          this.setTexel(tx, ty, cx + 1, y, '#4fbf45', 0.58, 0.87, null);
+        }
+        if (stage >= 2 && cx - 1 >= 0 && y >= topY + 2 && y <= 14) {
+          this.setTexel(tx, ty, cx - 1, y, '#2e8c2f', 0.58, 0.87, null);
+        }
+      }
+      if (stage === 3) {
+        // Pale blossom near top and golden potato tubers near base
+        this.setTexel(tx, ty, cx, topY, '#f8fafc', 0.72, 0.8, null);
+        this.setTexel(tx, ty, cx, 15, '#ca8a04', 0.74, 0.82, null);
+        if (cx + 1 < 16) {
+          this.setTexel(tx, ty, cx + 1, 15, '#eab308', 0.72, 0.82, null);
+        }
+      }
+    }
   }
 
   private static paintSolidNoise(tx: number, ty: number, palette: string[], rough: number = 0.84) {
@@ -906,9 +1430,13 @@ export class TextureManager {
       cobblestone: 4,
       oak_wood: 6,
       oak_log: 6,
-      birch_log: 6,
-      spruce_log: 6,
-      jungle_log: 6,
+      spruce_log: 97,
+      birch_log: 98,
+      jungle_log: 99,
+      acacia_log: 100,
+      dark_oak_log: 101,
+      mangrove_log: 102,
+      cherry_log: 103,
       oak_leaves: 7,
       birch_leaves: 7,
       spruce_leaves: 7,
@@ -918,14 +1446,16 @@ export class TextureManager {
       gravel: 9,
       water: 10,
       glass: 11,
-      stained_glass_white: 11,
+      stained_glass_white: 125,
       bedrock: 12,
       oak_planks: 13,
-      birch_planks: 13,
-      spruce_planks: 13,
-      jungle_planks: 13,
-      acacia_planks: 13,
-      dark_oak_planks: 13,
+      spruce_planks: 83,
+      birch_planks: 84,
+      jungle_planks: 85,
+      acacia_planks: 86,
+      dark_oak_planks: 87,
+      mangrove_planks: 88,
+      cherry_planks: 89,
       bricks: 14,
       coal_ore: 15,
       iron_ore: 16,
@@ -963,8 +1493,6 @@ export class TextureManager {
       honey_block: 52,
       redstone_ore: 53,
       sea_lantern: 54,
-      lantern: 54,
-      soul_lantern: 54,
       glowstone: 55,
       quartz_block: 56,
       sandstone: 57,
@@ -975,6 +1503,20 @@ export class TextureManager {
       nether_bricks: 61,
       poppy: 62,
       dandelion: 63,
+      blue_orchid: 120,
+      fern: 121,
+      lavender: 122,
+      oak_sapling: 123,
+      quartz_pillar: 104,
+      stone_pillar: 105,
+      wooden_beam: 106,
+      terracotta_roof: 107,
+      slate_roof: 108,
+      polished_andesite: 109,
+      checkered_tile: 110,
+      oak_cabinet: 23,
+      spruce_cabinet: 83,
+      decorative_shelf: 84,
     };
 
     if (itemTileMap[itemId] !== undefined && this.canvas) {
@@ -995,6 +1537,231 @@ export class TextureManager {
       ctx.strokeStyle = 'rgba(0,0,0,0.45)';
       ctx.lineWidth = 2;
       ctx.strokeRect(3, 3, 26, 26);
+      return finish();
+    }
+
+    // Specialized 32x32 icons for Decoration, Furniture & Building items
+    const woodHex = (id: string) =>
+      id.includes('spruce') ? '#5e4023'
+      : id.includes('birch') ? '#cbb584'
+      : id.includes('jungle') ? '#9f6c4a'
+      : id.includes('acacia') ? '#a85932'
+      : id.includes('dark_oak') ? '#3d2817'
+      : id.includes('mangrove') ? '#723131'
+      : id.includes('cherry') ? '#d89da6'
+      : id.includes('iron') ? '#cbd5e1'
+      : id.includes('stone_brick') ? '#767a80'
+      : id.includes('cobble') ? '#60646c'
+      : id.includes('mossy') ? '#49633c'
+      : id.includes('brick') ? '#8c2f23'
+      : id.includes('sandstone') ? '#d7c287'
+      : id.includes('quartz') ? '#ede7df'
+      : id.includes('slate') ? '#334155'
+      : id.includes('roof') ? '#b84a27'
+      : id.includes('smooth_stone') ? '#a1a4a8'
+      : id.includes('stone') ? '#70747c'
+      : '#8e6739';
+
+    const swatchHex = (id: string) =>
+      id.includes('red') ? '#c82d2d'
+      : id.includes('white') ? '#f1f5f9'
+      : id.includes('blue') ? '#2563eb'
+      : id.includes('green') ? '#228b3b'
+      : id.includes('yellow') || id.includes('gold') ? '#eab308'
+      : id.includes('purple') ? '#8b35d6'
+      : id.includes('black') ? '#20242c'
+      : id.includes('cyan') ? '#0ea5b7'
+      : '#f1f5f9';
+
+    if (itemId.endsWith('_door')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(9, 3, 14, 26);
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+      ctx.strokeRect(9, 3, 14, 26);
+      ctx.fillStyle = itemId === 'iron_door' ? '#475569' : '#93c5fd';
+      ctx.fillRect(12, 6, 8, 6);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(19, 16, 2, 3);
+      return finish();
+    }
+    if (itemId.endsWith('_trapdoor')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(4, 10, 24, 12);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(8, 13, 6, 6);
+      ctx.fillRect(18, 13, 6, 6);
+      return finish();
+    }
+    if (itemId.endsWith('_fence_gate')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(3, 8, 4, 18);
+      ctx.fillRect(25, 8, 4, 18);
+      ctx.fillRect(7, 11, 18, 4);
+      ctx.fillRect(7, 18, 18, 4);
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(15, 10, 2, 13);
+      return finish();
+    }
+    if (itemId.endsWith('_fence')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(6, 5, 5, 22);
+      ctx.fillRect(21, 5, 5, 22);
+      ctx.fillRect(4, 10, 24, 4);
+      ctx.fillRect(4, 19, 24, 4);
+      return finish();
+    }
+    if (itemId.endsWith('_wall')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(4, 11, 24, 16);
+      ctx.fillRect(10, 6, 12, 6);
+      ctx.strokeStyle = 'rgba(0,0,0,0.38)';
+      ctx.strokeRect(4, 11, 24, 16);
+      return finish();
+    }
+    if (itemId.endsWith('_bed')) {
+      const col = swatchHex(itemId);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(3, 18, 26, 6);
+      ctx.fillRect(3, 22, 4, 5);
+      ctx.fillRect(25, 22, 4, 5);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(4, 11, 8, 7);
+      ctx.fillStyle = col;
+      ctx.fillRect(12, 12, 16, 7);
+      return finish();
+    }
+    if (itemId.endsWith('_table')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(3, 8, 26, 5);
+      ctx.fillRect(5, 13, 4, 15);
+      ctx.fillRect(23, 13, 4, 15);
+      return finish();
+    }
+    if (itemId.endsWith('_chair')) {
+      const col = woodHex(itemId);
+      ctx.fillStyle = col;
+      ctx.fillRect(8, 4, 4, 16);
+      ctx.fillRect(8, 16, 16, 4);
+      ctx.fillRect(8, 20, 4, 8);
+      ctx.fillRect(20, 20, 4, 8);
+      return finish();
+    }
+    if (itemId === 'wooden_stool') {
+      ctx.fillStyle = '#8e6739';
+      ctx.fillRect(7, 13, 18, 4);
+      ctx.fillRect(9, 17, 3, 10);
+      ctx.fillRect(20, 17, 3, 10);
+      return finish();
+    }
+    if (itemId === 'flower_pot' || itemId === 'potted_shrub') {
+      if (itemId === 'potted_shrub') {
+        ctx.fillStyle = '#228b22';
+        ctx.fillRect(9, 5, 14, 11);
+      }
+      ctx.fillStyle = '#9b5239';
+      ctx.fillRect(9, 15, 14, 12);
+      ctx.fillStyle = '#5c3317';
+      ctx.fillRect(11, 14, 10, 3);
+      return finish();
+    }
+    if (itemId === 'armor_stand') {
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(7, 25, 18, 4);
+      ctx.fillStyle = '#a16207';
+      ctx.fillRect(14, 8, 4, 17);
+      ctx.fillRect(8, 11, 16, 4);
+      ctx.fillRect(12, 4, 8, 5);
+      return finish();
+    }
+    if (itemId === 'painting') {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(4, 6, 24, 20);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(7, 9, 18, 14);
+      ctx.fillStyle = '#312e81';
+      ctx.fillRect(7, 16, 18, 7);
+      return finish();
+    }
+    if (itemId === 'item_frame') {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(4, 4, 24, 24);
+      ctx.fillStyle = '#a16207';
+      ctx.fillRect(8, 8, 16, 16);
+      return finish();
+    }
+    if (itemId === 'chain') {
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(12, 4, 8, 10);
+      ctx.strokeRect(12, 12, 8, 10);
+      ctx.strokeRect(12, 20, 8, 8);
+      return finish();
+    }
+    if (itemId === 'bell') {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(5, 4, 22, 4);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(10, 8, 12, 14);
+      ctx.fillRect(8, 19, 16, 4);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(14, 23, 4, 4);
+      return finish();
+    }
+    if (itemId === 'lantern' || itemId === 'soul_lantern') {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(11, 5, 10, 4);
+      ctx.fillRect(9, 9, 14, 17);
+      ctx.fillStyle = itemId === 'soul_lantern' ? '#38bdf8' : '#fbbf24';
+      ctx.fillRect(12, 11, 8, 12);
+      return finish();
+    }
+    if (itemId.includes('candle')) {
+      ctx.fillStyle = itemId === 'soul_candle' ? '#22d3ee' : itemId === 'candle' ? '#fde68a' : swatchHex(itemId);
+      ctx.fillRect(13, 12, 6, 15);
+      ctx.fillStyle = itemId === 'soul_candle' ? '#67e8f9' : '#f97316';
+      ctx.fillRect(15, 6, 2, 5);
+      return finish();
+    }
+    if (itemId.endsWith('_carpet')) {
+      ctx.fillStyle = swatchHex(itemId);
+      ctx.fillRect(4, 18, 24, 7);
+      ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+      ctx.strokeRect(4, 18, 24, 7);
+      return finish();
+    }
+    if (itemId.endsWith('_banner')) {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(8, 3, 16, 3);
+      ctx.fillStyle = swatchHex(itemId);
+      ctx.fillRect(10, 6, 12, 21);
+      return finish();
+    }
+    if (itemId.endsWith('_slab')) {
+      ctx.fillStyle = woodHex(itemId);
+      ctx.fillRect(3, 16, 26, 12);
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.strokeRect(3, 16, 26, 12);
+      return finish();
+    }
+    if (itemId.endsWith('_stairs')) {
+      ctx.fillStyle = woodHex(itemId);
+      ctx.fillRect(4, 16, 24, 12);
+      ctx.fillRect(16, 5, 12, 12);
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.strokeRect(4, 16, 24, 12);
+      return finish();
+    }
+    if (itemId.includes('glass_pane')) {
+      ctx.fillStyle = itemId.includes('cyan') ? '#38bdf899' : itemId.includes('red') ? '#ef444499' : itemId.includes('white') ? '#f8fafc99' : '#7dd3fc88';
+      ctx.fillRect(12, 3, 8, 26);
+      ctx.strokeStyle = '#9ec6d4';
+      ctx.strokeRect(12, 3, 8, 26);
       return finish();
     }
 
@@ -1060,6 +1827,67 @@ export class TextureManager {
       for (let i = 0; i < 3; i++) ctx.fillRect(6 + i * 4, 22 - i * 4, 4, 4);
       ctx.fillStyle = head;
       ctx.fillRect(18, 5, 8, 8);
+      return finish();
+    }
+    if (itemId.includes('hoe')) {
+      const head = itemId.includes('diamond')
+        ? '#38bdf8'
+        : itemId.includes('iron')
+        ? '#e5e7eb'
+        : itemId.includes('stone')
+        ? '#9ca3af'
+        : '#a16207';
+      ctx.fillStyle = '#78350f';
+      for (let i = 0; i < 4; i++) ctx.fillRect(6 + i * 4, 22 - i * 4, 4, 4);
+      ctx.fillStyle = head;
+      ctx.fillRect(12, 4, 14, 4);
+      ctx.fillRect(10, 7, 5, 4);
+      return finish();
+    }
+    if (itemId === 'wheat_seeds') {
+      ctx.fillStyle = '#65a30d';
+      ctx.fillRect(7, 15, 5, 6);
+      ctx.fillRect(15, 19, 5, 6);
+      ctx.fillRect(19, 9, 5, 6);
+      ctx.fillStyle = '#bef264';
+      ctx.fillRect(8, 16, 3, 3);
+      ctx.fillRect(16, 20, 3, 3);
+      ctx.fillRect(20, 10, 3, 3);
+      return finish();
+    }
+    if (itemId === 'wheat') {
+      ctx.fillStyle = '#ca8a04';
+      for (let i = 0; i < 5; i++) ctx.fillRect(6 + i * 4, 22 - i * 4, 4, 4);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(16, 4, 10, 8);
+      ctx.fillRect(12, 8, 8, 8);
+      return finish();
+    }
+    if (itemId === 'carrot') {
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(19, 4, 7, 5);
+      ctx.fillRect(22, 8, 5, 4);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(14, 10, 8, 7);
+      ctx.fillRect(10, 15, 7, 6);
+      ctx.fillRect(6, 20, 5, 5);
+      ctx.fillStyle = '#ea580c';
+      ctx.fillRect(11, 18, 4, 4);
+      return finish();
+    }
+    if (itemId === 'potato' || itemId === 'baked_potato') {
+      ctx.fillStyle = itemId === 'baked_potato' ? '#9a5b13' : '#ca9a42';
+      ctx.beginPath();
+      ctx.ellipse(16, 16, 9, 7, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = itemId === 'baked_potato' ? '#eab308' : '#e4bf6a';
+      ctx.beginPath();
+      ctx.ellipse(15, 14, 5, 3, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      if (itemId === 'baked_potato') {
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(12, 13, 7, 3);
+      }
       return finish();
     }
 

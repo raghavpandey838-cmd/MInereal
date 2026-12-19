@@ -905,6 +905,395 @@ export const BLOCK_DEFS: Partial<Record<BlockType, BlockDef>> = {
     requiredTool: 'pickaxe',
     dropsSelf: true,
   },
+  [BlockType.FARMLAND]: {
+    id: BlockType.FARMLAND,
+    name: 'Farmland',
+    itemId: 'dirt',
+    isSolid: true,
+    isTransparent: false,
+    hardness: 0.6,
+    topTile: 64,
+    sideTile: 2,
+    bottomTile: 2,
+    soundType: 'grass',
+    requiredTool: 'shovel',
+    dropItem: 'dirt',
+  },
+  [BlockType.FARMLAND_WET]: {
+    id: BlockType.FARMLAND_WET,
+    name: 'Hydrated Farmland',
+    itemId: 'dirt',
+    isSolid: true,
+    isTransparent: false,
+    hardness: 0.6,
+    topTile: 65,
+    sideTile: 66,
+    bottomTile: 2,
+    soundType: 'grass',
+    requiredTool: 'shovel',
+    dropItem: 'dirt',
+  },
+  [BlockType.WHEAT_0]: {
+    id: BlockType.WHEAT_0,
+    name: 'Wheat Crops (Stage 1)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 67,
+    sideTile: 67,
+    bottomTile: 67,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_1]: {
+    id: BlockType.WHEAT_1,
+    name: 'Wheat Crops (Stage 2)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 68,
+    sideTile: 68,
+    bottomTile: 68,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_2]: {
+    id: BlockType.WHEAT_2,
+    name: 'Wheat Crops (Stage 3)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 69,
+    sideTile: 69,
+    bottomTile: 69,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_3]: {
+    id: BlockType.WHEAT_3,
+    name: 'Wheat Crops (Stage 4)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 70,
+    sideTile: 70,
+    bottomTile: 70,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_4]: {
+    id: BlockType.WHEAT_4,
+    name: 'Wheat Crops (Stage 5)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 71,
+    sideTile: 71,
+    bottomTile: 71,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_5]: {
+    id: BlockType.WHEAT_5,
+    name: 'Wheat Crops (Stage 6)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 72,
+    sideTile: 72,
+    bottomTile: 72,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_6]: {
+    id: BlockType.WHEAT_6,
+    name: 'Wheat Crops (Stage 7)',
+    itemId: 'wheat_seeds',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 73,
+    sideTile: 73,
+    bottomTile: 73,
+    soundType: 'grass',
+    dropItem: 'wheat_seeds',
+  },
+  [BlockType.WHEAT_7]: {
+    id: BlockType.WHEAT_7,
+    name: 'Mature Wheat',
+    itemId: 'wheat',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 74,
+    sideTile: 74,
+    bottomTile: 74,
+    soundType: 'grass',
+    dropItem: 'wheat',
+  },
+  [BlockType.CARROTS_0]: {
+    id: BlockType.CARROTS_0,
+    name: 'Carrots (Stage 1)',
+    itemId: 'carrot',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 75,
+    sideTile: 75,
+    bottomTile: 75,
+    soundType: 'grass',
+    dropItem: 'carrot',
+  },
+  [BlockType.CARROTS_1]: {
+    id: BlockType.CARROTS_1,
+    name: 'Carrots (Stage 2)',
+    itemId: 'carrot',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 76,
+    sideTile: 76,
+    bottomTile: 76,
+    soundType: 'grass',
+    dropItem: 'carrot',
+  },
+  [BlockType.CARROTS_2]: {
+    id: BlockType.CARROTS_2,
+    name: 'Carrots (Stage 3)',
+    itemId: 'carrot',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 77,
+    sideTile: 77,
+    bottomTile: 77,
+    soundType: 'grass',
+    dropItem: 'carrot',
+  },
+  [BlockType.CARROTS_3]: {
+    id: BlockType.CARROTS_3,
+    name: 'Mature Carrots',
+    itemId: 'carrot',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 78,
+    sideTile: 78,
+    bottomTile: 78,
+    soundType: 'grass',
+    dropItem: 'carrot',
+  },
+  [BlockType.POTATOES_0]: {
+    id: BlockType.POTATOES_0,
+    name: 'Potatoes (Stage 1)',
+    itemId: 'potato',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 79,
+    sideTile: 79,
+    bottomTile: 79,
+    soundType: 'grass',
+    dropItem: 'potato',
+  },
+  [BlockType.POTATOES_1]: {
+    id: BlockType.POTATOES_1,
+    name: 'Potatoes (Stage 2)',
+    itemId: 'potato',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 80,
+    sideTile: 80,
+    bottomTile: 80,
+    soundType: 'grass',
+    dropItem: 'potato',
+  },
+  [BlockType.POTATOES_2]: {
+    id: BlockType.POTATOES_2,
+    name: 'Potatoes (Stage 3)',
+    itemId: 'potato',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 81,
+    sideTile: 81,
+    bottomTile: 81,
+    soundType: 'grass',
+    dropItem: 'potato',
+  },
+  [BlockType.POTATOES_3]: {
+    id: BlockType.POTATOES_3,
+    name: 'Mature Potatoes',
+    itemId: 'potato',
+    isSolid: false,
+    isTransparent: true,
+    hardness: 0.05,
+    topTile: 82,
+    sideTile: 82,
+    bottomTile: 82,
+    soundType: 'grass',
+    dropItem: 'potato',
+  },
+  // 84..90: Wood Planks
+  [BlockType.SPRUCE_PLANKS]: { id: BlockType.SPRUCE_PLANKS, name: 'Spruce Planks', itemId: 'spruce_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_PLANKS]: { id: BlockType.BIRCH_PLANKS, name: 'Birch Planks', itemId: 'birch_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_PLANKS]: { id: BlockType.JUNGLE_PLANKS, name: 'Jungle Planks', itemId: 'jungle_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 85, sideTile: 85, bottomTile: 85, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_PLANKS]: { id: BlockType.ACACIA_PLANKS, name: 'Acacia Planks', itemId: 'acacia_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 86, sideTile: 86, bottomTile: 86, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_PLANKS]: { id: BlockType.DARK_OAK_PLANKS, name: 'Dark Oak Planks', itemId: 'dark_oak_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_PLANKS]: { id: BlockType.MANGROVE_PLANKS, name: 'Mangrove Planks', itemId: 'mangrove_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 88, sideTile: 88, bottomTile: 88, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_PLANKS]: { id: BlockType.CHERRY_PLANKS, name: 'Cherry Planks', itemId: 'cherry_planks', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 89, sideTile: 89, bottomTile: 89, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  // 91..97: Wood Logs
+  [BlockType.SPRUCE_LOG]: { id: BlockType.SPRUCE_LOG, name: 'Spruce Log', itemId: 'spruce_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 90, sideTile: 97, bottomTile: 90, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_LOG]: { id: BlockType.BIRCH_LOG, name: 'Birch Log', itemId: 'birch_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 91, sideTile: 98, bottomTile: 91, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_LOG]: { id: BlockType.JUNGLE_LOG, name: 'Jungle Log', itemId: 'jungle_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 92, sideTile: 99, bottomTile: 92, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_LOG]: { id: BlockType.ACACIA_LOG, name: 'Acacia Log', itemId: 'acacia_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 93, sideTile: 100, bottomTile: 93, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_LOG]: { id: BlockType.DARK_OAK_LOG, name: 'Dark Oak Log', itemId: 'dark_oak_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 94, sideTile: 101, bottomTile: 94, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_LOG]: { id: BlockType.MANGROVE_LOG, name: 'Mangrove Log', itemId: 'mangrove_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 95, sideTile: 102, bottomTile: 95, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_LOG]: { id: BlockType.CHERRY_LOG, name: 'Cherry Log', itemId: 'cherry_log', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 96, sideTile: 103, bottomTile: 96, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  // 98..106: Doors
+  [BlockType.OAK_DOOR]: { id: BlockType.OAK_DOOR, name: 'Oak Door', itemId: 'oak_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 126, sideTile: 126, bottomTile: 126, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_DOOR]: { id: BlockType.SPRUCE_DOOR, name: 'Spruce Door', itemId: 'spruce_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 127, sideTile: 127, bottomTile: 127, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_DOOR]: { id: BlockType.BIRCH_DOOR, name: 'Birch Door', itemId: 'birch_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 128, sideTile: 128, bottomTile: 128, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_DOOR]: { id: BlockType.JUNGLE_DOOR, name: 'Jungle Door', itemId: 'jungle_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 129, sideTile: 129, bottomTile: 129, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_DOOR]: { id: BlockType.ACACIA_DOOR, name: 'Acacia Door', itemId: 'acacia_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 130, sideTile: 130, bottomTile: 130, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_DOOR]: { id: BlockType.DARK_OAK_DOOR, name: 'Dark Oak Door', itemId: 'dark_oak_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 131, sideTile: 131, bottomTile: 131, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_DOOR]: { id: BlockType.MANGROVE_DOOR, name: 'Mangrove Door', itemId: 'mangrove_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 132, sideTile: 132, bottomTile: 132, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_DOOR]: { id: BlockType.CHERRY_DOOR, name: 'Cherry Door', itemId: 'cherry_door', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 133, sideTile: 133, bottomTile: 133, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.IRON_DOOR]: { id: BlockType.IRON_DOOR, name: 'Iron Door', itemId: 'iron_door', isSolid: true, isTransparent: true, hardness: 4.0, topTile: 134, sideTile: 134, bottomTile: 134, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  // 107..115: Trapdoors
+  [BlockType.OAK_TRAPDOOR]: { id: BlockType.OAK_TRAPDOOR, name: 'Oak Trapdoor', itemId: 'oak_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 126, sideTile: 126, bottomTile: 126, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_TRAPDOOR]: { id: BlockType.SPRUCE_TRAPDOOR, name: 'Spruce Trapdoor', itemId: 'spruce_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 127, sideTile: 127, bottomTile: 127, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_TRAPDOOR]: { id: BlockType.BIRCH_TRAPDOOR, name: 'Birch Trapdoor', itemId: 'birch_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 128, sideTile: 128, bottomTile: 128, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_TRAPDOOR]: { id: BlockType.JUNGLE_TRAPDOOR, name: 'Jungle Trapdoor', itemId: 'jungle_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 129, sideTile: 129, bottomTile: 129, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_TRAPDOOR]: { id: BlockType.ACACIA_TRAPDOOR, name: 'Acacia Trapdoor', itemId: 'acacia_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 130, sideTile: 130, bottomTile: 130, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_TRAPDOOR]: { id: BlockType.DARK_OAK_TRAPDOOR, name: 'Dark Oak Trapdoor', itemId: 'dark_oak_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 131, sideTile: 131, bottomTile: 131, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_TRAPDOOR]: { id: BlockType.MANGROVE_TRAPDOOR, name: 'Mangrove Trapdoor', itemId: 'mangrove_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 132, sideTile: 132, bottomTile: 132, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_TRAPDOOR]: { id: BlockType.CHERRY_TRAPDOOR, name: 'Cherry Trapdoor', itemId: 'cherry_trapdoor', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 133, sideTile: 133, bottomTile: 133, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.IRON_TRAPDOOR]: { id: BlockType.IRON_TRAPDOOR, name: 'Iron Trapdoor', itemId: 'iron_trapdoor', isSolid: true, isTransparent: true, hardness: 4.0, topTile: 134, sideTile: 134, bottomTile: 134, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  // 116..123: Fences
+  [BlockType.OAK_FENCE]: { id: BlockType.OAK_FENCE, name: 'Oak Fence', itemId: 'oak_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_FENCE]: { id: BlockType.SPRUCE_FENCE, name: 'Spruce Fence', itemId: 'spruce_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_FENCE]: { id: BlockType.BIRCH_FENCE, name: 'Birch Fence', itemId: 'birch_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_FENCE]: { id: BlockType.JUNGLE_FENCE, name: 'Jungle Fence', itemId: 'jungle_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 85, sideTile: 85, bottomTile: 85, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_FENCE]: { id: BlockType.ACACIA_FENCE, name: 'Acacia Fence', itemId: 'acacia_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 86, sideTile: 86, bottomTile: 86, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_FENCE]: { id: BlockType.DARK_OAK_FENCE, name: 'Dark Oak Fence', itemId: 'dark_oak_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_FENCE]: { id: BlockType.MANGROVE_FENCE, name: 'Mangrove Fence', itemId: 'mangrove_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 88, sideTile: 88, bottomTile: 88, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_FENCE]: { id: BlockType.CHERRY_FENCE, name: 'Cherry Fence', itemId: 'cherry_fence', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 89, sideTile: 89, bottomTile: 89, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  // 124..131: Fence Gates
+  [BlockType.OAK_FENCE_GATE]: { id: BlockType.OAK_FENCE_GATE, name: 'Oak Fence Gate', itemId: 'oak_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_FENCE_GATE]: { id: BlockType.SPRUCE_FENCE_GATE, name: 'Spruce Fence Gate', itemId: 'spruce_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_FENCE_GATE]: { id: BlockType.BIRCH_FENCE_GATE, name: 'Birch Fence Gate', itemId: 'birch_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.JUNGLE_FENCE_GATE]: { id: BlockType.JUNGLE_FENCE_GATE, name: 'Jungle Fence Gate', itemId: 'jungle_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 85, sideTile: 85, bottomTile: 85, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.ACACIA_FENCE_GATE]: { id: BlockType.ACACIA_FENCE_GATE, name: 'Acacia Fence Gate', itemId: 'acacia_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 86, sideTile: 86, bottomTile: 86, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_FENCE_GATE]: { id: BlockType.DARK_OAK_FENCE_GATE, name: 'Dark Oak Fence Gate', itemId: 'dark_oak_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.MANGROVE_FENCE_GATE]: { id: BlockType.MANGROVE_FENCE_GATE, name: 'Mangrove Fence Gate', itemId: 'mangrove_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 88, sideTile: 88, bottomTile: 88, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_FENCE_GATE]: { id: BlockType.CHERRY_FENCE_GATE, name: 'Cherry Fence Gate', itemId: 'cherry_fence_gate', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 89, sideTile: 89, bottomTile: 89, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  // 132..137: Walls
+  [BlockType.STONE_WALL]: { id: BlockType.STONE_WALL, name: 'Stone Wall', itemId: 'stone_wall', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 3, sideTile: 3, bottomTile: 3, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.COBBLESTONE_WALL]: { id: BlockType.COBBLESTONE_WALL, name: 'Cobblestone Wall', itemId: 'cobblestone_wall', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 4, sideTile: 4, bottomTile: 4, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.MOSSY_COBBLESTONE_WALL]: { id: BlockType.MOSSY_COBBLESTONE_WALL, name: 'Mossy Cobblestone Wall', itemId: 'mossy_cobblestone_wall', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 34, sideTile: 34, bottomTile: 34, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.STONE_BRICK_WALL]: { id: BlockType.STONE_BRICK_WALL, name: 'Stone Brick Wall', itemId: 'stone_brick_wall', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 41, sideTile: 41, bottomTile: 41, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.BRICK_WALL]: { id: BlockType.BRICK_WALL, name: 'Brick Wall', itemId: 'brick_wall', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 14, sideTile: 14, bottomTile: 14, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SANDSTONE_WALL]: { id: BlockType.SANDSTONE_WALL, name: 'Sandstone Wall', itemId: 'sandstone_wall', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 57, sideTile: 57, bottomTile: 57, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  // 138..145: Beds
+  [BlockType.RED_BED]: { id: BlockType.RED_BED, name: 'Red Bed', itemId: 'red_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 112, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.WHITE_BED]: { id: BlockType.WHITE_BED, name: 'White Bed', itemId: 'white_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 113, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.BLUE_BED]: { id: BlockType.BLUE_BED, name: 'Blue Bed', itemId: 'blue_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 114, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.GREEN_BED]: { id: BlockType.GREEN_BED, name: 'Green Bed', itemId: 'green_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 115, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.YELLOW_BED]: { id: BlockType.YELLOW_BED, name: 'Yellow Bed', itemId: 'yellow_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 116, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.PURPLE_BED]: { id: BlockType.PURPLE_BED, name: 'Purple Bed', itemId: 'purple_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 117, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.BLACK_BED]: { id: BlockType.BLACK_BED, name: 'Black Bed', itemId: 'black_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 118, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  [BlockType.CYAN_BED]: { id: BlockType.CYAN_BED, name: 'Cyan Bed', itemId: 'cyan_bed', isSolid: true, isTransparent: true, hardness: 0.4, topTile: 119, sideTile: 13, bottomTile: 13, soundType: 'wool', dropsSelf: true },
+  // 146..158: Furniture
+  [BlockType.OAK_TABLE]: { id: BlockType.OAK_TABLE, name: 'Oak Table', itemId: 'oak_table', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_TABLE]: { id: BlockType.SPRUCE_TABLE, name: 'Spruce Table', itemId: 'spruce_table', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_TABLE]: { id: BlockType.DARK_OAK_TABLE, name: 'Dark Oak Table', itemId: 'dark_oak_table', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.STONE_TABLE]: { id: BlockType.STONE_TABLE, name: 'Stone Table', itemId: 'stone_table', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 43, sideTile: 43, bottomTile: 43, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.OAK_CHAIR]: { id: BlockType.OAK_CHAIR, name: 'Oak Chair', itemId: 'oak_chair', isSolid: true, isTransparent: true, hardness: 1.2, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_CHAIR]: { id: BlockType.SPRUCE_CHAIR, name: 'Spruce Chair', itemId: 'spruce_chair', isSolid: true, isTransparent: true, hardness: 1.2, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_CHAIR]: { id: BlockType.DARK_OAK_CHAIR, name: 'Dark Oak Chair', itemId: 'dark_oak_chair', isSolid: true, isTransparent: true, hardness: 1.2, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.WOODEN_STOOL]: { id: BlockType.WOODEN_STOOL, name: 'Wooden Stool', itemId: 'wooden_stool', isSolid: true, isTransparent: true, hardness: 1.0, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.OAK_CABINET]: { id: BlockType.OAK_CABINET, name: 'Oak Storage Cabinet', itemId: 'oak_cabinet', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 22, sideTile: 23, bottomTile: 22, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_CABINET]: { id: BlockType.SPRUCE_CABINET, name: 'Spruce Storage Cabinet', itemId: 'spruce_cabinet', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DECORATIVE_SHELF]: { id: BlockType.DECORATIVE_SHELF, name: 'Decorative Shelf', itemId: 'decorative_shelf', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.FLOWER_POT]: { id: BlockType.FLOWER_POT, name: 'Flower Pot', itemId: 'flower_pot', isSolid: false, isTransparent: true, hardness: 0.2, topTile: 124, sideTile: 124, bottomTile: 124, soundType: 'stone', dropsSelf: true },
+  [BlockType.ARMOR_STAND]: { id: BlockType.ARMOR_STAND, name: 'Armor Stand', itemId: 'armor_stand', isSolid: true, isTransparent: true, hardness: 0.8, topTile: 13, sideTile: 13, bottomTile: 43, soundType: 'wood', dropsSelf: true },
+  // 159..167: Wall Decor, Props & Colored Candles
+  [BlockType.PAINTING]: { id: BlockType.PAINTING, name: 'Painting', itemId: 'painting', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', dropsSelf: true },
+  [BlockType.ITEM_FRAME]: { id: BlockType.ITEM_FRAME, name: 'Item Frame', itemId: 'item_frame', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', dropsSelf: true },
+  [BlockType.CHAIN]: { id: BlockType.CHAIN, name: 'Iron Chain', itemId: 'chain', isSolid: false, isTransparent: true, hardness: 1.5, topTile: 111, sideTile: 111, bottomTile: 111, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.BELL]: { id: BlockType.BELL, name: 'Village Bell', itemId: 'bell', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 45, sideTile: 45, bottomTile: 45, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.WHITE_CANDLE]: { id: BlockType.WHITE_CANDLE, name: 'White Candle', itemId: 'white_candle', isSolid: false, isTransparent: true, hardness: 0.1, topTile: 35, sideTile: 35, bottomTile: 35, soundType: 'wood', dropsSelf: true },
+  [BlockType.RED_CANDLE]: { id: BlockType.RED_CANDLE, name: 'Red Candle', itemId: 'red_candle', isSolid: false, isTransparent: true, hardness: 0.1, topTile: 35, sideTile: 35, bottomTile: 35, soundType: 'wood', dropsSelf: true },
+  [BlockType.BLUE_CANDLE]: { id: BlockType.BLUE_CANDLE, name: 'Blue Candle', itemId: 'blue_candle', isSolid: false, isTransparent: true, hardness: 0.1, topTile: 35, sideTile: 35, bottomTile: 35, soundType: 'wood', dropsSelf: true },
+  [BlockType.GREEN_CANDLE]: { id: BlockType.GREEN_CANDLE, name: 'Green Candle', itemId: 'green_candle', isSolid: false, isTransparent: true, hardness: 0.1, topTile: 35, sideTile: 35, bottomTile: 35, soundType: 'wood', dropsSelf: true },
+  [BlockType.PURPLE_CANDLE]: { id: BlockType.PURPLE_CANDLE, name: 'Purple Candle', itemId: 'purple_candle', isSolid: false, isTransparent: true, hardness: 0.1, topTile: 35, sideTile: 35, bottomTile: 35, soundType: 'wood', dropsSelf: true },
+  // 168..175: Carpets
+  [BlockType.RED_CARPET]: { id: BlockType.RED_CARPET, name: 'Red Carpet', itemId: 'red_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 112, sideTile: 112, bottomTile: 112, soundType: 'wool', dropsSelf: true },
+  [BlockType.WHITE_CARPET]: { id: BlockType.WHITE_CARPET, name: 'White Carpet', itemId: 'white_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 113, sideTile: 113, bottomTile: 113, soundType: 'wool', dropsSelf: true },
+  [BlockType.BLUE_CARPET]: { id: BlockType.BLUE_CARPET, name: 'Blue Carpet', itemId: 'blue_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 114, sideTile: 114, bottomTile: 114, soundType: 'wool', dropsSelf: true },
+  [BlockType.GREEN_CARPET]: { id: BlockType.GREEN_CARPET, name: 'Green Carpet', itemId: 'green_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 115, sideTile: 115, bottomTile: 115, soundType: 'wool', dropsSelf: true },
+  [BlockType.YELLOW_CARPET]: { id: BlockType.YELLOW_CARPET, name: 'Yellow Carpet', itemId: 'yellow_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 116, sideTile: 116, bottomTile: 116, soundType: 'wool', dropsSelf: true },
+  [BlockType.PURPLE_CARPET]: { id: BlockType.PURPLE_CARPET, name: 'Purple Carpet', itemId: 'purple_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 117, sideTile: 117, bottomTile: 117, soundType: 'wool', dropsSelf: true },
+  [BlockType.BLACK_CARPET]: { id: BlockType.BLACK_CARPET, name: 'Black Carpet', itemId: 'black_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 118, sideTile: 118, bottomTile: 118, soundType: 'wool', dropsSelf: true },
+  [BlockType.CYAN_CARPET]: { id: BlockType.CYAN_CARPET, name: 'Cyan Carpet', itemId: 'cyan_carpet', isSolid: false, isTransparent: true, hardness: 0.15, topTile: 119, sideTile: 119, bottomTile: 119, soundType: 'wool', dropsSelf: true },
+  // 176..183: Banners & Plants
+  [BlockType.RED_BANNER]: { id: BlockType.RED_BANNER, name: 'Crimson Banner', itemId: 'red_banner', isSolid: false, isTransparent: true, hardness: 0.3, topTile: 112, sideTile: 112, bottomTile: 112, soundType: 'wool', dropsSelf: true },
+  [BlockType.BLUE_BANNER]: { id: BlockType.BLUE_BANNER, name: 'Royal Blue Banner', itemId: 'blue_banner', isSolid: false, isTransparent: true, hardness: 0.3, topTile: 114, sideTile: 114, bottomTile: 114, soundType: 'wool', dropsSelf: true },
+  [BlockType.WHITE_BANNER]: { id: BlockType.WHITE_BANNER, name: 'White Banner', itemId: 'white_banner', isSolid: false, isTransparent: true, hardness: 0.3, topTile: 113, sideTile: 113, bottomTile: 113, soundType: 'wool', dropsSelf: true },
+  [BlockType.GOLD_BANNER]: { id: BlockType.GOLD_BANNER, name: 'Golden Banner', itemId: 'gold_banner', isSolid: false, isTransparent: true, hardness: 0.3, topTile: 116, sideTile: 116, bottomTile: 116, soundType: 'wool', dropsSelf: true },
+  [BlockType.FERN]: { id: BlockType.FERN, name: 'Forest Fern', itemId: 'fern', isSolid: false, isTransparent: true, hardness: 0.05, topTile: 121, sideTile: 121, bottomTile: 121, soundType: 'grass', dropsSelf: true },
+  [BlockType.LAVENDER]: { id: BlockType.LAVENDER, name: 'Lavender', itemId: 'lavender', isSolid: false, isTransparent: true, hardness: 0.05, topTile: 122, sideTile: 122, bottomTile: 122, soundType: 'grass', dropsSelf: true },
+  [BlockType.POTTED_SHRUB]: { id: BlockType.POTTED_SHRUB, name: 'Potted Shrub', itemId: 'potted_shrub', isSolid: false, isTransparent: true, hardness: 0.2, topTile: 124, sideTile: 124, bottomTile: 124, soundType: 'grass', dropsSelf: true },
+  [BlockType.OAK_SAPLING]: { id: BlockType.OAK_SAPLING, name: 'Oak Sapling', itemId: 'oak_sapling', isSolid: false, isTransparent: true, hardness: 0.05, topTile: 123, sideTile: 123, bottomTile: 123, soundType: 'grass', dropsSelf: true },
+  // 184..195: Slabs
+  [BlockType.OAK_SLAB]: { id: BlockType.OAK_SLAB, name: 'Oak Slab', itemId: 'oak_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_SLAB]: { id: BlockType.SPRUCE_SLAB, name: 'Spruce Slab', itemId: 'spruce_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_SLAB]: { id: BlockType.BIRCH_SLAB, name: 'Birch Slab', itemId: 'birch_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_SLAB]: { id: BlockType.DARK_OAK_SLAB, name: 'Dark Oak Slab', itemId: 'dark_oak_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_SLAB]: { id: BlockType.CHERRY_SLAB, name: 'Cherry Slab', itemId: 'cherry_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 89, sideTile: 89, bottomTile: 89, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.STONE_SLAB]: { id: BlockType.STONE_SLAB, name: 'Stone Slab', itemId: 'stone_slab', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 3, sideTile: 3, bottomTile: 3, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.COBBLESTONE_SLAB]: { id: BlockType.COBBLESTONE_SLAB, name: 'Cobblestone Slab', itemId: 'cobblestone_slab', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 4, sideTile: 4, bottomTile: 4, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.STONE_BRICK_SLAB]: { id: BlockType.STONE_BRICK_SLAB, name: 'Stone Brick Slab', itemId: 'stone_brick_slab', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 41, sideTile: 41, bottomTile: 41, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.BRICK_SLAB]: { id: BlockType.BRICK_SLAB, name: 'Brick Slab', itemId: 'brick_slab', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 14, sideTile: 14, bottomTile: 14, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SANDSTONE_SLAB]: { id: BlockType.SANDSTONE_SLAB, name: 'Sandstone Slab', itemId: 'sandstone_slab', isSolid: true, isTransparent: true, hardness: 1.2, topTile: 57, sideTile: 57, bottomTile: 57, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.QUARTZ_SLAB]: { id: BlockType.QUARTZ_SLAB, name: 'Quartz Slab', itemId: 'quartz_slab', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 56, sideTile: 56, bottomTile: 56, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SMOOTH_STONE_SLAB]: { id: BlockType.SMOOTH_STONE_SLAB, name: 'Smooth Stone Slab', itemId: 'smooth_stone_slab', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 43, sideTile: 43, bottomTile: 43, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  // 196..207: Stairs
+  [BlockType.OAK_STAIRS]: { id: BlockType.OAK_STAIRS, name: 'Oak Stairs', itemId: 'oak_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 13, sideTile: 13, bottomTile: 13, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.SPRUCE_STAIRS]: { id: BlockType.SPRUCE_STAIRS, name: 'Spruce Stairs', itemId: 'spruce_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 83, sideTile: 83, bottomTile: 83, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.BIRCH_STAIRS]: { id: BlockType.BIRCH_STAIRS, name: 'Birch Stairs', itemId: 'birch_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 84, sideTile: 84, bottomTile: 84, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.DARK_OAK_STAIRS]: { id: BlockType.DARK_OAK_STAIRS, name: 'Dark Oak Stairs', itemId: 'dark_oak_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 87, sideTile: 87, bottomTile: 87, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.CHERRY_STAIRS]: { id: BlockType.CHERRY_STAIRS, name: 'Cherry Stairs', itemId: 'cherry_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 89, sideTile: 89, bottomTile: 89, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.STONE_STAIRS]: { id: BlockType.STONE_STAIRS, name: 'Stone Stairs', itemId: 'stone_stairs', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 3, sideTile: 3, bottomTile: 3, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.COBBLESTONE_STAIRS]: { id: BlockType.COBBLESTONE_STAIRS, name: 'Cobblestone Stairs', itemId: 'cobblestone_stairs', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 4, sideTile: 4, bottomTile: 4, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.STONE_BRICK_STAIRS]: { id: BlockType.STONE_BRICK_STAIRS, name: 'Stone Brick Stairs', itemId: 'stone_brick_stairs', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 41, sideTile: 41, bottomTile: 41, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.BRICK_STAIRS]: { id: BlockType.BRICK_STAIRS, name: 'Brick Stairs', itemId: 'brick_stairs', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 14, sideTile: 14, bottomTile: 14, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SANDSTONE_STAIRS]: { id: BlockType.SANDSTONE_STAIRS, name: 'Sandstone Stairs', itemId: 'sandstone_stairs', isSolid: true, isTransparent: true, hardness: 1.2, topTile: 57, sideTile: 57, bottomTile: 57, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.QUARTZ_STAIRS]: { id: BlockType.QUARTZ_STAIRS, name: 'Quartz Stairs', itemId: 'quartz_stairs', isSolid: true, isTransparent: true, hardness: 1.5, topTile: 56, sideTile: 56, bottomTile: 56, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.ROOF_TILE_STAIRS]: { id: BlockType.ROOF_TILE_STAIRS, name: 'Terracotta Roof Stairs', itemId: 'roof_tile_stairs', isSolid: true, isTransparent: true, hardness: 1.8, topTile: 107, sideTile: 107, bottomTile: 107, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  // 208..211: Glass Panes
+  [BlockType.GLASS_PANE]: { id: BlockType.GLASS_PANE, name: 'Glass Pane', itemId: 'glass_pane', isSolid: true, isTransparent: true, hardness: 0.3, topTile: 11, sideTile: 11, bottomTile: 11, soundType: 'glass', dropsSelf: true },
+  [BlockType.STAINED_GLASS_PANE_CYAN]: { id: BlockType.STAINED_GLASS_PANE_CYAN, name: 'Cyan Stained Glass Pane', itemId: 'stained_glass_pane_cyan', isSolid: true, isTransparent: true, hardness: 0.3, topTile: 59, sideTile: 59, bottomTile: 59, soundType: 'glass', dropsSelf: true },
+  [BlockType.STAINED_GLASS_PANE_RED]: { id: BlockType.STAINED_GLASS_PANE_RED, name: 'Red Stained Glass Pane', itemId: 'stained_glass_pane_red', isSolid: true, isTransparent: true, hardness: 0.3, topTile: 60, sideTile: 60, bottomTile: 60, soundType: 'glass', dropsSelf: true },
+  [BlockType.STAINED_GLASS_PANE_WHITE]: { id: BlockType.STAINED_GLASS_PANE_WHITE, name: 'White Stained Glass Pane', itemId: 'stained_glass_pane_white', isSolid: true, isTransparent: true, hardness: 0.3, topTile: 125, sideTile: 125, bottomTile: 125, soundType: 'glass', dropsSelf: true },
+  // 212..220: Pillars, Beams, Roofs & Floor Variations
+  [BlockType.QUARTZ_PILLAR]: { id: BlockType.QUARTZ_PILLAR, name: 'Quartz Pillar', itemId: 'quartz_pillar', isSolid: true, isTransparent: false, hardness: 1.5, topTile: 56, sideTile: 104, bottomTile: 56, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.STONE_PILLAR]: { id: BlockType.STONE_PILLAR, name: 'Stone Pillar', itemId: 'stone_pillar', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 43, sideTile: 105, bottomTile: 43, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.WOODEN_BEAM]: { id: BlockType.WOODEN_BEAM, name: 'Wooden Beam', itemId: 'wooden_beam', isSolid: true, isTransparent: false, hardness: 1.8, topTile: 5, sideTile: 106, bottomTile: 5, soundType: 'wood', requiredTool: 'axe', dropsSelf: true },
+  [BlockType.TERRACOTTA_ROOF]: { id: BlockType.TERRACOTTA_ROOF, name: 'Terracotta Roof', itemId: 'terracotta_roof', isSolid: true, isTransparent: false, hardness: 1.8, topTile: 107, sideTile: 107, bottomTile: 107, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SLATE_ROOF]: { id: BlockType.SLATE_ROOF, name: 'Slate Roof', itemId: 'slate_roof', isSolid: true, isTransparent: false, hardness: 2.0, topTile: 108, sideTile: 108, bottomTile: 108, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SLATE_ROOF_STAIRS]: { id: BlockType.SLATE_ROOF_STAIRS, name: 'Slate Roof Stairs', itemId: 'slate_roof_stairs', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 108, sideTile: 108, bottomTile: 108, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.SLATE_ROOF_SLAB]: { id: BlockType.SLATE_ROOF_SLAB, name: 'Slate Roof Slab', itemId: 'slate_roof_slab', isSolid: true, isTransparent: true, hardness: 2.0, topTile: 108, sideTile: 108, bottomTile: 108, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.POLISHED_ANDESITE]: { id: BlockType.POLISHED_ANDESITE, name: 'Polished Andesite', itemId: 'polished_andesite', isSolid: true, isTransparent: false, hardness: 1.8, topTile: 109, sideTile: 109, bottomTile: 109, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
+  [BlockType.CHECKERED_TILE]: { id: BlockType.CHECKERED_TILE, name: 'Checkered Marble Tile', itemId: 'checkered_tile', isSolid: true, isTransparent: false, hardness: 1.8, topTile: 110, sideTile: 110, bottomTile: 110, soundType: 'stone', requiredTool: 'pickaxe', dropsSelf: true },
 };
 
 export const ITEM_TO_BLOCK: Record<string, BlockType> = {
@@ -973,6 +1362,151 @@ export const ITEM_TO_BLOCK: Record<string, BlockType> = {
   dandelion: BlockType.DANDELION,
   blue_orchid: BlockType.BLUE_ORCHID,
   netherrack: BlockType.NETHERRACK,
+  // New Wood Planks & Logs
+  spruce_planks: BlockType.SPRUCE_PLANKS,
+  birch_planks: BlockType.BIRCH_PLANKS,
+  jungle_planks: BlockType.JUNGLE_PLANKS,
+  acacia_planks: BlockType.ACACIA_PLANKS,
+  dark_oak_planks: BlockType.DARK_OAK_PLANKS,
+  mangrove_planks: BlockType.MANGROVE_PLANKS,
+  cherry_planks: BlockType.CHERRY_PLANKS,
+  spruce_log: BlockType.SPRUCE_LOG,
+  birch_log: BlockType.BIRCH_LOG,
+  jungle_log: BlockType.JUNGLE_LOG,
+  acacia_log: BlockType.ACACIA_LOG,
+  dark_oak_log: BlockType.DARK_OAK_LOG,
+  mangrove_log: BlockType.MANGROVE_LOG,
+  cherry_log: BlockType.CHERRY_LOG,
+  // Doors & Trapdoors
+  oak_door: BlockType.OAK_DOOR,
+  spruce_door: BlockType.SPRUCE_DOOR,
+  birch_door: BlockType.BIRCH_DOOR,
+  jungle_door: BlockType.JUNGLE_DOOR,
+  acacia_door: BlockType.ACACIA_DOOR,
+  dark_oak_door: BlockType.DARK_OAK_DOOR,
+  mangrove_door: BlockType.MANGROVE_DOOR,
+  cherry_door: BlockType.CHERRY_DOOR,
+  iron_door: BlockType.IRON_DOOR,
+  oak_trapdoor: BlockType.OAK_TRAPDOOR,
+  spruce_trapdoor: BlockType.SPRUCE_TRAPDOOR,
+  birch_trapdoor: BlockType.BIRCH_TRAPDOOR,
+  jungle_trapdoor: BlockType.JUNGLE_TRAPDOOR,
+  acacia_trapdoor: BlockType.ACACIA_TRAPDOOR,
+  dark_oak_trapdoor: BlockType.DARK_OAK_TRAPDOOR,
+  mangrove_trapdoor: BlockType.MANGROVE_TRAPDOOR,
+  cherry_trapdoor: BlockType.CHERRY_TRAPDOOR,
+  iron_trapdoor: BlockType.IRON_TRAPDOOR,
+  // Fences, Gates & Walls
+  oak_fence: BlockType.OAK_FENCE,
+  spruce_fence: BlockType.SPRUCE_FENCE,
+  birch_fence: BlockType.BIRCH_FENCE,
+  jungle_fence: BlockType.JUNGLE_FENCE,
+  acacia_fence: BlockType.ACACIA_FENCE,
+  dark_oak_fence: BlockType.DARK_OAK_FENCE,
+  mangrove_fence: BlockType.MANGROVE_FENCE,
+  cherry_fence: BlockType.CHERRY_FENCE,
+  oak_fence_gate: BlockType.OAK_FENCE_GATE,
+  spruce_fence_gate: BlockType.SPRUCE_FENCE_GATE,
+  birch_fence_gate: BlockType.BIRCH_FENCE_GATE,
+  jungle_fence_gate: BlockType.JUNGLE_FENCE_GATE,
+  acacia_fence_gate: BlockType.ACACIA_FENCE_GATE,
+  dark_oak_fence_gate: BlockType.DARK_OAK_FENCE_GATE,
+  mangrove_fence_gate: BlockType.MANGROVE_FENCE_GATE,
+  cherry_fence_gate: BlockType.CHERRY_FENCE_GATE,
+  stone_wall: BlockType.STONE_WALL,
+  cobblestone_wall: BlockType.COBBLESTONE_WALL,
+  mossy_cobblestone_wall: BlockType.MOSSY_COBBLESTONE_WALL,
+  stone_brick_wall: BlockType.STONE_BRICK_WALL,
+  brick_wall: BlockType.BRICK_WALL,
+  sandstone_wall: BlockType.SANDSTONE_WALL,
+  // Beds
+  red_bed: BlockType.RED_BED,
+  white_bed: BlockType.WHITE_BED,
+  blue_bed: BlockType.BLUE_BED,
+  green_bed: BlockType.GREEN_BED,
+  yellow_bed: BlockType.YELLOW_BED,
+  purple_bed: BlockType.PURPLE_BED,
+  black_bed: BlockType.BLACK_BED,
+  cyan_bed: BlockType.CYAN_BED,
+  // Furniture
+  oak_table: BlockType.OAK_TABLE,
+  spruce_table: BlockType.SPRUCE_TABLE,
+  dark_oak_table: BlockType.DARK_OAK_TABLE,
+  stone_table: BlockType.STONE_TABLE,
+  oak_chair: BlockType.OAK_CHAIR,
+  spruce_chair: BlockType.SPRUCE_CHAIR,
+  dark_oak_chair: BlockType.DARK_OAK_CHAIR,
+  wooden_stool: BlockType.WOODEN_STOOL,
+  oak_cabinet: BlockType.OAK_CABINET,
+  spruce_cabinet: BlockType.SPRUCE_CABINET,
+  decorative_shelf: BlockType.DECORATIVE_SHELF,
+  flower_pot: BlockType.FLOWER_POT,
+  armor_stand: BlockType.ARMOR_STAND,
+  // Wall Decor, Lighting & Props
+  painting: BlockType.PAINTING,
+  item_frame: BlockType.ITEM_FRAME,
+  chain: BlockType.CHAIN,
+  bell: BlockType.BELL,
+  white_candle: BlockType.WHITE_CANDLE,
+  red_candle: BlockType.RED_CANDLE,
+  blue_candle: BlockType.BLUE_CANDLE,
+  green_candle: BlockType.GREEN_CANDLE,
+  purple_candle: BlockType.PURPLE_CANDLE,
+  // Carpets, Banners & Plants
+  red_carpet: BlockType.RED_CARPET,
+  white_carpet: BlockType.WHITE_CARPET,
+  blue_carpet: BlockType.BLUE_CARPET,
+  green_carpet: BlockType.GREEN_CARPET,
+  yellow_carpet: BlockType.YELLOW_CARPET,
+  purple_carpet: BlockType.PURPLE_CARPET,
+  black_carpet: BlockType.BLACK_CARPET,
+  cyan_carpet: BlockType.CYAN_CARPET,
+  red_banner: BlockType.RED_BANNER,
+  blue_banner: BlockType.BLUE_BANNER,
+  white_banner: BlockType.WHITE_BANNER,
+  gold_banner: BlockType.GOLD_BANNER,
+  fern: BlockType.FERN,
+  lavender: BlockType.LAVENDER,
+  potted_shrub: BlockType.POTTED_SHRUB,
+  oak_sapling: BlockType.OAK_SAPLING,
+  // Slabs, Stairs, Panes & Architecture
+  oak_slab: BlockType.OAK_SLAB,
+  spruce_slab: BlockType.SPRUCE_SLAB,
+  birch_slab: BlockType.BIRCH_SLAB,
+  dark_oak_slab: BlockType.DARK_OAK_SLAB,
+  cherry_slab: BlockType.CHERRY_SLAB,
+  stone_slab: BlockType.STONE_SLAB,
+  cobblestone_slab: BlockType.COBBLESTONE_SLAB,
+  stone_brick_slab: BlockType.STONE_BRICK_SLAB,
+  brick_slab: BlockType.BRICK_SLAB,
+  sandstone_slab: BlockType.SANDSTONE_SLAB,
+  quartz_slab: BlockType.QUARTZ_SLAB,
+  smooth_stone_slab: BlockType.SMOOTH_STONE_SLAB,
+  oak_stairs: BlockType.OAK_STAIRS,
+  spruce_stairs: BlockType.SPRUCE_STAIRS,
+  birch_stairs: BlockType.BIRCH_STAIRS,
+  dark_oak_stairs: BlockType.DARK_OAK_STAIRS,
+  cherry_stairs: BlockType.CHERRY_STAIRS,
+  stone_stairs: BlockType.STONE_STAIRS,
+  cobblestone_stairs: BlockType.COBBLESTONE_STAIRS,
+  stone_brick_stairs: BlockType.STONE_BRICK_STAIRS,
+  brick_stairs: BlockType.BRICK_STAIRS,
+  sandstone_stairs: BlockType.SANDSTONE_STAIRS,
+  quartz_stairs: BlockType.QUARTZ_STAIRS,
+  roof_tile_stairs: BlockType.ROOF_TILE_STAIRS,
+  glass_pane: BlockType.GLASS_PANE,
+  stained_glass_pane_cyan: BlockType.STAINED_GLASS_PANE_CYAN,
+  stained_glass_pane_red: BlockType.STAINED_GLASS_PANE_RED,
+  stained_glass_pane_white: BlockType.STAINED_GLASS_PANE_WHITE,
+  quartz_pillar: BlockType.QUARTZ_PILLAR,
+  stone_pillar: BlockType.STONE_PILLAR,
+  wooden_beam: BlockType.WOODEN_BEAM,
+  terracotta_roof: BlockType.TERRACOTTA_ROOF,
+  slate_roof: BlockType.SLATE_ROOF,
+  slate_roof_stairs: BlockType.SLATE_ROOF_STAIRS,
+  slate_roof_slab: BlockType.SLATE_ROOF_SLAB,
+  polished_andesite: BlockType.POLISHED_ANDESITE,
+  checkered_tile: BlockType.CHECKERED_TILE,
 };
 
 export function getItemDisplayName(id: ItemId): string {
@@ -982,19 +1516,68 @@ export function getItemDisplayName(id: ItemId): string {
     .join(' ');
 }
 
-export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature' | 'lighting' | 'tools' | 'food' }[] = [
-  // Blocks
+export type CatalogCategory = 'blocks' | 'decor' | 'furniture' | 'nature' | 'lighting' | 'tools' | 'food';
+
+export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: CatalogCategory }[] = [
+  // Blocks & Architecture
   { id: 'stone_bricks', category: 'blocks' },
   { id: 'cracked_stone_bricks', category: 'blocks' },
   { id: 'smooth_stone', category: 'blocks' },
+  { id: 'polished_andesite', category: 'blocks' },
+  { id: 'checkered_tile', category: 'blocks' },
   { id: 'quartz_block', category: 'blocks' },
+  { id: 'quartz_pillar', category: 'blocks' },
+  { id: 'stone_pillar', category: 'blocks' },
+  { id: 'wooden_beam', category: 'blocks' },
+  { id: 'terracotta_roof', category: 'blocks' },
+  { id: 'slate_roof', category: 'blocks' },
   { id: 'oak_planks', category: 'blocks' },
+  { id: 'spruce_planks', category: 'blocks' },
+  { id: 'birch_planks', category: 'blocks' },
+  { id: 'jungle_planks', category: 'blocks' },
+  { id: 'acacia_planks', category: 'blocks' },
+  { id: 'dark_oak_planks', category: 'blocks' },
+  { id: 'mangrove_planks', category: 'blocks' },
+  { id: 'cherry_planks', category: 'blocks' },
   { id: 'oak_log', category: 'blocks' },
+  { id: 'spruce_log', category: 'blocks' },
+  { id: 'birch_log', category: 'blocks' },
+  { id: 'jungle_log', category: 'blocks' },
+  { id: 'acacia_log', category: 'blocks' },
+  { id: 'dark_oak_log', category: 'blocks' },
+  { id: 'mangrove_log', category: 'blocks' },
+  { id: 'cherry_log', category: 'blocks' },
   { id: 'cobblestone', category: 'blocks' },
   { id: 'mossy_cobblestone', category: 'blocks' },
   { id: 'bricks', category: 'blocks' },
   { id: 'sandstone', category: 'blocks' },
   { id: 'red_sandstone', category: 'blocks' },
+  { id: 'oak_slab', category: 'blocks' },
+  { id: 'spruce_slab', category: 'blocks' },
+  { id: 'birch_slab', category: 'blocks' },
+  { id: 'dark_oak_slab', category: 'blocks' },
+  { id: 'cherry_slab', category: 'blocks' },
+  { id: 'stone_slab', category: 'blocks' },
+  { id: 'cobblestone_slab', category: 'blocks' },
+  { id: 'stone_brick_slab', category: 'blocks' },
+  { id: 'brick_slab', category: 'blocks' },
+  { id: 'sandstone_slab', category: 'blocks' },
+  { id: 'quartz_slab', category: 'blocks' },
+  { id: 'smooth_stone_slab', category: 'blocks' },
+  { id: 'slate_roof_slab', category: 'blocks' },
+  { id: 'oak_stairs', category: 'blocks' },
+  { id: 'spruce_stairs', category: 'blocks' },
+  { id: 'birch_stairs', category: 'blocks' },
+  { id: 'dark_oak_stairs', category: 'blocks' },
+  { id: 'cherry_stairs', category: 'blocks' },
+  { id: 'stone_stairs', category: 'blocks' },
+  { id: 'cobblestone_stairs', category: 'blocks' },
+  { id: 'stone_brick_stairs', category: 'blocks' },
+  { id: 'brick_stairs', category: 'blocks' },
+  { id: 'sandstone_stairs', category: 'blocks' },
+  { id: 'quartz_stairs', category: 'blocks' },
+  { id: 'roof_tile_stairs', category: 'blocks' },
+  { id: 'slate_roof_stairs', category: 'blocks' },
   { id: 'white_concrete', category: 'blocks' },
   { id: 'black_concrete', category: 'blocks' },
   { id: 'yellow_concrete', category: 'blocks' },
@@ -1003,7 +1586,10 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'stained_glass_cyan', category: 'blocks' },
   { id: 'stained_glass_red', category: 'blocks' },
   { id: 'stained_glass_white', category: 'blocks' },
-  { id: 'bookshelf', category: 'blocks' },
+  { id: 'glass_pane', category: 'blocks' },
+  { id: 'stained_glass_pane_cyan', category: 'blocks' },
+  { id: 'stained_glass_pane_red', category: 'blocks' },
+  { id: 'stained_glass_pane_white', category: 'blocks' },
   { id: 'obsidian', category: 'blocks' },
   { id: 'bedrock', category: 'blocks' },
   { id: 'diamond_block', category: 'blocks' },
@@ -1016,6 +1602,87 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'slime_block', category: 'blocks' },
   { id: 'honey_block', category: 'blocks' },
   { id: 'netherrack', category: 'blocks' },
+  // Doors, Fences, Walls, Carpets, Paintings & Banners (Decor)
+  { id: 'oak_door', category: 'decor' },
+  { id: 'spruce_door', category: 'decor' },
+  { id: 'birch_door', category: 'decor' },
+  { id: 'jungle_door', category: 'decor' },
+  { id: 'acacia_door', category: 'decor' },
+  { id: 'dark_oak_door', category: 'decor' },
+  { id: 'mangrove_door', category: 'decor' },
+  { id: 'cherry_door', category: 'decor' },
+  { id: 'iron_door', category: 'decor' },
+  { id: 'oak_trapdoor', category: 'decor' },
+  { id: 'spruce_trapdoor', category: 'decor' },
+  { id: 'birch_trapdoor', category: 'decor' },
+  { id: 'jungle_trapdoor', category: 'decor' },
+  { id: 'acacia_trapdoor', category: 'decor' },
+  { id: 'dark_oak_trapdoor', category: 'decor' },
+  { id: 'mangrove_trapdoor', category: 'decor' },
+  { id: 'cherry_trapdoor', category: 'decor' },
+  { id: 'iron_trapdoor', category: 'decor' },
+  { id: 'oak_fence', category: 'decor' },
+  { id: 'spruce_fence', category: 'decor' },
+  { id: 'birch_fence', category: 'decor' },
+  { id: 'jungle_fence', category: 'decor' },
+  { id: 'acacia_fence', category: 'decor' },
+  { id: 'dark_oak_fence', category: 'decor' },
+  { id: 'mangrove_fence', category: 'decor' },
+  { id: 'cherry_fence', category: 'decor' },
+  { id: 'oak_fence_gate', category: 'decor' },
+  { id: 'spruce_fence_gate', category: 'decor' },
+  { id: 'birch_fence_gate', category: 'decor' },
+  { id: 'jungle_fence_gate', category: 'decor' },
+  { id: 'acacia_fence_gate', category: 'decor' },
+  { id: 'dark_oak_fence_gate', category: 'decor' },
+  { id: 'mangrove_fence_gate', category: 'decor' },
+  { id: 'cherry_fence_gate', category: 'decor' },
+  { id: 'stone_wall', category: 'decor' },
+  { id: 'cobblestone_wall', category: 'decor' },
+  { id: 'mossy_cobblestone_wall', category: 'decor' },
+  { id: 'stone_brick_wall', category: 'decor' },
+  { id: 'brick_wall', category: 'decor' },
+  { id: 'sandstone_wall', category: 'decor' },
+  { id: 'painting', category: 'decor' },
+  { id: 'item_frame', category: 'decor' },
+  { id: 'chain', category: 'decor' },
+  { id: 'bell', category: 'decor' },
+  { id: 'red_carpet', category: 'decor' },
+  { id: 'white_carpet', category: 'decor' },
+  { id: 'blue_carpet', category: 'decor' },
+  { id: 'green_carpet', category: 'decor' },
+  { id: 'yellow_carpet', category: 'decor' },
+  { id: 'purple_carpet', category: 'decor' },
+  { id: 'black_carpet', category: 'decor' },
+  { id: 'cyan_carpet', category: 'decor' },
+  { id: 'red_banner', category: 'decor' },
+  { id: 'blue_banner', category: 'decor' },
+  { id: 'white_banner', category: 'decor' },
+  { id: 'gold_banner', category: 'decor' },
+  // Furniture & Beds
+  { id: 'red_bed', category: 'furniture' },
+  { id: 'white_bed', category: 'furniture' },
+  { id: 'blue_bed', category: 'furniture' },
+  { id: 'green_bed', category: 'furniture' },
+  { id: 'yellow_bed', category: 'furniture' },
+  { id: 'purple_bed', category: 'furniture' },
+  { id: 'black_bed', category: 'furniture' },
+  { id: 'cyan_bed', category: 'furniture' },
+  { id: 'oak_table', category: 'furniture' },
+  { id: 'spruce_table', category: 'furniture' },
+  { id: 'dark_oak_table', category: 'furniture' },
+  { id: 'stone_table', category: 'furniture' },
+  { id: 'oak_chair', category: 'furniture' },
+  { id: 'spruce_chair', category: 'furniture' },
+  { id: 'dark_oak_chair', category: 'furniture' },
+  { id: 'wooden_stool', category: 'furniture' },
+  { id: 'bookshelf', category: 'furniture' },
+  { id: 'oak_cabinet', category: 'furniture' },
+  { id: 'spruce_cabinet', category: 'furniture' },
+  { id: 'decorative_shelf', category: 'furniture' },
+  { id: 'flower_pot', category: 'furniture' },
+  { id: 'armor_stand', category: 'furniture' },
+  { id: 'potted_shrub', category: 'furniture' },
   // Nature
   { id: 'grass', category: 'nature' },
   { id: 'dirt', category: 'nature' },
@@ -1029,6 +1696,10 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'oak_leaves', category: 'nature' },
   { id: 'poppy', category: 'nature' },
   { id: 'dandelion', category: 'nature' },
+  { id: 'blue_orchid', category: 'nature' },
+  { id: 'fern', category: 'nature' },
+  { id: 'lavender', category: 'nature' },
+  { id: 'oak_sapling', category: 'nature' },
   { id: 'water', category: 'nature' },
   { id: 'lava', category: 'nature' },
   // Lighting & Functional
@@ -1037,6 +1708,14 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'chest', category: 'lighting' },
   { id: 'torch', category: 'lighting' },
   { id: 'lantern', category: 'lighting' },
+  { id: 'soul_lantern', category: 'lighting' },
+  { id: 'candle', category: 'lighting' },
+  { id: 'soul_candle', category: 'lighting' },
+  { id: 'white_candle', category: 'lighting' },
+  { id: 'red_candle', category: 'lighting' },
+  { id: 'blue_candle', category: 'lighting' },
+  { id: 'green_candle', category: 'lighting' },
+  { id: 'purple_candle', category: 'lighting' },
   { id: 'sea_lantern', category: 'lighting' },
   { id: 'glowstone', category: 'lighting' },
   { id: 'redstone_lamp', category: 'lighting' },
@@ -1050,8 +1729,12 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'diamond_pickaxe', category: 'tools' },
   { id: 'diamond_axe', category: 'tools' },
   { id: 'diamond_shovel', category: 'tools' },
+  { id: 'diamond_hoe', category: 'tools' },
   { id: 'iron_sword', category: 'tools' },
   { id: 'iron_pickaxe', category: 'tools' },
+  { id: 'iron_hoe', category: 'tools' },
+  { id: 'stone_hoe', category: 'tools' },
+  { id: 'wooden_hoe', category: 'tools' },
   { id: 'bow', category: 'tools' },
   { id: 'arrow', category: 'tools' },
   { id: 'shield', category: 'tools' },
@@ -1066,6 +1749,11 @@ export const CREATIVE_CATALOG_ITEMS: { id: ItemId; category: 'blocks' | 'nature'
   { id: 'apple', category: 'food' },
   { id: 'bread', category: 'food' },
   { id: 'cooked_beef', category: 'food' },
+  { id: 'wheat_seeds', category: 'food' },
+  { id: 'wheat', category: 'food' },
+  { id: 'carrot', category: 'food' },
+  { id: 'potato', category: 'food' },
+  { id: 'baked_potato', category: 'food' },
   { id: 'diamond', category: 'food' },
   { id: 'iron_ingot', category: 'food' },
   { id: 'gold_ingot', category: 'food' },
@@ -1078,18 +1766,22 @@ export const ITEM_MAX_DURABILITY: Partial<Record<ItemId, number>> = {
   wooden_pickaxe: 60,
   wooden_axe: 60,
   wooden_shovel: 60,
+  wooden_hoe: 60,
   stone_sword: 132,
   stone_pickaxe: 132,
   stone_axe: 132,
   stone_shovel: 132,
+  stone_hoe: 132,
   iron_sword: 251,
   iron_pickaxe: 251,
   iron_axe: 251,
   iron_shovel: 251,
+  iron_hoe: 251,
   diamond_sword: 1562,
   diamond_pickaxe: 1562,
   diamond_axe: 1562,
   diamond_shovel: 1562,
+  diamond_hoe: 1562,
   bow: 384,
   shield: 336,
   lightning_trident: 512,
@@ -1103,4 +1795,256 @@ export const FOOD_RESTORE: Partial<Record<ItemId, { hunger: number; saturation: 
   cooked_beef: { hunger: 8, saturation: 12.8 },
   raw_beef: { hunger: 3, saturation: 1.8 },
   golden_apple: { hunger: 8, saturation: 9.6 },
+  carrot: { hunger: 3, saturation: 3.6 },
+  potato: { hunger: 1, saturation: 0.6 },
+  baked_potato: { hunger: 5, saturation: 6.0 },
 };
+
+export const SEED_TO_CROP: Record<string, BlockType> = {
+  wheat_seeds: BlockType.WHEAT_0,
+  carrot: BlockType.CARROTS_0,
+  potato: BlockType.POTATOES_0,
+};
+
+export function isHoeItem(itemId: string): boolean {
+  return (
+    itemId === 'wooden_hoe' ||
+    itemId === 'stone_hoe' ||
+    itemId === 'iron_hoe' ||
+    itemId === 'diamond_hoe'
+  );
+}
+
+export function isFarmlandBlock(type: BlockType): boolean {
+  return type === BlockType.FARMLAND || type === BlockType.FARMLAND_WET;
+}
+
+export function isCropBlock(type: BlockType): boolean {
+  return type >= BlockType.WHEAT_0 && type <= BlockType.POTATOES_3;
+}
+
+export function isMatureCrop(type: BlockType): boolean {
+  return type === BlockType.WHEAT_7 || type === BlockType.CARROTS_3 || type === BlockType.POTATOES_3;
+}
+
+export function getNextCropStage(type: BlockType): BlockType | null {
+  if (type >= BlockType.WHEAT_0 && type < BlockType.WHEAT_7) return (type + 1) as BlockType;
+  if (type >= BlockType.CARROTS_0 && type < BlockType.CARROTS_3) return (type + 1) as BlockType;
+  if (type >= BlockType.POTATOES_0 && type < BlockType.POTATOES_3) return (type + 1) as BlockType;
+  return null;
+}
+
+export function computeCropDrops(
+  cropType: BlockType,
+  rng: () => number = Math.random
+): { itemId: ItemId; count: number }[] {
+  if (cropType === BlockType.WHEAT_7) {
+    return [
+      { itemId: 'wheat', count: 1 },
+      { itemId: 'wheat_seeds', count: 1 + Math.floor(rng() * 3) },
+    ];
+  }
+  if (cropType >= BlockType.WHEAT_0 && cropType < BlockType.WHEAT_7) {
+    return [{ itemId: 'wheat_seeds', count: 1 }];
+  }
+  if (cropType === BlockType.CARROTS_3) {
+    return [{ itemId: 'carrot', count: 1 + Math.floor(rng() * 4) }];
+  }
+  if (cropType >= BlockType.CARROTS_0 && cropType < BlockType.CARROTS_3) {
+    return [{ itemId: 'carrot', count: 1 }];
+  }
+  if (cropType === BlockType.POTATOES_3) {
+    return [{ itemId: 'potato', count: 1 + Math.floor(rng() * 4) }];
+  }
+  if (cropType >= BlockType.POTATOES_0 && cropType < BlockType.POTATOES_3) {
+    return [{ itemId: 'potato', count: 1 }];
+  }
+  return [];
+}
+
+// Decoration, Furniture & Building Block Classification Helpers
+export function isDoorBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_DOOR && t <= BlockType.IRON_DOOR;
+}
+export function isTrapdoorBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_TRAPDOOR && t <= BlockType.IRON_TRAPDOOR;
+}
+export function isFenceBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_FENCE && t <= BlockType.CHERRY_FENCE;
+}
+export function isFenceGateBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_FENCE_GATE && t <= BlockType.CHERRY_FENCE_GATE;
+}
+export function isWallBlock(t: BlockType): boolean {
+  return t >= BlockType.STONE_WALL && t <= BlockType.SANDSTONE_WALL;
+}
+export function isBedBlock(t: BlockType): boolean {
+  return t >= BlockType.RED_BED && t <= BlockType.CYAN_BED;
+}
+export function isTableBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_TABLE && t <= BlockType.STONE_TABLE;
+}
+export function isChairBlock(t: BlockType): boolean {
+  return t >= BlockType.OAK_CHAIR && t <= BlockType.WOODEN_STOOL;
+}
+export function isCabinetBlock(t: BlockType): boolean {
+  return t === BlockType.OAK_CABINET || t === BlockType.SPRUCE_CABINET || t === BlockType.DECORATIVE_SHELF;
+}
+export function isCarpetBlock(t: BlockType): boolean {
+  return t >= BlockType.RED_CARPET && t <= BlockType.CYAN_CARPET;
+}
+export function isBannerBlock(t: BlockType): boolean {
+  return t >= BlockType.RED_BANNER && t <= BlockType.GOLD_BANNER;
+}
+export function isCandleBlock(t: BlockType): boolean {
+  return t === BlockType.CANDLE || t === BlockType.SOUL_CANDLE || (t >= BlockType.WHITE_CANDLE && t <= BlockType.PURPLE_CANDLE);
+}
+export function isLanternBlock(t: BlockType): boolean {
+  return t === BlockType.LANTERN || t === BlockType.SOUL_LANTERN;
+}
+export function isSlabBlock(t: BlockType): boolean {
+  return (t >= BlockType.OAK_SLAB && t <= BlockType.SMOOTH_STONE_SLAB) || t === BlockType.SLATE_ROOF_SLAB;
+}
+export function isStairBlock(t: BlockType): boolean {
+  return (t >= BlockType.OAK_STAIRS && t <= BlockType.ROOF_TILE_STAIRS) || t === BlockType.SLATE_ROOF_STAIRS;
+}
+export function isPaneBlock(t: BlockType): boolean {
+  return t >= BlockType.GLASS_PANE && t <= BlockType.STAINED_GLASS_PANE_WHITE;
+}
+export function isPlantBlock(t: BlockType): boolean {
+  return (
+    t === BlockType.POPPY ||
+    t === BlockType.DANDELION ||
+    t === BlockType.BLUE_ORCHID ||
+    t === BlockType.FERN ||
+    t === BlockType.LAVENDER ||
+    t === BlockType.OAK_SAPLING
+  );
+}
+export function isPottableFlowerItem(itemId: string): boolean {
+  return (
+    itemId === 'poppy' ||
+    itemId === 'dandelion' ||
+    itemId === 'blue_orchid' ||
+    itemId === 'fern' ||
+    itemId === 'lavender' ||
+    itemId === 'oak_sapling' ||
+    itemId === 'cactus'
+  );
+}
+export function isCustomDecorRendered(t: BlockType): boolean {
+  return (
+    isDoorBlock(t) ||
+    isTrapdoorBlock(t) ||
+    isFenceGateBlock(t) ||
+    isBedBlock(t) ||
+    isTableBlock(t) ||
+    isChairBlock(t) ||
+    isCabinetBlock(t) ||
+    t === BlockType.FLOWER_POT ||
+    t === BlockType.POTTED_SHRUB ||
+    t === BlockType.ARMOR_STAND ||
+    t === BlockType.PAINTING ||
+    t === BlockType.ITEM_FRAME ||
+    t === BlockType.CHAIN ||
+    t === BlockType.BELL ||
+    isLanternBlock(t) ||
+    isCandleBlock(t) ||
+    isBannerBlock(t)
+  );
+}
+export function isChunkShapedBlock(t: BlockType): boolean {
+  return isSlabBlock(t) || isStairBlock(t) || isFenceBlock(t) || isWallBlock(t) || isPaneBlock(t) || isCarpetBlock(t);
+}
+export function getBedColorHex(t: BlockType): string {
+  switch (t) {
+    case BlockType.RED_BED:
+    case BlockType.RED_CARPET:
+    case BlockType.RED_BANNER:
+    case BlockType.RED_CANDLE:
+      return '#c82d2d';
+    case BlockType.WHITE_BED:
+    case BlockType.WHITE_CARPET:
+    case BlockType.WHITE_BANNER:
+    case BlockType.WHITE_CANDLE:
+      return '#f1f5f9';
+    case BlockType.BLUE_BED:
+    case BlockType.BLUE_CARPET:
+    case BlockType.BLUE_BANNER:
+    case BlockType.BLUE_CANDLE:
+      return '#2563eb';
+    case BlockType.GREEN_BED:
+    case BlockType.GREEN_CARPET:
+    case BlockType.GREEN_CANDLE:
+      return '#228b3b';
+    case BlockType.YELLOW_BED:
+    case BlockType.YELLOW_CARPET:
+    case BlockType.GOLD_BANNER:
+      return '#eab308';
+    case BlockType.PURPLE_BED:
+    case BlockType.PURPLE_CARPET:
+    case BlockType.PURPLE_CANDLE:
+      return '#8b35d6';
+    case BlockType.BLACK_BED:
+    case BlockType.BLACK_CARPET:
+      return '#20242c';
+    case BlockType.CYAN_BED:
+    case BlockType.CYAN_CARPET:
+      return '#0ea5b7';
+    default:
+      return '#c82d2d';
+  }
+}
+export function getWoodColorHex(t: BlockType): { primary: string; trim: string; isMetal?: boolean } {
+  switch (t) {
+    case BlockType.SPRUCE_DOOR:
+    case BlockType.SPRUCE_TRAPDOOR:
+    case BlockType.SPRUCE_FENCE:
+    case BlockType.SPRUCE_FENCE_GATE:
+    case BlockType.SPRUCE_TABLE:
+    case BlockType.SPRUCE_CHAIR:
+    case BlockType.SPRUCE_CABINET:
+      return { primary: '#5e4023', trim: '#3f2814' };
+    case BlockType.BIRCH_DOOR:
+    case BlockType.BIRCH_TRAPDOOR:
+    case BlockType.BIRCH_FENCE:
+    case BlockType.BIRCH_FENCE_GATE:
+    case BlockType.DECORATIVE_SHELF:
+      return { primary: '#cbb584', trim: '#9c8353' };
+    case BlockType.JUNGLE_DOOR:
+    case BlockType.JUNGLE_TRAPDOOR:
+    case BlockType.JUNGLE_FENCE:
+    case BlockType.JUNGLE_FENCE_GATE:
+      return { primary: '#9f6c4a', trim: '#6b442b' };
+    case BlockType.ACACIA_DOOR:
+    case BlockType.ACACIA_TRAPDOOR:
+    case BlockType.ACACIA_FENCE:
+    case BlockType.ACACIA_FENCE_GATE:
+      return { primary: '#a85932', trim: '#70371c' };
+    case BlockType.DARK_OAK_DOOR:
+    case BlockType.DARK_OAK_TRAPDOOR:
+    case BlockType.DARK_OAK_FENCE:
+    case BlockType.DARK_OAK_FENCE_GATE:
+    case BlockType.DARK_OAK_TABLE:
+    case BlockType.DARK_OAK_CHAIR:
+      return { primary: '#3d2817', trim: '#26170b' };
+    case BlockType.MANGROVE_DOOR:
+    case BlockType.MANGROVE_TRAPDOOR:
+    case BlockType.MANGROVE_FENCE:
+    case BlockType.MANGROVE_FENCE_GATE:
+      return { primary: '#723131', trim: '#4b1c1c' };
+    case BlockType.CHERRY_DOOR:
+    case BlockType.CHERRY_TRAPDOOR:
+    case BlockType.CHERRY_FENCE:
+    case BlockType.CHERRY_FENCE_GATE:
+      return { primary: '#d89da6', trim: '#a66570' };
+    case BlockType.IRON_DOOR:
+    case BlockType.IRON_TRAPDOOR:
+      return { primary: '#cbd5e1', trim: '#64748b', isMetal: true };
+    case BlockType.STONE_TABLE:
+      return { primary: '#82878f', trim: '#565a61', isMetal: false };
+    default:
+      return { primary: '#8e6739', trim: '#583d1d' };
+  }
+}
+

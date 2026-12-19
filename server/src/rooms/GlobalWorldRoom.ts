@@ -8,7 +8,28 @@ import { SERVER_CONFIG } from '../config.js';
 import {
   addItemToSlots,
   FUEL_MAP,
+  getArmorSlotIndex,
+  getBlockDropItemId,
+  isArmorStandBlock,
+  isBannerBlock,
+  isBedBlock,
+  isCabinetBlock,
+  isCandleBlock,
+  isChairBlock,
+  isCropBlock,
+  isDoorBlock,
+  isFarmlandBlock,
+  isFenceGateBlock,
+  isHoeItem,
+  isLanternBlock,
+  isSlabBlock,
+  isStairBlock,
+  isTrapdoorBlock,
+  isWallAttachableDecor,
   ITEM_MAX_DURABILITY,
+  PAINTING_ARTWORKS,
+  POTTABLE_ITEMS,
+  SEED_TO_CROP,
   ServerSimulation,
   stepFurnaceContainer,
   VALID_MOB_TYPES,
@@ -26,17 +47,28 @@ import {
   type AdminModePayload,
   type AdminTimePayload,
   type AdminWeatherPayload,
+  type BedSleepPayload,
   type BlockBatchPayload,
   type BlockDelta,
   BlockType,
   type BlockUpdatePayload,
+  type CardinalFacing,
   type ChatPayload,
   CHUNK_HEIGHT,
   type ChunkModsRequestPayload,
   type ContainerActionPayload,
   type ContainerClosePayload,
+  type ContainerKind,
   type ContainerOpenPayload,
   type ContainerStateData,
+  type DecorInteractPayload,
+  type DecorPlacePayload,
+  type DecorRecord,
+  type DecorStateData,
+  type FarmHarvestPayload,
+  type FarmPlantPayload,
+  type FarmTillPayload,
+  type FarmTramplePayload,
   type ItemDropPayload,
   type ItemStackData,
   type MobAttackPayload,
@@ -51,6 +83,9 @@ import {
   type PvpDeathBroadcast,
   type PvpHitBroadcast,
   type PvpRespawnBroadcast,
+  type RespawnPointData,
+  type SeatSitPayload,
+  type SleepVoteState,
   type TntIgnitePayload,
   type TridentStrikePayload,
   VALID_BLOCK_TYPES,
@@ -87,6 +122,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   private inventoryCache = new Map<string, string | null>();
   private waypointsCache = new Map<string, string | null>();
   private advancementsCache = new Map<string, string | null>();
+  private respawnPointsCache = new Map<string, RespawnPointData | null>();
+  private sleepingPlayers = new Map<string, { bedX: number; bedY: number; bedZ: number }>();
+  private sittingPlayers = new Map<string, { x: number; y: number; z: number }>();
   private lastPersistedSignature = new Map<string, string>();
   private replacedSessionIds = new Set<string>();
   private spawnProtectedUntilMap = new Map<string, number>();
@@ -254,6 +292,18 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
     }, 250);
 
+    // 3b. Server-authoritative farming hydration & crop growth tick (1Hz)
+    this.clock.setInterval(() => {
+      if (this.state.players.size === 0) return;
+      const { deltas, cropPops } = this.simulation.stepFarming(1.0, this.state.weather);
+      if (deltas.length > 0) {
+        this.broadcastServerBlocks(deltas, 'farming', 'server_farming');
+      }
+      for (const pop of cropPops) {
+        this.simulation.spawnCropDropsAt(pop.cropType, pop.x, pop.y, pop.z);
+      }
+    }, 1000);
+
     // 4. Server-authoritative furnace smelting tick (400ms)
     this.clock.setInterval(() => {
       const containers = this.worldStore.getAllContainers();
@@ -345,6 +395,34 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     }
 
     const existing = this.worldStore.getPlayer(resolvedAuth.playerKey);
+    let parsedRespawn: RespawnPointData | null = null;
+    if (existing?.respawnJson) {
+      try {
+        const rp = JSON.parse(existing.respawnJson) as Partial<RespawnPointData> | null;
+        if (
+          rp &&
+          typeof rp.x === 'number' &&
+          typeof rp.y === 'number' &&
+          typeof rp.z === 'number' &&
+          typeof rp.bedX === 'number' &&
+          typeof rp.bedY === 'number' &&
+          typeof rp.bedZ === 'number'
+        ) {
+          parsedRespawn = {
+            x: rp.x,
+            y: rp.y,
+            z: rp.z,
+            bedX: rp.bedX,
+            bedY: rp.bedY,
+            bedZ: rp.bedZ,
+          };
+        }
+      } catch {
+        parsedRespawn = null;
+      }
+    }
+    this.respawnPointsCache.set(resolvedAuth.playerKey, parsedRespawn);
+
     const role: PlayerRole = resolvedAuth.isAdmin ? 'admin' : 'player';
 
     const gameMode =
@@ -353,9 +431,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         : SERVER_CONFIG.defaultGameMode;
 
     const wasSavedDead = existing ? existing.health <= 0 : false;
-    const rawSpawnX = existing && !wasSavedDead ? existing.x : SERVER_CONFIG.spawnPoint.x;
-    const rawSpawnY = existing && !wasSavedDead ? existing.y : SERVER_CONFIG.spawnPoint.y;
-    const rawSpawnZ = existing && !wasSavedDead ? existing.z : SERVER_CONFIG.spawnPoint.z;
+    let rawSpawnX = existing && !wasSavedDead ? existing.x : SERVER_CONFIG.spawnPoint.x;
+    let rawSpawnY = existing && !wasSavedDead ? existing.y : SERVER_CONFIG.spawnPoint.y;
+    let rawSpawnZ = existing && !wasSavedDead ? existing.z : SERVER_CONFIG.spawnPoint.z;
+    if (wasSavedDead) {
+      const resolvedSpawn = this.resolveSafeRespawnPoint(resolvedAuth.playerKey, client);
+      rawSpawnX = resolvedSpawn.x;
+      rawSpawnY = resolvedSpawn.y;
+      rawSpawnZ = resolvedSpawn.z;
+    }
     const safeSpawnY = this.terrain.findSafeSurfaceY(rawSpawnX, rawSpawnZ, rawSpawnY, (bx, by, bz) =>
       this.worldStore.getModifiedBlock(bx, by, bz)
     );
@@ -382,6 +466,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     player.deaths = existing ? existing.deaths : 0;
     player.isDead = false;
     player.isFlying = role === 'admin' && existing ? existing.isFlying : false;
+    player.isSitting = false;
+    player.isSleeping = false;
 
     this.firstSeenMap.set(client.sessionId, existing ? existing.firstSeen : now);
     this.inventoryCache.set(client.sessionId, existing ? existing.inventoryJson : null);
@@ -438,6 +524,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       inventoryJson,
       waypointsJson: this.waypointsCache.get(client.sessionId) ?? null,
       advancementsJson: this.advancementsCache.get(client.sessionId) ?? null,
+      respawnPoint: this.respawnPointsCache.get(player.playerKey) ?? null,
+      sleepVote: this.computeSleepVoteState(),
       modifiedBlockCount: this.worldStore.getModifiedBlockCount(),
       rules: {
         defaultGameMode: SERVER_CONFIG.defaultGameMode,
@@ -528,6 +616,31 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         player.armor = Math.max(0, Math.min(20, Math.round(payload.armor)));
       }
 
+      const activeBed = this.sleepingPlayers.get(client.sessionId);
+      if (activeBed) {
+        if (Math.hypot(payload.x - (activeBed.bedX + 0.5), payload.y - activeBed.bedY, payload.z - (activeBed.bedZ + 0.5)) > 2.4) {
+          this.sleepingPlayers.delete(client.sessionId);
+          player.isSleeping = false;
+          this.broadcastSleepVoteState();
+        } else {
+          player.isSleeping = true;
+        }
+      } else {
+        player.isSleeping = false;
+      }
+
+      const activeSeat = this.sittingPlayers.get(client.sessionId);
+      if (activeSeat) {
+        if (Math.hypot(payload.x - (activeSeat.x + 0.5), payload.y - activeSeat.y, payload.z - (activeSeat.z + 0.5)) > 1.6) {
+          this.sittingPlayers.delete(client.sessionId);
+          player.isSitting = false;
+        } else {
+          player.isSitting = true;
+        }
+      } else {
+        player.isSitting = false;
+      }
+
       player.isFlying = player.role === 'admin' ? Boolean(payload.isFlying) : false;
     });
 
@@ -550,6 +663,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
           changes: [{ x: payload.x, y: payload.y, z: payload.z }],
         });
         return;
+      }
+
+      if (payload.type === BlockType.AIR) {
+        const existingBlock = this.simulation.getBlock(payload.x, payload.y, payload.z);
+        if (isCropBlock(existingBlock)) {
+          this.handleAuthoritativeCropHarvest(client, player, payload.x, payload.y, payload.z);
+          return;
+        }
       }
 
       const rejected = this.commitAndBroadcastBlocks(client, player, result.accepted, 'build');
@@ -660,26 +781,31 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
 
       if (changes.length > 0) {
-        this.destroyContainersForAirChanges(changes);
+        const replacedCrops = this.collectReplacedCrops(changes, 'worldedit');
+        const prepared = this.prepareDecorChangesAndCascades(changes, player.playerKey, 'worldedit', player);
+        const finalChanges = prepared.finalChanges;
+        this.destroyContainersForAirChanges(finalChanges);
         const seq = ++this.nextBlockSeq;
-        this.worldStore.saveBlockBatch(changes, player.playerKey);
+        this.worldStore.saveBlockBatch(finalChanges, player.playerKey);
         this.worldStore.logAudit(
           player.playerKey,
           player.nickname,
           'worldedit',
-          `${payload.action} ${changes.length} blocks (${minX},${minY},${minZ})->(${maxX},${maxY},${maxZ})`
+          `${payload.action} ${finalChanges.length} blocks (${minX},${minY},${minZ})->(${maxX},${maxY},${maxZ})`
         );
+        const packetChanges = this.attachDecorMetaToChanges(finalChanges);
         this.broadcast(
           'block_batch',
           {
-            changes,
+            changes: packetChanges,
             source: 'worldedit',
             actorSessionId: client.sessionId,
             seq,
           },
           { except: client }
         );
-        client.send('block_ack', { seq, changes });
+        client.send('block_ack', { seq, changes: packetChanges });
+        this.handleFarmingBlockCascades(finalChanges, player.playerKey, replacedCrops);
       }
     });
 
@@ -802,7 +928,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       this.worldStore.saveTimeOfDay(norm, true);
     });
 
-    // Stream chunk block modifications
+    // Stream chunk block modifications & decor metadata
     this.onMessage('request_chunk_mods', (client, payload: ChunkModsRequestPayload) => {
       if (!payload || !Array.isArray(payload.chunks)) return;
       const bounded = payload.chunks
@@ -811,10 +937,11 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
       if (bounded.length === 0) return;
       const mods = this.worldStore.getChunkMods(bounded);
-      client.send('chunk_mods', { blocks: mods });
+      const decor = this.worldStore.getDecorInChunks(bounded);
+      client.send('chunk_mods', { blocks: mods, decor });
     });
 
-    // Shared Containers (Chest & Furnace)
+    // Shared Containers (Chest, Furnace, Cabinet & Shelf)
     this.onMessage('container_open', (client, payload: ContainerOpenPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -825,7 +952,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         return;
       }
 
-      const kind = payload.kind === 'furnace' ? 'furnace' : 'chest';
+      const blockAt = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      const derivedKind = this.getContainerKindFromBlock(blockAt);
+      const kind: ContainerKind =
+        derivedKind ??
+        (payload.kind === 'furnace' || payload.kind === 'cabinet' || payload.kind === 'shelf'
+          ? payload.kind
+          : 'chest');
+      const slotCount = kind === 'furnace' ? 3 : kind === 'shelf' ? 9 : 27;
       const key = `${payload.x},${payload.y},${payload.z}`;
       let container = this.worldStore.getContainer(payload.x, payload.y, payload.z);
       if (!container || container.kind !== kind) {
@@ -834,7 +968,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
           y: payload.y,
           z: payload.z,
           kind,
-          slots: new Array(kind === 'furnace' ? 3 : 27).fill(null),
+          slots: new Array(slotCount).fill(null),
           burnTime: 0,
           maxBurnTime: 0,
           cookTime: 0,
@@ -884,6 +1018,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         return;
       }
 
+      const isStorageContainer = container.kind === 'chest' || container.kind === 'cabinet' || container.kind === 'shelf';
+      const storageSlotCap = container.slots.length;
+
       if ((payload.action as string) === 'set_slots') {
         client.send('error_notice', {
           message: 'Direct container slot overwrites are disabled; use atomic container actions.',
@@ -891,10 +1028,10 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         return;
       } else if (
         payload.action === 'chest_click' &&
-        container.kind === 'chest' &&
+        isStorageContainer &&
         typeof payload.slotIndex === 'number' &&
         payload.slotIndex >= 0 &&
-        payload.slotIndex < 27
+        payload.slotIndex < storageSlotCap
       ) {
         const inv = this.getOrInitInventoryArray(client.sessionId);
         const curChest = container.slots[payload.slotIndex];
@@ -918,13 +1055,13 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         this.sendInventorySync(client, client.sessionId, invJson, 'chest_click');
       } else if (
         payload.action === 'chest_move' &&
-        container.kind === 'chest' &&
+        isStorageContainer &&
         typeof payload.fromIndex === 'number' &&
         typeof payload.slotIndex === 'number' &&
         payload.fromIndex >= 0 &&
-        payload.fromIndex < 27 &&
+        payload.fromIndex < storageSlotCap &&
         payload.slotIndex >= 0 &&
-        payload.slotIndex < 27 &&
+        payload.slotIndex < storageSlotCap &&
         payload.fromIndex !== payload.slotIndex
       ) {
         const src = container.slots[payload.fromIndex];
@@ -950,13 +1087,13 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         }
       } else if (
         payload.action === 'chest_swap_with_inv' &&
-        container.kind === 'chest' &&
+        isStorageContainer &&
         typeof payload.slotIndex === 'number' &&
         payload.slotIndex >= 0 &&
         payload.slotIndex < 36 &&
         typeof payload.chestSlotIndex === 'number' &&
         payload.chestSlotIndex >= 0 &&
-        payload.chestSlotIndex < 27
+        payload.chestSlotIndex < storageSlotCap
       ) {
         const inv = this.getOrInitInventoryArray(client.sessionId);
         const invItem = inv[payload.slotIndex];
@@ -1004,7 +1141,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         this.sendInventorySync(client, client.sessionId, invJson, 'chest_swap_with_inv');
       } else if (
         payload.action === 'chest_deposit' &&
-        container.kind === 'chest' &&
+        isStorageContainer &&
         typeof payload.slotIndex === 'number' &&
         payload.slotIndex >= 0 &&
         payload.slotIndex < 36
@@ -1560,25 +1697,22 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
     });
 
-    // Server-authoritative PvP / global world respawn (NO spawn protection for admins)
+    // Server-authoritative PvP / global world respawn (Bed Respawn Point + Safe Fallback)
     this.onMessage('pvp_respawn', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (!player.isDead && player.health > 0) return;
 
       const now = Date.now();
+      this.clearPlayerSleepAndSit(client.sessionId);
+      const respawn = this.resolveSafeRespawnPoint(player.playerKey, client);
       player.isDead = false;
       player.health = SERVER_CONFIG.pvp.maxHealth;
       player.hunger = 20;
       player.oxygen = 20;
-      player.x = SERVER_CONFIG.spawnPoint.x;
-      player.z = SERVER_CONFIG.spawnPoint.z;
-      player.y = this.terrain.findSafeSurfaceY(
-        SERVER_CONFIG.spawnPoint.x,
-        SERVER_CONFIG.spawnPoint.z,
-        SERVER_CONFIG.spawnPoint.y,
-        (bx, by, bz) => this.worldStore.getModifiedBlock(bx, by, bz)
-      );
+      player.x = respawn.x;
+      player.y = respawn.y;
+      player.z = respawn.z;
       player.yaw = 0;
       player.pitch = 0;
       this.lastPvpHitAtMap.delete(client.sessionId);
@@ -1721,6 +1855,1233 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
       this.persistSinglePlayer(player, now);
     });
+
+    // Server-authoritative Farming: Till Dirt/Grass with Hoe
+    this.onMessage('farm_till', (client, payload: FarmTillPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (payload.y <= 1 || payload.y >= CHUNK_HEIGHT - 1) return;
+      if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
+
+      const dist = Math.hypot(
+        payload.x + 0.5 - player.x,
+        payload.y + 0.5 - (player.y + 1.6),
+        payload.z + 0.5 - player.z
+      );
+      if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        return;
+      }
+
+      const targetBlock = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      const aboveBlock = this.simulation.getBlock(payload.x, payload.y + 1, payload.z);
+      if ((targetBlock !== BlockType.GRASS && targetBlock !== BlockType.DIRT) || aboveBlock !== BlockType.AIR) {
+        return;
+      }
+
+      const isCreative = player.gameMode === 'creative';
+      const inv = this.getOrInitInventoryArray(client.sessionId);
+      let resolvedSlotIdx = -1;
+      if (
+        typeof payload.slotIndex === 'number' &&
+        Number.isInteger(payload.slotIndex) &&
+        payload.slotIndex >= 0 &&
+        payload.slotIndex < 36
+      ) {
+        const s = inv[payload.slotIndex];
+        if (s && isHoeItem(s.id)) {
+          resolvedSlotIdx = payload.slotIndex;
+        }
+      }
+      if (resolvedSlotIdx === -1 && isHoeItem(player.heldItem)) {
+        for (let i = 0; i < 9; i++) {
+          if (inv[i]?.id === player.heldItem) {
+            resolvedSlotIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (!isCreative && resolvedSlotIdx === -1) {
+        return;
+      }
+      if (isCreative && resolvedSlotIdx === -1 && !isHoeItem(player.heldItem)) {
+        return;
+      }
+
+      if (!isCreative && resolvedSlotIdx >= 0) {
+        if (typeof payload.clientInvSeq === 'number' && Number.isFinite(payload.clientInvSeq) && payload.clientInvSeq >= 0) {
+          const seqVal = Math.floor(payload.clientInvSeq);
+          const prevAck = this.lastAckedClientInvSeq.get(client.sessionId) ?? 0;
+          if (seqVal > prevAck) {
+            this.lastAckedClientInvSeq.set(client.sessionId, seqVal);
+          }
+          this.lastAckedClientInvSeqByPlayerKey.set(player.playerKey, seqVal);
+        }
+        const toolSlot = inv[resolvedSlotIdx]!;
+        const maxDur = toolSlot.maxDurability ?? ITEM_MAX_DURABILITY[toolSlot.id] ?? 60;
+        const nextDur = (toolSlot.durability ?? maxDur) - 1;
+        if (nextDur <= 0) {
+          inv[resolvedSlotIdx] = null;
+        } else {
+          inv[resolvedSlotIdx] = { ...toolSlot, durability: nextDur, maxDurability: maxDur };
+        }
+        const invJson = JSON.stringify(inv);
+        this.inventoryCache.set(client.sessionId, invJson);
+        this.persistSinglePlayer(player, Date.now());
+        this.sendInventorySync(client, client.sessionId, invJson, 'farm_till');
+      }
+
+      const hydrated = this.simulation.isFarmlandHydrated(payload.x, payload.y, payload.z, this.state.weather);
+      const nextType = hydrated ? BlockType.FARMLAND_WET : BlockType.FARMLAND;
+      this.commitAndBroadcastBlocks(client, player, [{ x: payload.x, y: payload.y, z: payload.z, type: nextType }], 'farming');
+    });
+
+    // Server-authoritative Farming: Plant Seeds/Carrots/Potatoes on Farmland
+    this.onMessage('farm_plant', (client, payload: FarmPlantPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (payload.y <= 1 || payload.y >= CHUNK_HEIGHT - 1) return;
+      if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
+
+      const dist = Math.hypot(
+        payload.x + 0.5 - player.x,
+        payload.y + 0.5 - (player.y + 1.6),
+        payload.z + 0.5 - player.z
+      );
+      if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        return;
+      }
+
+      const belowBlock = this.simulation.getBlock(payload.x, payload.y - 1, payload.z);
+      const targetBlock = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      if (!isFarmlandBlock(belowBlock) || targetBlock !== BlockType.AIR) {
+        return;
+      }
+
+      const isCreative = player.gameMode === 'creative';
+      const inv = this.getOrInitInventoryArray(client.sessionId);
+      let resolvedSlotIdx = -1;
+      if (
+        typeof payload.slotIndex === 'number' &&
+        Number.isInteger(payload.slotIndex) &&
+        payload.slotIndex >= 0 &&
+        payload.slotIndex < 36
+      ) {
+        const s = inv[payload.slotIndex];
+        if (s && s.count > 0 && SEED_TO_CROP[s.id] !== undefined) {
+          resolvedSlotIdx = payload.slotIndex;
+        }
+      }
+      if (resolvedSlotIdx === -1) {
+        const candidateSeed = typeof payload.seedItem === 'string' ? payload.seedItem : player.heldItem;
+        if (SEED_TO_CROP[candidateSeed] !== undefined) {
+          for (let i = 0; i < 9; i++) {
+            const s = inv[i];
+            if (s && s.count > 0 && s.id === candidateSeed) {
+              resolvedSlotIdx = i;
+              break;
+            }
+          }
+        }
+      }
+
+      let seedId = resolvedSlotIdx >= 0 ? inv[resolvedSlotIdx]!.id : '';
+      if (!seedId && isCreative) {
+        const candidate = typeof payload.seedItem === 'string' && SEED_TO_CROP[payload.seedItem] !== undefined
+          ? payload.seedItem
+          : player.heldItem;
+        if (SEED_TO_CROP[candidate] !== undefined) {
+          seedId = candidate;
+        }
+      }
+
+      const cropBlock = SEED_TO_CROP[seedId];
+      if (cropBlock === undefined) return;
+
+      if (!isCreative) {
+        if (resolvedSlotIdx === -1) return;
+        if (typeof payload.clientInvSeq === 'number' && Number.isFinite(payload.clientInvSeq) && payload.clientInvSeq >= 0) {
+          const seqVal = Math.floor(payload.clientInvSeq);
+          const prevAck = this.lastAckedClientInvSeq.get(client.sessionId) ?? 0;
+          if (seqVal > prevAck) {
+            this.lastAckedClientInvSeq.set(client.sessionId, seqVal);
+          }
+          this.lastAckedClientInvSeqByPlayerKey.set(player.playerKey, seqVal);
+        }
+        const slot = inv[resolvedSlotIdx]!;
+        if (slot.count > 1) {
+          inv[resolvedSlotIdx] = { ...slot, count: slot.count - 1 };
+        } else {
+          inv[resolvedSlotIdx] = null;
+        }
+        const invJson = JSON.stringify(inv);
+        this.inventoryCache.set(client.sessionId, invJson);
+        this.persistSinglePlayer(player, Date.now());
+        this.sendInventorySync(client, client.sessionId, invJson, 'farm_plant');
+      }
+
+      this.commitAndBroadcastBlocks(client, player, [{ x: payload.x, y: payload.y, z: payload.z, type: cropBlock }], 'farming');
+    });
+
+    // Server-authoritative Farming: Harvest Mature or Immature Crops
+    this.onMessage('farm_harvest', (client, payload: FarmHarvestPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
+
+      const dist = Math.hypot(
+        payload.x + 0.5 - player.x,
+        payload.y + 0.5 - (player.y + 1.6),
+        payload.z + 0.5 - player.z
+      );
+      if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        return;
+      }
+
+      this.handleAuthoritativeCropHarvest(client, player, payload.x, payload.y, payload.z);
+    });
+
+    // Server-authoritative Farming: Jump-Trampling Farmland back to Dirt
+    this.onMessage('farm_trample', (client, payload: FarmTramplePayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || player.isSneaking || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
+
+      const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 1 - player.y, payload.z + 0.5 - player.z);
+      if (dist > 3.8) return;
+
+      const cur = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      if (!isFarmlandBlock(cur)) return;
+
+      this.commitAndBroadcastBlocks(client, player, [{ x: payload.x, y: payload.y, z: payload.z, type: BlockType.DIRT }], 'farming');
+    });
+
+    // Server-authoritative Decoration, Door, Bed, Furniture, Painting & Shaped Block Placement
+    this.onMessage('decor_place', (client, payload: DecorPlacePayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (payload.y <= 0 || payload.y >= CHUNK_HEIGHT - 1) return;
+      if (typeof payload.type !== 'number' || !VALID_BLOCK_TYPES.has(payload.type)) return;
+      if (!this.antiGrief.checkDecorRate(client.sessionId)) return;
+
+      const dist = Math.hypot(
+        payload.x + 0.5 - player.x,
+        payload.y + 0.5 - (player.y + 1.6),
+        payload.z + 0.5 - player.z
+      );
+      if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        return;
+      }
+
+      const itemId = getBlockDropItemId(payload.type);
+      if (!itemId) return;
+
+      const facing: CardinalFacing =
+        payload.facing === 0 || payload.facing === 1 || payload.facing === 2 || payload.facing === 3
+          ? payload.facing
+          : 0;
+      const existing = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      const existingMeta = this.worldStore.getDecorMeta(payload.x, payload.y, payload.z);
+
+      // Case 1: Slab stacking into double slab
+      if (isSlabBlock(payload.type) && existing === payload.type && existingMeta?.half !== 'double') {
+        const consumed = this.consumeInventoryItem(client, player, itemId, payload.slotIndex, payload.clientInvSeq, 'decor_place');
+        if (!consumed) return;
+        const updatedMeta: DecorRecord = { x: payload.x, y: payload.y, z: payload.z, half: 'double' };
+        this.worldStore.saveDecorMeta(updatedMeta);
+        this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: payload.type, meta: { half: 'double' } });
+        return;
+      }
+
+      // Case 2: Stacking 1..4 Candles of matching block type
+      if (isCandleBlock(payload.type) && existing === payload.type) {
+        const count = existingMeta?.candles ?? 1;
+        if (count >= 4) return;
+        const consumed = this.consumeInventoryItem(client, player, itemId, payload.slotIndex, payload.clientInvSeq, 'decor_place');
+        if (!consumed) return;
+        const nextMeta: DecorStateData = { ...existingMeta, candles: count + 1, lit: existingMeta?.lit !== false };
+        this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+        this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: payload.type, meta: nextMeta });
+        return;
+      }
+
+      if (existing !== BlockType.AIR && existing !== BlockType.WATER) {
+        return;
+      }
+
+      const deltaVec = this.facingToDelta(facing);
+      const toPlace: { x: number; y: number; z: number; type: BlockType; meta: DecorStateData }[] = [];
+
+      if (isDoorBlock(payload.type)) {
+        if (payload.y + 1 >= CHUNK_HEIGHT) return;
+        const above = this.simulation.getBlock(payload.x, payload.y + 1, payload.z);
+        if (above !== BlockType.AIR) return;
+        const leftDelta = this.getLeftNeighborDelta(facing);
+        const leftBlock = this.simulation.getBlock(payload.x + leftDelta.dx, payload.y, payload.z + leftDelta.dz);
+        const leftMeta = this.worldStore.getDecorMeta(payload.x + leftDelta.dx, payload.y, payload.z + leftDelta.dz);
+        const rightBlock = this.simulation.getBlock(payload.x - leftDelta.dx, payload.y, payload.z - leftDelta.dz);
+        const rightMeta = this.worldStore.getDecorMeta(payload.x - leftDelta.dx, payload.y, payload.z - leftDelta.dz);
+        let hinge: 'left' | 'right' = 'left';
+        if (leftBlock === payload.type && leftMeta?.facing === facing && leftMeta?.hinge !== 'right') {
+          hinge = 'right';
+        } else if (rightBlock === payload.type && rightMeta?.facing === facing && rightMeta?.hinge === 'right') {
+          hinge = 'left';
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, open: false, part: 'lower', hinge },
+        });
+        toPlace.push({
+          x: payload.x,
+          y: payload.y + 1,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, open: false, part: 'upper', hinge },
+        });
+      } else if (isBedBlock(payload.type)) {
+        const hx = payload.x + deltaVec.dx;
+        const hz = payload.z + deltaVec.dz;
+        if (!this.antiGrief.validateCoordinates(hx, payload.y, hz)) return;
+        const headExisting = this.simulation.getBlock(hx, payload.y, hz);
+        if (headExisting !== BlockType.AIR && headExisting !== BlockType.WATER) {
+          client.send('error_notice', { message: 'Not enough space for bed (requires 2 blocks).' });
+          return;
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, part: 'foot' },
+        });
+        toPlace.push({
+          x: hx,
+          y: payload.y,
+          z: hz,
+          type: payload.type,
+          meta: { facing, part: 'head' },
+        });
+      } else if (isArmorStandBlock(payload.type)) {
+        if (payload.y + 1 >= CHUNK_HEIGHT) return;
+        const above = this.simulation.getBlock(payload.x, payload.y + 1, payload.z);
+        if (above !== BlockType.AIR) {
+          client.send('error_notice', { message: 'Armor stand requires 2 blocks of vertical space.' });
+          return;
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, part: 'lower', armor: [null, null, null, null] },
+        });
+        toPlace.push({
+          x: payload.x,
+          y: payload.y + 1,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, part: 'upper' },
+        });
+      } else if (payload.type === BlockType.PAINTING) {
+        const wallBlock = this.simulation.getBlock(payload.x + deltaVec.dx, payload.y, payload.z + deltaVec.dz);
+        if (!this.terrain.isSolid(wallBlock)) {
+          client.send('error_notice', { message: 'Paintings must be mounted on a solid wall.' });
+          return;
+        }
+        const artIdx =
+          typeof payload.artId === 'number' && Number.isInteger(payload.artId)
+            ? ((payload.artId % PAINTING_ARTWORKS.length) + PAINTING_ARTWORKS.length) % PAINTING_ARTWORKS.length
+            : Math.floor(Math.random() * PAINTING_ARTWORKS.length);
+        let chosen = PAINTING_ARTWORKS[artIdx]!;
+        // Verify space for multi-block painting along local +X and +Y; fall back to 1x1 if obstructed
+        const rightSpan = this.getRightSpanDelta(facing);
+        let fits = true;
+        for (let wx = 0; wx < chosen.w && fits; wx++) {
+          for (let hy = 0; hy < chosen.h && fits; hy++) {
+            const cx = payload.x + rightSpan.dx * wx;
+            const cy = payload.y + hy;
+            const cz = payload.z + rightSpan.dz * wx;
+            if (cy >= CHUNK_HEIGHT) {
+              fits = false;
+              break;
+            }
+            const wallBehind = this.simulation.getBlock(cx + deltaVec.dx, cy, cz + deltaVec.dz);
+            const frontCell = this.simulation.getBlock(cx, cy, cz);
+            if (!this.terrain.isSolid(wallBehind) || (frontCell !== BlockType.AIR && !(wx === 0 && hy === 0))) {
+              fits = false;
+            }
+          }
+        }
+        if (!fits) {
+          chosen = PAINTING_ARTWORKS[artIdx % 2]!;
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: {
+            facing,
+            wallMounted: true,
+            artId: chosen.artId,
+            artW: chosen.w,
+            artH: chosen.h,
+          },
+        });
+      } else if (payload.type === BlockType.ITEM_FRAME) {
+        const wallBlock = this.simulation.getBlock(payload.x + deltaVec.dx, payload.y, payload.z + deltaVec.dz);
+        if (!this.terrain.isSolid(wallBlock)) {
+          client.send('error_notice', { message: 'Item Frames must be placed against a solid wall.' });
+          return;
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, wallMounted: true, itemId: null, rotation: 0 },
+        });
+      } else if (isBannerBlock(payload.type)) {
+        const wallMounted = Boolean(payload.wallMounted);
+        if (wallMounted) {
+          const wallBlock = this.simulation.getBlock(payload.x + deltaVec.dx, payload.y, payload.z + deltaVec.dz);
+          if (!this.terrain.isSolid(wallBlock)) return;
+        }
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, wallMounted },
+        });
+      } else if (isTrapdoorBlock(payload.type)) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, half: payload.half === 'top' ? 'top' : 'bottom', open: false },
+        });
+      } else if (isFenceGateBlock(payload.type)) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, open: false },
+        });
+      } else if (isSlabBlock(payload.type)) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { half: payload.half === 'top' ? 'top' : 'bottom' },
+        });
+      } else if (isStairBlock(payload.type)) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing, half: payload.half === 'top' ? 'top' : 'bottom' },
+        });
+      } else if (isLanternBlock(payload.type)) {
+        const above = payload.y + 1 < CHUNK_HEIGHT ? this.simulation.getBlock(payload.x, payload.y + 1, payload.z) : BlockType.AIR;
+        const canHang = this.terrain.isSolid(above) || above === BlockType.CHAIN;
+        const below = payload.y > 0 ? this.simulation.getBlock(payload.x, payload.y - 1, payload.z) : BlockType.STONE;
+        const hanging = canHang && (Boolean(payload.hanging) || !this.terrain.isSolid(below));
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { hanging },
+        });
+      } else if (isCandleBlock(payload.type)) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { candles: 1, lit: true },
+        });
+      } else if (payload.type === BlockType.FLOWER_POT) {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { pottedItem: null },
+        });
+      } else {
+        toPlace.push({
+          x: payload.x,
+          y: payload.y,
+          z: payload.z,
+          type: payload.type,
+          meta: { facing },
+        });
+      }
+
+      const consumed = this.consumeInventoryItem(client, player, itemId, payload.slotIndex, payload.clientInvSeq, 'decor_place');
+      if (!consumed) return;
+
+      for (const p of toPlace) {
+        this.worldStore.saveDecorMeta({ x: p.x, y: p.y, z: p.z, ...p.meta });
+        if (isCabinetBlock(p.type)) {
+          const cKind: ContainerKind = p.type === BlockType.DECORATIVE_SHELF ? 'shelf' : 'cabinet';
+          this.worldStore.saveContainer({
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            kind: cKind,
+            slots: new Array(cKind === 'shelf' ? 9 : 27).fill(null),
+          });
+        }
+      }
+
+      const deltas: BlockDelta[] = toPlace.map((p) => ({ x: p.x, y: p.y, z: p.z, type: p.type }));
+      this.commitAndBroadcastBlocks(client, player, deltas, 'decor');
+    });
+
+    // Server-authoritative Decoration & Furniture Interactions
+    this.onMessage('decor_interact', (client, payload: DecorInteractPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (!this.antiGrief.checkDecorRate(client.sessionId)) return;
+
+      const dist = Math.hypot(
+        payload.x + 0.5 - player.x,
+        payload.y + 0.5 - (player.y + 1.6),
+        payload.z + 0.5 - player.z
+      );
+      if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        return;
+      }
+
+      const blockType = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      const curMeta: DecorStateData = this.worldStore.getDecorMeta(payload.x, payload.y, payload.z) ?? {};
+
+      // 1. Doors (+ linked double-door & vertical half)
+      if (isDoorBlock(blockType)) {
+        const nextOpen = !curMeta.open;
+        const lowerY = curMeta.part === 'upper' ? payload.y - 1 : payload.y;
+        const upperY = lowerY + 1;
+        const updatedCoords: { x: number; y: number; z: number }[] = [];
+
+        const toggleSingleDoorAt = (dx: number, dz: number, forceMatch?: { facing: CardinalFacing; requiredHinge: 'left' | 'right' }) => {
+          const lb = this.simulation.getBlock(dx, lowerY, dz);
+          if (lb !== blockType) return;
+          const lm: DecorStateData = this.worldStore.getDecorMeta(dx, lowerY, dz) ?? {};
+          const facing = (lm.facing ?? 0) as CardinalFacing;
+          const hinge = lm.hinge === 'right' ? 'right' : 'left';
+          if (forceMatch && (facing !== forceMatch.facing || hinge !== forceMatch.requiredHinge)) return;
+          const nextLower: DecorRecord = { x: dx, y: lowerY, z: dz, ...lm, part: 'lower', open: nextOpen };
+          this.worldStore.saveDecorMeta(nextLower);
+          updatedCoords.push({ x: dx, y: lowerY, z: dz });
+          if (upperY < CHUNK_HEIGHT && this.simulation.getBlock(dx, upperY, dz) === blockType) {
+            const um: DecorStateData = this.worldStore.getDecorMeta(dx, upperY, dz) ?? {};
+            const nextUpper: DecorRecord = { x: dx, y: upperY, z: dz, ...um, facing, hinge, part: 'upper', open: nextOpen };
+            this.worldStore.saveDecorMeta(nextUpper);
+            updatedCoords.push({ x: dx, y: upperY, z: dz });
+          }
+        };
+
+        toggleSingleDoorAt(payload.x, payload.z);
+        const doorFacing = (curMeta.facing ?? 0) as CardinalFacing;
+        const hingeSide = curMeta.hinge === 'right' ? 'right' : 'left';
+        const leftDir = this.getLeftNeighborDelta(doorFacing);
+        if (hingeSide === 'right') {
+          toggleSingleDoorAt(payload.x + leftDir.dx, payload.z + leftDir.dz, { facing: doorFacing, requiredHinge: 'left' });
+        } else {
+          toggleSingleDoorAt(payload.x - leftDir.dx, payload.z - leftDir.dz, { facing: doorFacing, requiredHinge: 'right' });
+        }
+
+        for (const c of updatedCoords) {
+          const meta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+          this.broadcast('decor_sync', { x: c.x, y: c.y, z: c.z, type: blockType, meta });
+        }
+        return;
+      }
+
+      // 2. Trapdoors & Fence Gates
+      if (isTrapdoorBlock(blockType) || isFenceGateBlock(blockType)) {
+        const nextMeta: DecorStateData = { ...curMeta, open: !curMeta.open };
+        this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+        this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+        return;
+      }
+
+      // 3. Village Bell
+      if (blockType === BlockType.BELL) {
+        this.broadcast('bell_ring', { x: payload.x, y: payload.y, z: payload.z, actorSessionId: client.sessionId });
+        return;
+      }
+
+      // 4. Candles (stack or toggle flame)
+      if (isCandleBlock(blockType)) {
+        const matchingItem = getBlockDropItemId(blockType);
+        const heldSlot = this.resolveSlotItem(client.sessionId, player, payload.slotIndex);
+        if (matchingItem && heldSlot.itemId === matchingItem && (curMeta.candles ?? 1) < 4) {
+          const consumed = this.consumeInventoryItem(client, player, matchingItem, payload.slotIndex, payload.clientInvSeq, 'decor_interact');
+          if (!consumed) return;
+          const nextMeta: DecorStateData = { ...curMeta, candles: (curMeta.candles ?? 1) + 1, lit: curMeta.lit !== false };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+        } else {
+          const nextMeta: DecorStateData = { ...curMeta, candles: curMeta.candles ?? 1, lit: !(curMeta.lit !== false) };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+        }
+        return;
+      }
+
+      // 5. Flower Pot
+      if (blockType === BlockType.FLOWER_POT) {
+        if (curMeta.pottedItem) {
+          const popped = curMeta.pottedItem;
+          const nextMeta: DecorStateData = { ...curMeta, pottedItem: null };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+          if (player.gameMode !== 'creative') {
+            this.giveOrDropItem(client, player, popped, 1, payload.x + 0.5, payload.y + 0.5, payload.z + 0.5);
+          }
+          return;
+        }
+        const held = this.resolveSlotItem(client.sessionId, player, payload.slotIndex);
+        if (held.itemId && POTTABLE_ITEMS.has(held.itemId)) {
+          const consumed = this.consumeInventoryItem(client, player, held.itemId, payload.slotIndex, payload.clientInvSeq, 'decor_interact');
+          if (!consumed) return;
+          const nextMeta: DecorStateData = { ...curMeta, pottedItem: held.itemId };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+        }
+        return;
+      }
+
+      // 6. Item Frame (insert or rotate 0..7)
+      if (blockType === BlockType.ITEM_FRAME) {
+        if (curMeta.itemId) {
+          const nextRot = ((curMeta.rotation ?? 0) + 1) % 8;
+          const nextMeta: DecorStateData = { ...curMeta, rotation: nextRot };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+          return;
+        }
+        const held = this.resolveSlotItem(client.sessionId, player, payload.slotIndex);
+        if (held.itemId) {
+          const consumed = this.consumeInventoryItem(client, player, held.itemId, payload.slotIndex, payload.clientInvSeq, 'decor_interact');
+          if (!consumed) return;
+          const nextMeta: DecorStateData = { ...curMeta, itemId: held.itemId, rotation: 0 };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: payload.y, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: payload.y, z: payload.z, type: blockType, meta: nextMeta });
+        }
+        return;
+      }
+
+      // 7. Armor Stand (equip/swap or remove armor)
+      if (blockType === BlockType.ARMOR_STAND) {
+        const anchorY = curMeta.part === 'upper' ? payload.y - 1 : payload.y;
+        if (this.simulation.getBlock(payload.x, anchorY, payload.z) !== BlockType.ARMOR_STAND) return;
+        const anchorMeta: DecorStateData = this.worldStore.getDecorMeta(payload.x, anchorY, payload.z) ?? { part: 'lower', facing: curMeta.facing ?? 0 };
+        const armorArr: (string | null)[] = Array.isArray(anchorMeta.armor) ? [...anchorMeta.armor.slice(0, 4)] : [null, null, null, null];
+        while (armorArr.length < 4) armorArr.push(null);
+
+        const held = this.resolveSlotItem(client.sessionId, player, payload.slotIndex);
+        const slotIdx = held.itemId ? getArmorSlotIndex(held.itemId) : -1;
+        if (held.itemId && slotIdx >= 0) {
+          const prevEquipped = armorArr[slotIdx] ?? null;
+          const consumed = this.consumeInventoryItem(client, player, held.itemId, payload.slotIndex, payload.clientInvSeq, 'decor_interact');
+          if (!consumed) return;
+          armorArr[slotIdx] = held.itemId;
+          const nextMeta: DecorStateData = { ...anchorMeta, part: 'lower', armor: armorArr };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: anchorY, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: anchorY, z: payload.z, type: BlockType.ARMOR_STAND, meta: nextMeta });
+          if (prevEquipped && player.gameMode !== 'creative') {
+            this.giveOrDropItem(client, player, prevEquipped, 1, payload.x + 0.5, anchorY + 0.8, payload.z + 0.5);
+          }
+          return;
+        }
+
+        // Empty hand: pop first equipped piece
+        const popIdx = armorArr.findIndex((a) => Boolean(a));
+        if (popIdx >= 0) {
+          const popped = armorArr[popIdx]!;
+          armorArr[popIdx] = null;
+          const nextMeta: DecorStateData = { ...anchorMeta, part: 'lower', armor: armorArr };
+          this.worldStore.saveDecorMeta({ x: payload.x, y: anchorY, z: payload.z, ...nextMeta });
+          this.broadcast('decor_sync', { x: payload.x, y: anchorY, z: payload.z, type: BlockType.ARMOR_STAND, meta: nextMeta });
+          if (player.gameMode !== 'creative') {
+            this.giveOrDropItem(client, player, popped, 1, payload.x + 0.5, anchorY + 0.8, payload.z + 0.5);
+          }
+        }
+      }
+    });
+
+    // Server-authoritative Bed Respawn Selection & Multiplayer Sleep Voting
+    this.onMessage('bed_sleep', (client, payload: BedSleepPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+
+      const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1.2), payload.z + 0.5 - player.z);
+      if (player.role !== 'admin' && dist > 6.0) {
+        client.send('error_notice', { message: 'You must move closer to the bed.' });
+        return;
+      }
+
+      const bedBlock = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      if (!isBedBlock(bedBlock)) return;
+
+      const meta = this.worldStore.getDecorMeta(payload.x, payload.y, payload.z);
+      const facing = (meta?.facing ?? 0) as CardinalFacing;
+      const d = this.facingToDelta(facing);
+      const isHead = meta?.part === 'head';
+      const headX = isHead ? payload.x : payload.x + d.dx;
+      const headZ = isHead ? payload.z : payload.z + d.dz;
+      const footX = isHead ? payload.x - d.dx : payload.x;
+      const footZ = isHead ? payload.z - d.dz : payload.z;
+
+      // Always set & persist respawn point on bed click
+      const rp: RespawnPointData = {
+        x: payload.x + 0.5,
+        y: payload.y + 0.6,
+        z: payload.z + 0.5,
+        bedX: payload.x,
+        bedY: payload.y,
+        bedZ: payload.z,
+      };
+      this.respawnPointsCache.set(player.playerKey, rp);
+      this.persistSinglePlayer(player, Date.now(), true);
+      client.send('respawn_point_updated', rp);
+
+      // Night/thunder check for sleeping
+      const tod = this.state.timeOfDay;
+      const canSleepNow = tod >= 0.78 || tod <= 0.22 || this.state.weather === 'thunder';
+      if (!canSleepNow) {
+        client.send('error_notice', { message: 'Respawn point set! You can only sleep at night or during a thunderstorm.' });
+        return;
+      }
+
+      // Check duplicate sleep request or occupied bed (head or foot block)
+      if (this.sleepingPlayers.has(client.sessionId)) return;
+      for (const [otherSid, occ] of this.sleepingPlayers.entries()) {
+        if (otherSid === client.sessionId) continue;
+        if (
+          occ.bedY === payload.y &&
+          ((occ.bedX === headX && occ.bedZ === headZ) || (occ.bedX === footX && occ.bedZ === footZ))
+        ) {
+          client.send('error_notice', { message: 'This bed is already occupied!' });
+          return;
+        }
+      }
+
+      // Seat/clear sitting first
+      this.sittingPlayers.delete(client.sessionId);
+      player.isSitting = false;
+      player.isSleeping = true;
+      player.x = (headX + footX) * 0.5 + 0.5;
+      player.y = payload.y + 0.56;
+      player.z = (headZ + footZ) * 0.5 + 0.5;
+      this.sleepingPlayers.set(client.sessionId, { bedX: payload.x, bedY: payload.y, bedZ: payload.z });
+
+      const vote = this.computeSleepVoteState();
+      this.broadcast('sleep_vote', vote);
+
+      if (vote.sleepingCount >= vote.requiredCount) {
+        this.state.timeOfDay = 0.25;
+        this.worldStore.saveTimeOfDay(0.25, true);
+        if (this.state.weather === 'thunder' || this.state.weather === 'rain') {
+          this.state.weather = 'clear';
+          this.worldStore.saveWeather('clear');
+        }
+        this.wakeAllSleepers('Good morning! Players slept through the night.');
+      }
+    });
+
+    this.onMessage('bed_leave', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      if (this.sleepingPlayers.delete(client.sessionId)) {
+        player.isSleeping = false;
+        this.broadcastSleepVoteState();
+      }
+    });
+
+    // Server-authoritative Chair & Stool Sitting
+    this.onMessage('seat_sit', (client, payload: SeatSitPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+
+      const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1.0), payload.z + 0.5 - player.z);
+      if (player.role !== 'admin' && dist > 5.0) return;
+
+      const blockAt = this.simulation.getBlock(payload.x, payload.y, payload.z);
+      if (!isChairBlock(blockAt)) return;
+
+      for (const [sid, s] of this.sittingPlayers.entries()) {
+        if (sid !== client.sessionId && s.x === payload.x && s.y === payload.y && s.z === payload.z) {
+          client.send('error_notice', { message: 'This seat is already occupied!' });
+          return;
+        }
+      }
+
+      if (this.sleepingPlayers.delete(client.sessionId)) {
+        player.isSleeping = false;
+        this.broadcastSleepVoteState();
+      }
+      this.sittingPlayers.set(client.sessionId, { x: payload.x, y: payload.y, z: payload.z });
+      player.isSitting = true;
+      player.x = payload.x + 0.5;
+      player.y = payload.y + 0.52;
+      player.z = payload.z + 0.5;
+    });
+
+    this.onMessage('seat_leave', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      if (this.sittingPlayers.delete(client.sessionId)) {
+        player.isSitting = false;
+      }
+    });
+  }
+
+  private facingToDelta(facing: CardinalFacing): { dx: number; dz: number } {
+    switch (facing) {
+      case 0:
+        return { dx: 0, dz: -1 };
+      case 1:
+        return { dx: 1, dz: 0 };
+      case 2:
+        return { dx: 0, dz: 1 };
+      default:
+        return { dx: -1, dz: 0 };
+    }
+  }
+
+  private getLeftNeighborDelta(facing: CardinalFacing): { dx: number; dz: number } {
+    switch (facing) {
+      case 0:
+        return { dx: -1, dz: 0 };
+      case 1:
+        return { dx: 0, dz: -1 };
+      case 2:
+        return { dx: 1, dz: 0 };
+      default:
+        return { dx: 0, dz: 1 };
+    }
+  }
+
+  private getRightSpanDelta(facing: CardinalFacing): { dx: number; dz: number } {
+    switch (facing) {
+      case 0:
+        return { dx: 1, dz: 0 };
+      case 1:
+        return { dx: 0, dz: 1 };
+      case 2:
+        return { dx: -1, dz: 0 };
+      default:
+        return { dx: 0, dz: -1 };
+    }
+  }
+
+  private getContainerKindFromBlock(blockType: BlockType): ContainerKind | null {
+    if (blockType === BlockType.CHEST) return 'chest';
+    if (blockType === BlockType.FURNACE) return 'furnace';
+    if (blockType === BlockType.OAK_CABINET || blockType === BlockType.SPRUCE_CABINET) return 'cabinet';
+    if (blockType === BlockType.DECORATIVE_SHELF) return 'shelf';
+    return null;
+  }
+
+  private resolveSlotItem(
+    sessionId: string,
+    player: PlayerSchema,
+    slotIndex?: number
+  ): { itemId: string | null; slotIdx: number } {
+    const inv = this.getOrInitInventoryArray(sessionId);
+    if (typeof slotIndex === 'number' && Number.isInteger(slotIndex) && slotIndex >= 0 && slotIndex < 36) {
+      const s = inv[slotIndex];
+      if (s && s.count > 0) return { itemId: s.id, slotIdx: slotIndex };
+    }
+    if (player.heldItem) {
+      for (let i = 0; i < 9; i++) {
+        const s = inv[i];
+        if (s && s.count > 0 && s.id === player.heldItem) return { itemId: s.id, slotIdx: i };
+      }
+      if (player.gameMode === 'creative') {
+        return { itemId: player.heldItem, slotIdx: -1 };
+      }
+    }
+    return { itemId: null, slotIdx: -1 };
+  }
+
+  private consumeInventoryItem(
+    client: Client,
+    player: PlayerSchema,
+    expectedItemId: string,
+    slotIndex?: number,
+    clientInvSeq?: number,
+    reason = 'decor'
+  ): boolean {
+    if (player.gameMode === 'creative') return true;
+    const inv = this.getOrInitInventoryArray(client.sessionId);
+    let idx = -1;
+    if (typeof slotIndex === 'number' && Number.isInteger(slotIndex) && slotIndex >= 0 && slotIndex < 36) {
+      const s = inv[slotIndex];
+      if (s && s.id === expectedItemId && s.count > 0) idx = slotIndex;
+    }
+    if (idx === -1) {
+      for (let i = 0; i < 9; i++) {
+        if (inv[i]?.id === expectedItemId && inv[i]!.count > 0) {
+          idx = i;
+          break;
+        }
+      }
+    }
+    if (idx === -1) {
+      for (let i = 9; i < 36; i++) {
+        if (inv[i]?.id === expectedItemId && inv[i]!.count > 0) {
+          idx = i;
+          break;
+        }
+      }
+    }
+    if (idx === -1) return false;
+
+    if (typeof clientInvSeq === 'number' && Number.isFinite(clientInvSeq) && clientInvSeq >= 0) {
+      const seqVal = Math.floor(clientInvSeq);
+      const prevAck = this.lastAckedClientInvSeq.get(client.sessionId) ?? 0;
+      if (seqVal > prevAck) this.lastAckedClientInvSeq.set(client.sessionId, seqVal);
+      this.lastAckedClientInvSeqByPlayerKey.set(player.playerKey, seqVal);
+    }
+
+    const slot = inv[idx]!;
+    inv[idx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+    const invJson = JSON.stringify(inv);
+    this.inventoryCache.set(client.sessionId, invJson);
+    this.persistSinglePlayer(player, Date.now());
+    this.sendInventorySync(client, client.sessionId, invJson, reason);
+    return true;
+  }
+
+  private giveOrDropItem(
+    client: Client,
+    player: PlayerSchema,
+    itemId: string,
+    count: number,
+    dropX: number,
+    dropY: number,
+    dropZ: number
+  ): void {
+    const inv = this.getOrInitInventoryArray(client.sessionId);
+    const added = addItemToSlots(inv, itemId, count);
+    if (added > 0) {
+      const invJson = JSON.stringify(inv);
+      this.inventoryCache.set(client.sessionId, invJson);
+      this.persistSinglePlayer(player, Date.now());
+      this.sendInventorySync(client, client.sessionId, invJson, 'decor_return');
+    }
+    const leftover = count - added;
+    if (leftover > 0) {
+      this.simulation.spawnItemDrop(itemId, leftover, dropX, dropY, dropZ, 0, 3.2, 0);
+    }
+  }
+
+  private computeSleepVoteState(): SleepVoteState {
+    let onlineCount = 0;
+    this.state.players.forEach((p) => {
+      if (p.gameMode !== 'spectator') onlineCount++;
+    });
+    const sleepers: string[] = [];
+    for (const sid of Array.from(this.sleepingPlayers.keys())) {
+      const p = this.state.players.get(sid);
+      if (p && p.gameMode !== 'spectator' && !p.isDead) {
+        sleepers.push(p.nickname);
+      } else {
+        this.sleepingPlayers.delete(sid);
+      }
+    }
+    const percentage = SERVER_CONFIG.limits.sleepSkipPercentage;
+    const requiredCount = onlineCount > 0 ? Math.max(1, Math.ceil((onlineCount * percentage) / 100)) : 1;
+    return {
+      sleepingCount: sleepers.length,
+      onlineCount,
+      requiredCount,
+      percentage,
+      sleepers,
+    };
+  }
+
+  private broadcastSleepVoteState(): void {
+    this.broadcast('sleep_vote', this.computeSleepVoteState());
+  }
+
+  private wakeAllSleepers(notice?: string): void {
+    for (const sid of Array.from(this.sleepingPlayers.keys())) {
+      const p = this.state.players.get(sid);
+      if (p) p.isSleeping = false;
+    }
+    this.sleepingPlayers.clear();
+    this.broadcastSleepVoteState();
+    if (notice) {
+      this.broadcastSystemNotice(notice);
+    }
+  }
+
+  private clearPlayerSleepAndSit(sessionId: string): void {
+    const p = this.state.players.get(sessionId);
+    if (p) {
+      p.isSleeping = false;
+      p.isSitting = false;
+    }
+    const wasSleeping = this.sleepingPlayers.delete(sessionId);
+    this.sittingPlayers.delete(sessionId);
+    if (wasSleeping) {
+      this.broadcastSleepVoteState();
+    }
+  }
+
+  private resolveSafeRespawnPoint(playerKey: string, client?: Client): { x: number; y: number; z: number } {
+    const rp = this.respawnPointsCache.get(playerKey);
+    if (rp && isBedBlock(this.simulation.getBlock(rp.bedX, rp.bedY, rp.bedZ))) {
+      const offsets: [number, number, number][] = [
+        [0, 1, 0],
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+        [1, 0, 1],
+        [-1, 0, -1],
+      ];
+      for (const [ox, oy, oz] of offsets) {
+        const cx = rp.bedX + ox;
+        const cy = rp.bedY + oy;
+        const cz = rp.bedZ + oz;
+        const feet = this.simulation.getBlock(cx, cy, cz);
+        const head = this.simulation.getBlock(cx, cy + 1, cz);
+        const below = this.simulation.getBlock(cx, cy - 1, cz);
+        if (!this.terrain.isSolid(feet) && !this.terrain.isSolid(head) && below !== BlockType.LAVA && (this.terrain.isSolid(below) || oy === 1)) {
+          return { x: cx + 0.5, y: cy + 0.1, z: cz + 0.5 };
+        }
+      }
+    }
+
+    if (rp) {
+      this.respawnPointsCache.set(playerKey, null);
+      client?.send('respawn_point_updated', null);
+      client?.send('error_notice', { message: 'Your home bed was missing or obstructed; respawning at world spawn.' });
+    }
+
+    const sx = SERVER_CONFIG.spawnPoint.x;
+    const sz = SERVER_CONFIG.spawnPoint.z;
+    const sy = this.terrain.findSafeSurfaceY(sx, sz, SERVER_CONFIG.spawnPoint.y, (bx, by, bz) =>
+      this.worldStore.getModifiedBlock(bx, by, bz)
+    );
+    return { x: sx, y: sy, z: sz };
+  }
+
+  private attachDecorMetaToChanges(changes: BlockDelta[]): (BlockDelta & { meta?: DecorStateData | null })[] {
+    return changes.map((c) => {
+      if (c.type === BlockType.AIR) {
+        return { ...c, meta: null };
+      }
+      const meta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+      if (!meta) return c;
+      const { x: _x, y: _y, z: _z, ...rest } = meta;
+      return { ...c, meta: rest };
+    });
+  }
+
+  private prepareDecorChangesAndCascades(
+    changes: BlockDelta[],
+    _actorKey: string,
+    source: string,
+    actorPlayer?: PlayerSchema
+  ): { finalChanges: BlockDelta[] } {
+    const out: BlockDelta[] = [...changes];
+    const seen = new Set<string>(changes.map((c) => `${c.x},${c.y},${c.z}`));
+    const isSurvivalBreak = Boolean(actorPlayer && actorPlayer.gameMode !== 'creative' && source !== 'worldedit');
+
+    const pushCascadeAir = (bx: number, by: number, bz: number) => {
+      const k = `${bx},${by},${bz}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push({ x: bx, y: by, z: bz, type: BlockType.AIR });
+    };
+
+    for (let i = 0; i < out.length; i++) {
+      const c = out[i];
+      const prev = this.simulation.getBlock(c.x, c.y, c.z);
+      if (prev === c.type || c.type !== BlockType.AIR) {
+        if (prev !== c.type && c.type !== BlockType.AIR && source !== 'decor') {
+          this.worldStore.deleteDecorMeta(c.x, c.y, c.z);
+        }
+        continue;
+      }
+
+      const meta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+
+      // Door 2-block partner cleanup
+      if (isDoorBlock(prev)) {
+        if (meta?.part === 'upper' && c.y > 1 && this.simulation.getBlock(c.x, c.y - 1, c.z) === prev) {
+          pushCascadeAir(c.x, c.y - 1, c.z);
+        } else if (meta?.part !== 'upper' && c.y + 1 < CHUNK_HEIGHT && this.simulation.getBlock(c.x, c.y + 1, c.z) === prev) {
+          pushCascadeAir(c.x, c.y + 1, c.z);
+        }
+      }
+
+      // Bed 2-block partner cleanup + wake sleeping players on destroyed bed
+      if (isBedBlock(prev)) {
+        const facing = (meta?.facing ?? 0) as CardinalFacing;
+        const d = this.facingToDelta(facing);
+        const px = meta?.part === 'head' ? c.x - d.dx : c.x + d.dx;
+        const pz = meta?.part === 'head' ? c.z - d.dz : c.z + d.dz;
+        if (this.simulation.getBlock(px, c.y, pz) === prev) {
+          pushCascadeAir(px, c.y, pz);
+        }
+        let wokeAny = false;
+        for (const [sid, occ] of Array.from(this.sleepingPlayers.entries())) {
+          if ((occ.bedX === c.x && occ.bedY === c.y && occ.bedZ === c.z) || (occ.bedX === px && occ.bedY === c.y && occ.bedZ === pz)) {
+            this.sleepingPlayers.delete(sid);
+            const sp = this.state.players.get(sid);
+            if (sp) sp.isSleeping = false;
+            wokeAny = true;
+          }
+        }
+        if (wokeAny) this.broadcastSleepVoteState();
+      }
+
+      // Clear any sitting player when chair broken
+      if (isChairBlock(prev)) {
+        for (const [sid, seat] of Array.from(this.sittingPlayers.entries())) {
+          if (seat.x === c.x && seat.y === c.y && seat.z === c.z) {
+            this.sittingPlayers.delete(sid);
+            const sp = this.state.players.get(sid);
+            if (sp) sp.isSitting = false;
+          }
+        }
+      }
+
+      // Armor Stand 2-block cleanup + drop equipped armor
+      if (isArmorStandBlock(prev)) {
+        if (meta?.part === 'upper' && c.y > 1 && this.simulation.getBlock(c.x, c.y - 1, c.z) === BlockType.ARMOR_STAND) {
+          pushCascadeAir(c.x, c.y - 1, c.z);
+        } else if (meta?.part !== 'upper' && c.y + 1 < CHUNK_HEIGHT && this.simulation.getBlock(c.x, c.y + 1, c.z) === BlockType.ARMOR_STAND) {
+          pushCascadeAir(c.x, c.y + 1, c.z);
+        }
+        if (meta?.armor && Array.isArray(meta.armor)) {
+          for (const armItem of meta.armor) {
+            if (armItem) {
+              this.simulation.spawnItemDrop(armItem, 1, c.x + 0.5, c.y + 0.7, c.z + 0.5, (Math.random() - 0.5) * 1.5, 3.6, (Math.random() - 0.5) * 1.5);
+            }
+          }
+        }
+      }
+
+      // Flower Pot / Item Frame / Extra Candles stored drops
+      if (prev === BlockType.FLOWER_POT && meta?.pottedItem) {
+        this.simulation.spawnItemDrop(meta.pottedItem, 1, c.x + 0.5, c.y + 0.45, c.z + 0.5, 0, 3.2, 0);
+      }
+      if (prev === BlockType.ITEM_FRAME && meta?.itemId) {
+        this.simulation.spawnItemDrop(meta.itemId, 1, c.x + 0.5, c.y + 0.45, c.z + 0.5, 0, 3.2, 0);
+      }
+      if (isSurvivalBreak && isCandleBlock(prev) && (meta?.candles ?? 1) > 1) {
+        const dropId = getBlockDropItemId(prev);
+        if (dropId) {
+          this.simulation.spawnItemDrop(dropId, (meta!.candles ?? 1) - 1, c.x + 0.5, c.y + 0.4, c.z + 0.5, 0, 2.8, 0);
+        }
+      }
+
+      // Detach wall-mounted decor (Paintings, Item Frames, Wall Banners) when backing solid block is broken
+      const neighbors: [number, number, number, CardinalFacing][] = [
+        [c.x, c.y, c.z + 1, 0], // block south of broken wall has wall at -Z (facing 0)
+        [c.x - 1, c.y, c.z, 1], // block west of broken wall has wall at +X (facing 1)
+        [c.x, c.y, c.z - 1, 2], // block north of broken wall has wall at +Z (facing 2)
+        [c.x + 1, c.y, c.z, 3], // block east of broken wall has wall at -X (facing 3)
+      ];
+      for (const [nx, ny, nz, reqFacing] of neighbors) {
+        const nb = this.simulation.getBlock(nx, ny, nz);
+        if (isWallAttachableDecor(nb) || isBannerBlock(nb)) {
+          const nm = this.worldStore.getDecorMeta(nx, ny, nz);
+          if ((isWallAttachableDecor(nb) || nm?.wallMounted) && (nm?.facing ?? 0) === reqFacing) {
+            pushCascadeAir(nx, ny, nz);
+            const dropId = getBlockDropItemId(nb);
+            if (dropId) {
+              this.simulation.spawnItemDrop(dropId, 1, nx + 0.5, ny + 0.5, nz + 0.5, 0, 3.0, 0);
+            }
+          }
+        }
+      }
+
+      this.worldStore.deleteDecorMeta(c.x, c.y, c.z);
+    }
+
+    return { finalChanges: out };
+  }
+
+  private handleAuthoritativeCropHarvest(
+    client: Client,
+    player: PlayerSchema,
+    x: number,
+    y: number,
+    z: number
+  ): void {
+    const cur = this.simulation.getBlock(x, y, z);
+    if (!isCropBlock(cur)) return;
+
+    this.commitAndBroadcastBlocks(client, player, [{ x, y, z, type: BlockType.AIR }], 'farming');
+    if (player.gameMode !== 'creative') {
+      this.simulation.spawnCropDropsAt(cur, x, y, z);
+    }
+  }
+
+  private collectReplacedCrops(
+    changes: BlockDelta[],
+    source: string
+  ): { x: number; y: number; z: number; cropType: BlockType }[] {
+    if (source === 'farming') return [];
+    const crops: { x: number; y: number; z: number; cropType: BlockType }[] = [];
+    for (const c of changes) {
+      const prev = this.simulation.getBlock(c.x, c.y, c.z);
+      if (isCropBlock(prev) && c.type !== prev) {
+        crops.push({ x: c.x, y: c.y, z: c.z, cropType: prev });
+      }
+    }
+    return crops;
+  }
+
+  private handleFarmingBlockCascades(
+    changes: BlockDelta[],
+    actorKey: string,
+    replacedCrops: { x: number; y: number; z: number; cropType: BlockType }[] = []
+  ): void {
+    const { cascadeDeltas, cropPops } = this.simulation.onBlocksChangedForFarming(changes);
+    if (cascadeDeltas.length > 0) {
+      const seq = ++this.nextBlockSeq;
+      this.worldStore.saveBlockBatch(cascadeDeltas, actorKey);
+      this.broadcast('block_batch', {
+        changes: cascadeDeltas,
+        source: 'farming',
+        seq,
+      });
+    }
+    for (const pop of cropPops) {
+      this.simulation.spawnCropDropsAt(pop.cropType, pop.x, pop.y, pop.z);
+    }
+    for (const rc of replacedCrops) {
+      this.simulation.spawnCropDropsAt(rc.cropType, rc.x, rc.y, rc.z);
+    }
   }
 
   private handlePlayerKilled(
@@ -1732,6 +3093,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     attacker: PlayerSchema | undefined,
     now: number
   ): void {
+    this.clearPlayerSleepAndSit(target.sessionId);
     target.health = 0;
     target.isDead = true;
     target.deaths += 1;
@@ -1840,25 +3202,32 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
     if (filtered.length === 0) return rejected;
 
-    // Handle chest/furnace destruction -> drop contents & notify viewers
-    this.destroyContainersForAirChanges(filtered);
+    const replacedCrops = this.collectReplacedCrops(filtered, source);
+    const prepared = this.prepareDecorChangesAndCascades(filtered, player.playerKey, source, player);
+    const finalChanges = prepared.finalChanges;
+
+    // Handle chest/furnace/cabinet/shelf destruction -> drop contents & notify viewers
+    this.destroyContainersForAirChanges(finalChanges);
 
     const seq = ++this.nextBlockSeq;
-    this.worldStore.saveBlockBatch(filtered, player.playerKey);
+    this.worldStore.saveBlockBatch(finalChanges, player.playerKey);
+    const packetChanges = this.attachDecorMetaToChanges(finalChanges);
     this.broadcast(
       'block_batch',
       {
-        changes: filtered,
+        changes: packetChanges,
         source,
         actorSessionId: actor.sessionId,
         seq,
       },
       { except: actor }
     );
-    actor.send('block_ack', { seq, changes: filtered });
+    actor.send('block_ack', { seq, changes: packetChanges });
+
+    this.handleFarmingBlockCascades(finalChanges, player.playerKey, replacedCrops);
 
     // Trigger server-authoritative fluid flow & falling sand/gravel
-    const gravityDeltas = this.simulation.queueFluidAndGravityAround(filtered);
+    const gravityDeltas = this.simulation.queueFluidAndGravityAround(finalChanges);
     if (gravityDeltas.length > 0) {
       this.broadcastServerBlocks(gravityDeltas, 'gravity', player.playerKey);
     }
@@ -1868,13 +3237,23 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
   private broadcastServerBlocks(changes: BlockDelta[], source: string, actorKey: string): void {
     if (changes.length === 0) return;
+    const replacedCrops = this.collectReplacedCrops(changes, source);
+    const prepared = this.prepareDecorChangesAndCascades(changes, actorKey, source);
+    const finalChanges = prepared.finalChanges;
+    this.destroyContainersForAirChanges(finalChanges);
     const seq = ++this.nextBlockSeq;
-    this.worldStore.saveBlockBatch(changes, actorKey);
+    this.worldStore.saveBlockBatch(finalChanges, actorKey);
+    const packetChanges = this.attachDecorMetaToChanges(finalChanges);
     this.broadcast('block_batch', {
-      changes,
+      changes: packetChanges,
       source,
       seq,
     });
+    if (source !== 'farming') {
+      this.handleFarmingBlockCascades(finalChanges, actorKey, replacedCrops);
+    } else {
+      this.simulation.onBlocksChangedForFarming(finalChanges);
+    }
   }
 
   private detonateControlledTnt(
@@ -1916,10 +3295,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     }
 
     this.lastTntExplosions++;
-    const seq = changes.length > 0 ? ++this.nextBlockSeq : this.nextBlockSeq;
-    if (changes.length > 0) {
-      this.destroyContainersForAirChanges(changes);
-      this.worldStore.saveBlockBatch(changes, actorKey);
+    const replacedCrops = changes.length > 0 ? this.collectReplacedCrops(changes, 'tnt') : [];
+    const finalChanges =
+      changes.length > 0
+        ? this.prepareDecorChangesAndCascades(changes, actorKey, 'tnt', actorPlayer).finalChanges
+        : [];
+    const seq = finalChanges.length > 0 ? ++this.nextBlockSeq : this.nextBlockSeq;
+    if (finalChanges.length > 0) {
+      this.destroyContainersForAirChanges(finalChanges);
+      this.worldStore.saveBlockBatch(finalChanges, actorKey);
     }
     this.broadcast('tnt_explode', {
       x: cx,
@@ -1928,12 +3312,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       radius: r,
       explosionId: this.lastTntExplosions,
     });
-    if (changes.length > 0) {
+    if (finalChanges.length > 0) {
+      const packetChanges = this.attachDecorMetaToChanges(finalChanges);
       this.broadcast('block_batch', {
-        changes,
+        changes: packetChanges,
         source: 'tnt',
         seq,
       });
+      this.handleFarmingBlockCascades(finalChanges, actorKey, replacedCrops);
     }
 
     // Explosion damage to nearby entities & non-protected players
@@ -2074,9 +3460,12 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     for (const c of changes) {
       const existingContainer = this.worldStore.getContainer(c.x, c.y, c.z);
       if (!existingContainer) continue;
-      const expectedBlockType =
-        existingContainer.kind === 'furnace' ? BlockType.FURNACE : BlockType.CHEST;
-      if (c.type === expectedBlockType) continue;
+      const matchesExisting =
+        (existingContainer.kind === 'furnace' && c.type === BlockType.FURNACE) ||
+        (existingContainer.kind === 'chest' && c.type === BlockType.CHEST) ||
+        (existingContainer.kind === 'cabinet' && (c.type === BlockType.OAK_CABINET || c.type === BlockType.SPRUCE_CABINET)) ||
+        (existingContainer.kind === 'shelf' && c.type === BlockType.DECORATIVE_SHELF);
+      if (matchesExisting) continue;
       for (const item of existingContainer.slots) {
         if (item && item.count > 0) {
           this.simulation.spawnItemDrop(
@@ -2223,7 +3612,12 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.lastAckedClientInvSeq.delete(sessionId);
     this.waypointsCache.delete(sessionId);
     this.advancementsCache.delete(sessionId);
+    const wasSleeping = this.sleepingPlayers.delete(sessionId);
+    this.sittingPlayers.delete(sessionId);
     this.lastPersistedSignature.delete(sessionId);
+    if (wasSleeping && this.state?.players) {
+      this.broadcastSleepVoteState();
+    }
   }
 
   private persistSinglePlayer(player: PlayerSchema, now: number, force = false): void {
@@ -2231,8 +3625,10 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const inventoryJson = this.inventoryCache.get(player.sessionId) ?? null;
     const waypointsJson = this.waypointsCache.get(player.sessionId) ?? null;
     const advancementsJson = this.advancementsCache.get(player.sessionId) ?? null;
+    const rp = this.respawnPointsCache.get(player.playerKey);
+    const respawnJson = rp !== undefined ? JSON.stringify(rp) : null;
 
-    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.oxygen}|${player.armor}|${player.level}|${player.experience}|${player.kills}|${player.deaths}|${player.isFlying ? 1 : 0}|${inventoryJson || ''}|${waypointsJson || ''}|${advancementsJson || ''}`;
+    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.oxygen}|${player.armor}|${player.level}|${player.experience}|${player.kills}|${player.deaths}|${player.isFlying ? 1 : 0}|${inventoryJson || ''}|${waypointsJson || ''}|${advancementsJson || ''}|${respawnJson || ''}`;
     if (!force && this.lastPersistedSignature.get(player.sessionId) === sig) {
       return;
     }
@@ -2260,6 +3656,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       inventoryJson,
       waypointsJson,
       advancementsJson,
+      respawnJson,
       firstSeen,
       lastSeen: now,
     });

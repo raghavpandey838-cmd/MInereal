@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import { X, Zap, Layers, RotateCcw } from 'lucide-react';
 import { ItemStack } from '../game/types';
 import { getItemIcon } from '../game/textures';
-import { getItemDisplayName } from '../game/constants';
+import { getItemDisplayName, ITEM_MAX_DURABILITY } from '../game/constants';
 import { findMatchingRecipe, CRAFTING_RECIPES } from '../game/recipes';
 import { sounds } from '../game/audio';
 
@@ -197,16 +197,23 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
     }
   };
 
+  const createCraftedStack = (base: ItemStack): ItemStack => {
+    const maxDur = ITEM_MAX_DURABILITY[base.id];
+    return maxDur ? { ...base, durability: maxDur, maxDurability: maxDur } : { ...base };
+  };
+
   const handleCollectResult = () => {
     if (!craftResult) return;
     const newInv = inventory.map((s) => (s ? { ...s } : null));
-    const stackIdx = newInv.findIndex((s) => s && s.id === craftResult.id && s.count + craftResult.count <= 64);
+    const stackIdx = !ITEM_MAX_DURABILITY[craftResult.id]
+      ? newInv.findIndex((s) => s && s.id === craftResult.id && s.count + craftResult.count <= 64)
+      : -1;
     if (stackIdx !== -1) {
       newInv[stackIdx]!.count += craftResult.count;
     } else {
       const emptyIdx = newInv.findIndex((s) => s === null);
       if (emptyIdx === -1) return;
-      newInv[emptyIdx] = { ...craftResult };
+      newInv[emptyIdx] = createCraftedStack(craftResult);
     }
     const newGrid = grid.map((slot) => (slot && slot.count > 1 ? { ...slot, count: slot.count - 1 } : null));
     setGrid(newGrid);
@@ -221,17 +228,19 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
     const newGrid = grid.map((g) => (g ? { ...g } : null));
     while (result) {
       let placed = false;
-      for (let i = 0; i < newInv.length; i++) {
-        if (newInv[i] && newInv[i]!.id === result.id && newInv[i]!.count + result.count <= 64) {
-          newInv[i]!.count += result.count;
-          placed = true;
-          break;
+      if (!ITEM_MAX_DURABILITY[result.id]) {
+        for (let i = 0; i < newInv.length; i++) {
+          if (newInv[i] && newInv[i]!.id === result.id && newInv[i]!.count + result.count <= 64) {
+            newInv[i]!.count += result.count;
+            placed = true;
+            break;
+          }
         }
       }
       if (!placed) {
         const emptyIdx = newInv.findIndex((s) => s === null);
         if (emptyIdx !== -1) {
-          newInv[emptyIdx] = { ...result };
+          newInv[emptyIdx] = createCraftedStack(result);
           placed = true;
         }
       }
@@ -253,12 +262,14 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
     const recipe = CRAFTING_RECIPES.find((r) => r.name === recipeName);
     if (!recipe) return;
     const newInv = inventory.map((s) => (s ? { ...s } : null));
-    const stackIdx = newInv.findIndex((s) => s && s.id === recipe.result.id && s.count + recipe.result.count <= 64);
+    const stackIdx = !ITEM_MAX_DURABILITY[recipe.result.id]
+      ? newInv.findIndex((s) => s && s.id === recipe.result.id && s.count + recipe.result.count <= 64)
+      : -1;
     if (stackIdx !== -1) {
       newInv[stackIdx]!.count += recipe.result.count;
     } else {
       const emptyIdx = newInv.findIndex((s) => s === null);
-      if (emptyIdx !== -1) newInv[emptyIdx] = { ...recipe.result };
+      if (emptyIdx !== -1) newInv[emptyIdx] = createCraftedStack(recipe.result);
     }
     onUpdateInventory(newInv);
     sounds.playCraft();
@@ -269,6 +280,11 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
     'Sticks',
     'Crafting Table',
     'Torches',
+    'Wooden Hoe',
+    'Stone Hoe',
+    'Iron Hoe',
+    'Diamond Hoe',
+    'Bread',
     'Wooden Pickaxe',
     'Stone Pickaxe',
     'Iron Pickaxe',

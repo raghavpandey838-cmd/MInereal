@@ -4,16 +4,33 @@
  */
 
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
+const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Load server/.env first (useful when started from repo root), then optional cwd .env without overriding host env
+dotenv.config({ path: path.join(SERVER_ROOT, '.env') });
 dotenv.config();
 
-function parseIntEnv(name: string, fallback: number, min: number, max: number): number {
-  const raw = process.env[name];
-  if (!raw) return fallback;
+function parseOptionalIntEnv(name: string, min: number, max: number): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return fallback;
+  if (!Number.isFinite(parsed)) return null;
   return Math.max(min, Math.min(max, parsed));
+}
+
+function parseIntEnv(name: string, fallback: number, min: number, max: number): number {
+  return parseOptionalIntEnv(name, min, max) ?? fallback;
+}
+
+function resolveServerPort(): number {
+  return (
+    parseOptionalIntEnv('SERVER_PORT', 1, 65535) ??
+    parseOptionalIntEnv('PORT', 1, 65535) ??
+    2567
+  );
 }
 
 function parseCorsOrigins(raw: string | undefined): string[] {
@@ -22,15 +39,15 @@ function parseCorsOrigins(raw: string | undefined): string[] {
   }
   return raw
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter((origin) => origin.length > 0);
 }
 
 export const SERVER_CONFIG = {
-  port: parseIntEnv('PORT', 2567, 1, 65535),
+  port: resolveServerPort(),
   host: process.env.HOST?.trim() || '0.0.0.0',
   nodeEnv: process.env.NODE_ENV?.trim() || 'development',
-  dbPath: path.resolve(process.cwd(), process.env.DB_PATH?.trim() || './data/minereal.sqlite'),
+  dbPath: path.resolve(SERVER_ROOT, process.env.DB_PATH?.trim() || './data/minereal.sqlite'),
   tursoDatabaseUrl: process.env.TURSO_DATABASE_URL?.trim() || '',
   tursoAuthToken: process.env.TURSO_AUTH_TOKEN?.trim() || '',
   worldSeed: parseIntEnv('WORLD_SEED', 42817, -2147483648, 2147483647),
@@ -62,6 +79,7 @@ export const SERVER_CONFIG = {
     maxChunkRequestCount: 64,
     chatHistoryLimit: 60,
     dayCycleLengthSeconds: 600, // 10-minute full day/night cycle
+    sleepSkipPercentage: parseIntEnv('SLEEP_SKIP_PERCENTAGE', 50, 1, 100),
   },
 
   // Server-authoritative PvP combat rules

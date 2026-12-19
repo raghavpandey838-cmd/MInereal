@@ -4,8 +4,25 @@
  */
 
 import * as THREE from 'three';
-import { BlockType } from './types';
-import { CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_HEIGHT, BLOCK_DEFS } from './constants';
+import { BlockType, DecorStateData } from './types';
+import {
+  CHUNK_SIZE_X,
+  CHUNK_SIZE_Z,
+  CHUNK_HEIGHT,
+  BLOCK_DEFS,
+  isFarmlandBlock,
+  isCropBlock,
+  isCustomDecorRendered,
+  isChunkShapedBlock,
+  isPlantBlock,
+  isSlabBlock,
+  isStairBlock,
+  isFenceBlock,
+  isFenceGateBlock,
+  isWallBlock,
+  isPaneBlock,
+  isCarpetBlock,
+} from './constants';
 import { TextureManager } from './textures';
 
 const FACE_DIRS: readonly [number, number, number][] = [
@@ -19,9 +36,9 @@ const FACE_DIRS: readonly [number, number, number][] = [
 
 const FACE_SHADES: readonly number[] = [1.0, 0.48, 0.78, 0.78, 0.66, 0.66];
 
-// Precomputed UV cache for tiles 0..63 to eliminate per-face allocations
+// Precomputed UV cache for tiles 0..255 to eliminate per-face allocations
 const TILE_UV_CACHE: { uMin: number; uMax: number; vMin: number; vMax: number }[] = [];
-for (let t = 0; t < 64; t++) {
+for (let t = 0; t < 256; t++) {
   TILE_UV_CACHE.push(TextureManager.getTileUV(t));
 }
 
@@ -41,7 +58,13 @@ for (const key of Object.keys(BLOCK_DEFS)) {
   BLOCK_EXISTS_LUT[id] = 1;
   BLOCK_TRANSPARENT_LUT[id] = def.isTransparent ? 1 : 0;
   BLOCK_OCCLUDER_LUT[id] =
-    id !== BlockType.AIR && id !== BlockType.WATER && id !== BlockType.GLASS && !def.isTransparent ? 1 : 0;
+    id !== BlockType.AIR &&
+    id !== BlockType.WATER &&
+    id !== BlockType.GLASS &&
+    !isFarmlandBlock(id as BlockType) &&
+    !def.isTransparent
+      ? 1
+      : 0;
   BLOCK_EMISSIVE_LUT[id] =
     id === BlockType.LAVA ||
     id === BlockType.GLOWSTONE ||
@@ -57,9 +80,19 @@ for (const key of Object.keys(BLOCK_DEFS)) {
   BLOCK_SIDE_TILE[id] = def.sideTile;
 }
 
+function canConnectSolid(neighbor: BlockType): boolean {
+  return (
+    BLOCK_EXISTS_LUT[neighbor] === 1 &&
+    BLOCK_TRANSPARENT_LUT[neighbor] === 0 &&
+    !isCustomDecorRendered(neighbor) &&
+    !isChunkShapedBlock(neighbor)
+  );
+}
+
 // Reusable typed scratch buffers for zero-GC chunk meshing (auto-grow if a dense chunk exceeds capacity)
 const INITIAL_SOLID_VERTS = 16384;
 const INITIAL_WATER_VERTS = 4096;
+const INITIAL_CUTOUT_VERTS = 2048;
 
 let solidPosBuf = new Float32Array(INITIAL_SOLID_VERTS * 3);
 let solidNormBuf = new Float32Array(INITIAL_SOLID_VERTS * 3);
@@ -71,6 +104,13 @@ let waterPosBuf = new Float32Array(INITIAL_WATER_VERTS * 3);
 let waterNormBuf = new Float32Array(INITIAL_WATER_VERTS * 3);
 let waterUvBuf = new Float32Array(INITIAL_WATER_VERTS * 2);
 let waterCapVerts = INITIAL_WATER_VERTS;
+
+let cutPosBuf = new Float32Array(INITIAL_CUTOUT_VERTS * 3);
+let cutNormBuf = new Float32Array(INITIAL_CUTOUT_VERTS * 3);
+let cutColBuf = new Float32Array(INITIAL_CUTOUT_VERTS * 3);
+let cutUvBuf = new Float32Array(INITIAL_CUTOUT_VERTS * 2);
+let cutWindBuf = new Float32Array(INITIAL_CUTOUT_VERTS);
+let cutCapVerts = INITIAL_CUTOUT_VERTS;
 
 function ensureSolidCapacity(neededVerts: number) {
   if (neededVerts <= solidCapVerts) return;
@@ -112,12 +152,162 @@ function ensureWaterCapacity(neededVerts: number) {
   waterCapVerts = nextCap;
 }
 
+function ensureCutoutCapacity(neededVerts: number) {
+  if (neededVerts <= cutCapVerts) return;
+  const nextCap = Math.max(neededVerts + 1024, cutCapVerts * 2);
+  const nextPos = new Float32Array(nextCap * 3);
+  nextPos.set(cutPosBuf);
+  cutPosBuf = nextPos;
+
+  const nextNorm = new Float32Array(nextCap * 3);
+  nextNorm.set(cutNormBuf);
+  cutNormBuf = nextNorm;
+
+  const nextCol = new Float32Array(nextCap * 3);
+  nextCol.set(cutColBuf);
+  cutColBuf = nextCol;
+
+  const nextUv = new Float32Array(nextCap * 2);
+  nextUv.set(cutUvBuf);
+  cutUvBuf = nextUv;
+
+  const nextWind = new Float32Array(nextCap);
+  nextWind.set(cutWindBuf);
+  cutWindBuf = nextWind;
+
+  cutCapVerts = nextCap;
+}
+
+function appendSolidBox(
+  solidVerts: number,
+  bx0: number,
+  by0: number,
+  bz0: number,
+  bx1: number,
+  by1: number,
+  bz1: number,
+  topTile: number,
+  sideTile: number,
+  bottomTile: number,
+  depthShade: number
+): number {
+  ensureSolidCapacity(solidVerts + 36);
+  const faces: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number][] = [
+    // top (+Y)
+    [bx0, by1, bz1, bx1, by1, bz1, bx1, by1, bz0, bx0, by1, bz0, 0, 1, 0, topTile],
+    // bottom (-Y)
+    [bx0, by0, bz0, bx1, by0, bz0, bx1, by0, bz1, bx0, by0, bz1, 0, -1, 0, bottomTile],
+    // north (-Z)
+    [bx1, by0, bz0, bx0, by0, bz0, bx0, by1, bz0, bx1, by1, bz0, 0, 0, -1, sideTile],
+    // south (+Z)
+    [bx0, by0, bz1, bx1, by0, bz1, bx1, by1, bz1, bx0, by1, bz1, 0, 0, 1, sideTile],
+    // west (-X)
+    [bx0, by0, bz0, bx0, by0, bz1, bx0, by1, bz1, bx0, by1, bz0, -1, 0, 0, sideTile],
+    // east (+X)
+    [bx1, by0, bz1, bx1, by0, bz0, bx1, by1, bz0, bx1, by1, bz1, 1, 0, 0, sideTile],
+  ];
+
+  let vo = solidVerts;
+  for (let f = 0; f < 6; f++) {
+    const fc = faces[f];
+    const uv = TILE_UV_CACHE[fc[15]] || TILE_UV_CACHE[0];
+    const shade = FACE_SHADES[f] * depthShade;
+    const pIdx = vo * 3;
+    const uIdx = vo * 2;
+
+    solidPosBuf[pIdx] = fc[0]; solidPosBuf[pIdx + 1] = fc[1]; solidPosBuf[pIdx + 2] = fc[2];
+    solidPosBuf[pIdx + 3] = fc[3]; solidPosBuf[pIdx + 4] = fc[4]; solidPosBuf[pIdx + 5] = fc[5];
+    solidPosBuf[pIdx + 6] = fc[6]; solidPosBuf[pIdx + 7] = fc[7]; solidPosBuf[pIdx + 8] = fc[8];
+    solidPosBuf[pIdx + 9] = fc[0]; solidPosBuf[pIdx + 10] = fc[1]; solidPosBuf[pIdx + 11] = fc[2];
+    solidPosBuf[pIdx + 12] = fc[6]; solidPosBuf[pIdx + 13] = fc[7]; solidPosBuf[pIdx + 14] = fc[8];
+    solidPosBuf[pIdx + 15] = fc[9]; solidPosBuf[pIdx + 16] = fc[10]; solidPosBuf[pIdx + 17] = fc[11];
+
+    for (let k = 0; k < 18; k += 3) {
+      solidNormBuf[pIdx + k] = fc[12];
+      solidNormBuf[pIdx + k + 1] = fc[13];
+      solidNormBuf[pIdx + k + 2] = fc[14];
+      solidColBuf[pIdx + k] = shade;
+      solidColBuf[pIdx + k + 1] = shade;
+      solidColBuf[pIdx + k + 2] = shade;
+    }
+
+    solidUvBuf[uIdx] = uv.uMin; solidUvBuf[uIdx + 1] = uv.vMin;
+    solidUvBuf[uIdx + 2] = uv.uMax; solidUvBuf[uIdx + 3] = uv.vMin;
+    solidUvBuf[uIdx + 4] = uv.uMax; solidUvBuf[uIdx + 5] = uv.vMax;
+    solidUvBuf[uIdx + 6] = uv.uMin; solidUvBuf[uIdx + 7] = uv.vMin;
+    solidUvBuf[uIdx + 8] = uv.uMax; solidUvBuf[uIdx + 9] = uv.vMax;
+    solidUvBuf[uIdx + 10] = uv.uMin; solidUvBuf[uIdx + 11] = uv.vMax;
+
+    vo += 6;
+  }
+  return vo;
+}
+
+function appendCutoutQuad(
+  vertOffset: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  uMin: number,
+  uMax: number,
+  vMin: number,
+  vMax: number,
+  shade: number
+): number {
+  const p = vertOffset * 3;
+  const u = vertOffset * 2;
+  // Tri 1: a, b, c
+  cutPosBuf[p] = ax; cutPosBuf[p + 1] = ay; cutPosBuf[p + 2] = az;
+  cutPosBuf[p + 3] = bx; cutPosBuf[p + 4] = by; cutPosBuf[p + 5] = bz;
+  cutPosBuf[p + 6] = cx; cutPosBuf[p + 7] = cy; cutPosBuf[p + 8] = cz;
+  // Tri 2: a, c, d
+  cutPosBuf[p + 9] = ax; cutPosBuf[p + 10] = ay; cutPosBuf[p + 11] = az;
+  cutPosBuf[p + 12] = cx; cutPosBuf[p + 13] = cy; cutPosBuf[p + 14] = cz;
+  cutPosBuf[p + 15] = dx; cutPosBuf[p + 16] = dy; cutPosBuf[p + 17] = dz;
+
+  for (let k = 0; k < 18; k += 3) {
+    cutNormBuf[p + k] = 0;
+    cutNormBuf[p + k + 1] = 1;
+    cutNormBuf[p + k + 2] = 0;
+    cutColBuf[p + k] = shade;
+    cutColBuf[p + k + 1] = shade;
+    cutColBuf[p + k + 2] = shade;
+  }
+
+  cutUvBuf[u] = uMin; cutUvBuf[u + 1] = vMin;
+  cutUvBuf[u + 2] = uMax; cutUvBuf[u + 3] = vMin;
+  cutUvBuf[u + 4] = uMax; cutUvBuf[u + 5] = vMax;
+  cutUvBuf[u + 6] = uMin; cutUvBuf[u + 7] = vMin;
+  cutUvBuf[u + 8] = uMax; cutUvBuf[u + 9] = vMax;
+  cutUvBuf[u + 10] = uMin; cutUvBuf[u + 11] = vMax;
+
+  // a, b are bottom corners (wind 0); c, d are top corners (wind 1)
+  cutWindBuf[vertOffset] = 0;
+  cutWindBuf[vertOffset + 1] = 0;
+  cutWindBuf[vertOffset + 2] = 1;
+  cutWindBuf[vertOffset + 3] = 0;
+  cutWindBuf[vertOffset + 4] = 1;
+  cutWindBuf[vertOffset + 5] = 1;
+
+  return vertOffset + 6;
+}
+
 export class Chunk {
   public cx: number;
   public cz: number;
   public blocks: Uint8Array;
   public mesh: THREE.Mesh | null = null;
   public waterMesh: THREE.Mesh | null = null;
+  public cutoutMesh: THREE.Mesh | null = null;
   public scene: THREE.Scene;
   public isDirty: boolean = true;
   public maxNonAirY: number = 0;
@@ -202,10 +392,12 @@ export class Chunk {
     getNeighborBlock: (wx: number, wy: number, wz: number) => BlockType,
     solidMaterial: THREE.Material,
     waterMaterial: THREE.Material,
+    cutoutMaterial: THREE.Material,
     nxChunk?: Chunk,
     pxChunk?: Chunk,
     nzChunk?: Chunk,
-    pzChunk?: Chunk
+    pzChunk?: Chunk,
+    getDecorMeta?: (wx: number, wy: number, wz: number) => DecorStateData | undefined
   ) {
     if (this.mesh) {
       this.scene.remove(this.mesh);
@@ -217,9 +409,15 @@ export class Chunk {
       this.waterMesh.geometry.dispose();
       this.waterMesh = null;
     }
+    if (this.cutoutMesh) {
+      this.scene.remove(this.cutoutMesh);
+      this.cutoutMesh.geometry.dispose();
+      this.cutoutMesh = null;
+    }
 
     let solidVerts = 0;
     let waterVerts = 0;
+    let cutoutVerts = 0;
 
     const wx0 = this.cx * CHUNK_SIZE_X;
     const wz0 = this.cz * CHUNK_SIZE_Z;
@@ -238,11 +436,188 @@ export class Chunk {
           const block = blocks[zBase + lx] as BlockType;
           if (block === BlockType.AIR || !BLOCK_EXISTS_LUT[block]) continue;
 
+          // Custom 3D composite decor & furniture blocks are rendered by DecorRenderer
+          if (isCustomDecorRendered(block)) continue;
+
           const wx = wx0 + lx;
           const x0 = wx;
           const x1 = wx + 1;
           const y0 = y;
-          const y1 = block === BlockType.WATER ? y + 0.9 : y + 1;
+
+          if (isPlantBlock(block)) {
+            const tileIdx = BLOCK_TOP_TILE[block];
+            const uvRect = TILE_UV_CACHE[tileIdx] || TILE_UV_CACHE[0];
+            const plantShade = y < 20 ? 0.8 : 0.98;
+            ensureCutoutCapacity(cutoutVerts + 12);
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0 + 0.14, y0, z0 + 0.14,
+              x0 + 0.86, y0, z0 + 0.86,
+              x0 + 0.86, y0 + 0.92, z0 + 0.86,
+              x0 + 0.14, y0 + 0.92, z0 + 0.14,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, plantShade
+            );
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0 + 0.86, y0, z0 + 0.14,
+              x0 + 0.14, y0, z0 + 0.86,
+              x0 + 0.14, y0 + 0.92, z0 + 0.86,
+              x0 + 0.86, y0 + 0.92, z0 + 0.14,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, plantShade
+            );
+            continue;
+          }
+
+          if (isChunkShapedBlock(block)) {
+            const meta = getDecorMeta?.(wx, y, wz);
+            const depthShade = y < 20 ? 0.78 : 1.0;
+            const topTile = BLOCK_TOP_TILE[block];
+            const sideTile = BLOCK_SIDE_TILE[block];
+            const botTile = BLOCK_BOTTOM_TILE[block];
+
+            if (isSlabBlock(block)) {
+              const half = meta?.half || 'bottom';
+              const sy0 = half === 'top' ? y0 + 0.5 : y0;
+              const sy1 = half === 'bottom' ? y0 + 0.5 : y0 + 1.0;
+              solidVerts = appendSolidBox(solidVerts, x0, sy0, z0, x1, sy1, z1, topTile, sideTile, botTile, depthShade);
+            } else if (isCarpetBlock(block)) {
+              solidVerts = appendSolidBox(solidVerts, x0, y0, z0, x1, y0 + 0.0625, z1, topTile, sideTile, botTile, depthShade);
+            } else if (isStairBlock(block)) {
+              const facing = meta?.facing ?? 0;
+              const upsideDown = meta?.half === 'top';
+              const baseY0 = upsideDown ? y0 + 0.5 : y0;
+              const baseY1 = upsideDown ? y0 + 1.0 : y0 + 0.5;
+              const stepY0 = upsideDown ? y0 : y0 + 0.5;
+              const stepY1 = upsideDown ? y0 + 0.5 : y0 + 1.0;
+              solidVerts = appendSolidBox(solidVerts, x0, baseY0, z0, x1, baseY1, z1, topTile, sideTile, botTile, depthShade);
+              if (facing === 0) {
+                solidVerts = appendSolidBox(solidVerts, x0, stepY0, z0, x1, stepY1, z0 + 0.5, topTile, sideTile, botTile, depthShade);
+              } else if (facing === 1) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.5, stepY0, z0, x1, stepY1, z1, topTile, sideTile, botTile, depthShade);
+              } else if (facing === 2) {
+                solidVerts = appendSolidBox(solidVerts, x0, stepY0, z0 + 0.5, x1, stepY1, z1, topTile, sideTile, botTile, depthShade);
+              } else {
+                solidVerts = appendSolidBox(solidVerts, x0, stepY0, z0, x0 + 0.5, stepY1, z1, topTile, sideTile, botTile, depthShade);
+              }
+            } else if (isFenceBlock(block)) {
+              // Center fence post
+              solidVerts = appendSolidBox(solidVerts, x0 + 0.375, y0, z0 + 0.375, x0 + 0.625, y0 + 1.0, z0 + 0.625, topTile, sideTile, botTile, depthShade);
+              const nN = this.sampleNeighborFast(lx, y, lz - 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nS = this.sampleNeighborFast(lx, y, lz + 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nW = this.sampleNeighborFast(lx - 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nE = this.sampleNeighborFast(lx + 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const connFence = (nb: BlockType) => isFenceBlock(nb) || isFenceGateBlock(nb) || canConnectSolid(nb);
+              if (connFence(nN)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0 + 0.75, z0, x0 + 0.5625, y0 + 0.9375, z0 + 0.375, topTile, sideTile, botTile, depthShade);
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0 + 0.375, z0, x0 + 0.5625, y0 + 0.5625, z0 + 0.375, topTile, sideTile, botTile, depthShade);
+              }
+              if (connFence(nS)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0 + 0.75, z0 + 0.625, x0 + 0.5625, y0 + 0.9375, z1, topTile, sideTile, botTile, depthShade);
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0 + 0.375, z0 + 0.625, x0 + 0.5625, y0 + 0.5625, z1, topTile, sideTile, botTile, depthShade);
+              }
+              if (connFence(nW)) {
+                solidVerts = appendSolidBox(solidVerts, x0, y0 + 0.75, z0 + 0.4375, x0 + 0.375, y0 + 0.9375, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+                solidVerts = appendSolidBox(solidVerts, x0, y0 + 0.375, z0 + 0.4375, x0 + 0.375, y0 + 0.5625, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+              }
+              if (connFence(nE)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.625, y0 + 0.75, z0 + 0.4375, x1, y0 + 0.9375, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.625, y0 + 0.375, z0 + 0.4375, x1, y0 + 0.5625, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+              }
+            } else if (isWallBlock(block)) {
+              solidVerts = appendSolidBox(solidVerts, x0 + 0.25, y0, z0 + 0.25, x0 + 0.75, y0 + 1.0, z0 + 0.75, topTile, sideTile, botTile, depthShade);
+              const nN = this.sampleNeighborFast(lx, y, lz - 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nS = this.sampleNeighborFast(lx, y, lz + 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nW = this.sampleNeighborFast(lx - 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nE = this.sampleNeighborFast(lx + 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const connWall = (nb: BlockType) => isWallBlock(nb) || isFenceGateBlock(nb) || canConnectSolid(nb);
+              if (connWall(nN)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.3125, y0, z0, x0 + 0.6875, y0 + 0.875, z0 + 0.25, topTile, sideTile, botTile, depthShade);
+              }
+              if (connWall(nS)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.3125, y0, z0 + 0.75, x0 + 0.6875, y0 + 0.875, z1, topTile, sideTile, botTile, depthShade);
+              }
+              if (connWall(nW)) {
+                solidVerts = appendSolidBox(solidVerts, x0, y0, z0 + 0.3125, x0 + 0.25, y0 + 0.875, z0 + 0.6875, topTile, sideTile, botTile, depthShade);
+              }
+              if (connWall(nE)) {
+                solidVerts = appendSolidBox(solidVerts, x0 + 0.75, y0, z0 + 0.3125, x1, y0 + 0.875, z0 + 0.6875, topTile, sideTile, botTile, depthShade);
+              }
+            } else if (isPaneBlock(block)) {
+              const nN = this.sampleNeighborFast(lx, y, lz - 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nS = this.sampleNeighborFast(lx, y, lz + 1, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nW = this.sampleNeighborFast(lx - 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const nE = this.sampleNeighborFast(lx + 1, y, lz, nxChunk, pxChunk, nzChunk, pzChunk, getNeighborBlock, wx0, wz0);
+              const connPane = (nb: BlockType) => isPaneBlock(nb) || canConnectSolid(nb);
+              const cN = connPane(nN);
+              const cS = connPane(nS);
+              const cW = connPane(nW);
+              const cE = connPane(nE);
+              solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0, z0 + 0.4375, x0 + 0.5625, y0 + 1.0, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+              if (cN) solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0, z0, x0 + 0.5625, y0 + 1.0, z0 + 0.4375, topTile, sideTile, botTile, depthShade);
+              if (cS) solidVerts = appendSolidBox(solidVerts, x0 + 0.4375, y0, z0 + 0.5625, x0 + 0.5625, y0 + 1.0, z1, topTile, sideTile, botTile, depthShade);
+              if (cW) solidVerts = appendSolidBox(solidVerts, x0, y0, z0 + 0.4375, x0 + 0.4375, y0 + 1.0, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+              if (cE) solidVerts = appendSolidBox(solidVerts, x0 + 0.5625, y0, z0 + 0.4375, x1, y0 + 1.0, z0 + 0.5625, topTile, sideTile, botTile, depthShade);
+            }
+            continue;
+          }
+
+          if (isCropBlock(block)) {
+            const belowBlock = this.sampleNeighborFast(
+              lx,
+              y - 1,
+              lz,
+              nxChunk,
+              pxChunk,
+              nzChunk,
+              pzChunk,
+              getNeighborBlock,
+              wx0,
+              wz0
+            );
+            const baseY = isFarmlandBlock(belowBlock) ? y0 - 0.0625 : y0;
+            const topY = baseY + 1.0;
+            const tileIdx = BLOCK_TOP_TILE[block];
+            const uvRect = TILE_UV_CACHE[tileIdx] || TILE_UV_CACHE[0];
+            const cropShade = y < 20 ? 0.78 : 0.96;
+
+            ensureCutoutCapacity(cutoutVerts + 24);
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0, baseY, z0 + 0.25,
+              x1, baseY, z0 + 0.25,
+              x1, topY, z0 + 0.25,
+              x0, topY, z0 + 0.25,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, cropShade
+            );
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0, baseY, z0 + 0.75,
+              x1, baseY, z0 + 0.75,
+              x1, topY, z0 + 0.75,
+              x0, topY, z0 + 0.75,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, cropShade
+            );
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0 + 0.25, baseY, z0,
+              x0 + 0.25, baseY, z1,
+              x0 + 0.25, topY, z1,
+              x0 + 0.25, topY, z0,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, cropShade
+            );
+            cutoutVerts = appendCutoutQuad(
+              cutoutVerts,
+              x0 + 0.75, baseY, z0,
+              x0 + 0.75, baseY, z1,
+              x0 + 0.75, topY, z1,
+              x0 + 0.75, topY, z0,
+              uvRect.uMin, uvRect.uMax, uvRect.vMin, uvRect.vMax, cropShade
+            );
+            continue;
+          }
+
+          const isFarmlandSelf = isFarmlandBlock(block);
+          const y1 = block === BlockType.WATER ? y + 0.9 : isFarmlandSelf ? y + 0.9375 : y + 1;
           const isEmissiveBlock = BLOCK_EMISSIVE_LUT[block] === 1;
 
           for (let f = 0; f < 6; f++) {
@@ -264,10 +639,15 @@ export class Chunk {
               wz0
             );
 
+            const isFarmlandNeighbor = isFarmlandBlock(neighbor);
             const renderFace =
               block === BlockType.WATER
                 ? neighbor === BlockType.AIR
-                : !BLOCK_EXISTS_LUT[neighbor] || BLOCK_TRANSPARENT_LUT[neighbor] === 1;
+                : f >= 2 && isFarmlandSelf && isFarmlandNeighbor
+                ? false
+                : !BLOCK_EXISTS_LUT[neighbor] ||
+                  BLOCK_TRANSPARENT_LUT[neighbor] === 1 ||
+                  (!isFarmlandSelf && isFarmlandNeighbor);
             if (!renderFace) continue;
 
             const tileIdx = f === 0 ? BLOCK_TOP_TILE[block] : f === 1 ? BLOCK_BOTTOM_TILE[block] : BLOCK_SIDE_TILE[block];
@@ -584,6 +964,22 @@ export class Chunk {
       this.scene.add(this.waterMesh);
     }
 
+    if (cutoutVerts > 0) {
+      const cGeom = new THREE.BufferGeometry();
+      cGeom.setAttribute('position', new THREE.BufferAttribute(cutPosBuf.slice(0, cutoutVerts * 3), 3));
+      cGeom.setAttribute('normal', new THREE.BufferAttribute(cutNormBuf.slice(0, cutoutVerts * 3), 3));
+      cGeom.setAttribute('uv', new THREE.BufferAttribute(cutUvBuf.slice(0, cutoutVerts * 2), 2));
+      cGeom.setAttribute('color', new THREE.BufferAttribute(cutColBuf.slice(0, cutoutVerts * 3), 3));
+      cGeom.setAttribute('aWindWeight', new THREE.BufferAttribute(cutWindBuf.slice(0, cutoutVerts), 1));
+      cGeom.computeBoundingSphere();
+
+      this.cutoutMesh = new THREE.Mesh(cGeom, cutoutMaterial);
+      this.cutoutMesh.receiveShadow = true;
+      this.cutoutMesh.matrixAutoUpdate = false;
+      this.cutoutMesh.updateMatrix();
+      this.scene.add(this.cutoutMesh);
+    }
+
     this.isDirty = false;
   }
 
@@ -597,6 +993,11 @@ export class Chunk {
       this.scene.remove(this.waterMesh);
       this.waterMesh.geometry.dispose();
       this.waterMesh = null;
+    }
+    if (this.cutoutMesh) {
+      this.scene.remove(this.cutoutMesh);
+      this.cutoutMesh.geometry.dispose();
+      this.cutoutMesh = null;
     }
   }
 }

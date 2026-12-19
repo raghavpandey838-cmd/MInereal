@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type Application, type Request, type Response } from 'express';
 import { matchMaker, Server, WebSocketTransport } from 'colyseus';
@@ -128,31 +131,53 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
     );
   }
 
-  const shutdown = async () => {
-    try {
-      await gameServer.gracefullyShutdown(false);
-    } finally {
-      await worldStore.close();
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (): Promise<void> => {
+    if (!shutdownPromise) {
+      shutdownPromise = (async () => {
+        try {
+          await gameServer.gracefullyShutdown(false);
+        } finally {
+          await worldStore.close();
+        }
+      })();
     }
+    return shutdownPromise;
   };
 
   return { gameServer, worldStore, port, shutdown };
 }
 
-// Start directly when executed as main entrypoint
-const isDirectRun =
-  process.argv[1] &&
-  (process.argv[1].endsWith('index.ts') || process.argv[1].endsWith('index.js'));
+function isMainEntrypoint(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    const entryReal = fs.realpathSync(path.resolve(argv1));
+    const selfReal = fs.realpathSync(fileURLToPath(import.meta.url));
+    return entryReal === selfReal;
+  } catch {
+    return path.resolve(argv1) === fileURLToPath(import.meta.url);
+  }
+}
 
-if (isDirectRun) {
+// Start directly only when invoked directly (not when imported by root /index.js or test scripts)
+if (isMainEntrypoint()) {
   startMultiplayerServer()
     .then(({ shutdown }) => {
+      let shuttingDown = false;
       const handleSignal = async () => {
-        await shutdown();
-        process.exit(0);
+        if (shuttingDown) return;
+        shuttingDown = true;
+        try {
+          await shutdown();
+          process.exit(0);
+        } catch (err) {
+          console.error('[MInereal Multiplayer] Shutdown error:', err);
+          process.exit(1);
+        }
       };
-      process.on('SIGINT', handleSignal);
-      process.on('SIGTERM', handleSignal);
+      process.on('SIGINT', () => void handleSignal());
+      process.on('SIGTERM', () => void handleSignal());
     })
     .catch((err: unknown) => {
       console.error('[MInereal Multiplayer] Fatal startup error:', err);

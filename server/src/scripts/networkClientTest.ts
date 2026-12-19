@@ -86,12 +86,12 @@ async function run(): Promise<void> {
 
   console.log('1) Verifying WSS URL normalization & Mixed Content upgrade...');
   assert.equal(
-    resolveMultiplayerEndpoint('https://minereal.onrender.com/'),
-    'wss://minereal.onrender.com'
+    resolveMultiplayerEndpoint('https://mp.example.com/'),
+    'wss://mp.example.com'
   );
   assert.equal(
-    resolveMultiplayerEndpoint('HTTPS://minereal.onrender.com'),
-    'wss://minereal.onrender.com'
+    resolveMultiplayerEndpoint('HTTPS://mp.example.com'),
+    'wss://mp.example.com'
   );
   assert.equal(
     resolveMultiplayerEndpoint('http://localhost:2567/'),
@@ -107,8 +107,8 @@ async function run(): Promise<void> {
   };
   try {
     assert.equal(
-      resolveMultiplayerEndpoint('ws://minereal.onrender.com/'),
-      'wss://minereal.onrender.com',
+      resolveMultiplayerEndpoint('ws://mp.example.com/'),
+      'wss://mp.example.com',
       'HTTPS pages must upgrade non-local ws:// to wss://'
     );
     assert.equal(
@@ -117,8 +117,8 @@ async function run(): Promise<void> {
       'Localhost ws:// must remain ws:// even under HTTPS check'
     );
     assert.equal(
-      resolveHealthCheckHttpUrl('wss://minereal.onrender.com/custom'),
-      'https://minereal.onrender.com/health'
+      resolveHealthCheckHttpUrl('wss://mp.example.com/custom'),
+      'https://mp.example.com/health'
     );
   } finally {
     (globalThis as any).window = prevWindow;

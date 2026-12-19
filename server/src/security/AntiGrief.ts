@@ -32,6 +32,18 @@ interface ClientRateState {
   lastDashAt: number;
   lastGrappleAt: number;
   lastOverdriveAt: number;
+  farmWindowStart: number;
+  farmCountInWindow: number;
+  decorWindowStart: number;
+  decorCountInWindow: number;
+}
+
+export function isFarmlandBlock(type: BlockType | number): boolean {
+  return type === BlockType.FARMLAND || type === BlockType.FARMLAND_WET;
+}
+
+export function isCropBlock(type: BlockType | number): boolean {
+  return type >= BlockType.WHEAT_0 && type <= BlockType.POTATOES_3;
 }
 
 const VALID_WEATHERS = new Set<WeatherType>(['clear', 'rain', 'thunder', 'snow', 'fog']);
@@ -59,6 +71,10 @@ export class AntiGriefGuard {
         lastDashAt: 0,
         lastGrappleAt: 0,
         lastOverdriveAt: 0,
+        farmWindowStart: Date.now(),
+        farmCountInWindow: 0,
+        decorWindowStart: Date.now(),
+        decorCountInWindow: 0,
       };
       this.rateMap.set(sessionId, state);
     }
@@ -269,6 +285,10 @@ export class AntiGriefGuard {
         recordReject(item.x, item.y, item.z, 'Bedrock placement is Admin-only.');
         continue;
       }
+      if (!isAdmin && source !== 'farming' && (isFarmlandBlock(item.type) || isCropBlock(item.type))) {
+        recordReject(item.x, item.y, item.z, 'Farmland and crops must be created via hoe tilling or planting.');
+        continue;
+      }
 
       if (!isAdmin && source === 'gravity') {
         if (item.type !== BlockType.AIR && item.type !== BlockType.SAND && item.type !== BlockType.GRAVEL) {
@@ -430,6 +450,26 @@ export class AntiGriefGuard {
       return true;
     }
     return true;
+  }
+
+  public checkFarmRate(sessionId: string, now: number = Date.now()): boolean {
+    const state = this.getState(sessionId);
+    if (now - state.farmWindowStart >= 1000) {
+      state.farmWindowStart = now;
+      state.farmCountInWindow = 0;
+    }
+    state.farmCountInWindow++;
+    return state.farmCountInWindow <= 24;
+  }
+
+  public checkDecorRate(sessionId: string, now: number = Date.now()): boolean {
+    const state = this.getState(sessionId);
+    if (now - state.decorWindowStart >= 1000) {
+      state.decorWindowStart = now;
+      state.decorCountInWindow = 0;
+    }
+    state.decorCountInWindow++;
+    return state.decorCountInWindow <= 28;
   }
 
   public computeWeaponDamage(
