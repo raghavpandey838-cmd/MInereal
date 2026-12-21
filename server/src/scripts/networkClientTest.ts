@@ -685,6 +685,130 @@ async function run(): Promise<void> {
     await reconnVerifyClient.disconnect();
     console.log('   ✓ Offline/reconnecting sendPlayerState queue preservation & flush verified.');
 
+    console.log('8) Verifying matchmaking fetch credentials: "omit", headers, payload, fallback & GitHub Pages CORS...');
+    const capturedMatchmakeCalls: {
+      url: string;
+      method: string;
+      credentials: RequestInit['credentials'];
+      accept: string | null;
+      contentType: string | null;
+      body: Record<string, unknown> | null;
+    }[] = [];
+    const origFetch = globalThis.fetch;
+    let simulateJoinById404 = false;
+
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.includes('/matchmake/')) {
+        const headers = new Headers(init?.headers);
+        let parsedBody: Record<string, unknown> | null = null;
+        if (typeof init?.body === 'string') {
+          try {
+            parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+          } catch {
+            parsedBody = null;
+          }
+        }
+        capturedMatchmakeCalls.push({
+          url: urlStr,
+          method: (init?.method || 'GET').toUpperCase(),
+          credentials: init?.credentials,
+          accept: headers.get('accept'),
+          contentType: headers.get('content-type'),
+          body: parsedBody,
+        });
+        if (simulateJoinById404 && urlStr.includes('/matchmake/joinById/')) {
+          simulateJoinById404 = false;
+          return new Response(JSON.stringify({ code: 404, error: 'Room not found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // A) Direct joinById with admin passcode
+      (globalThis as any).localStorage = createMemoryStorage('nettest_creds_omit_01');
+      const omitClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
+      const omitWelcome = await omitClient.connect('OmitUser', TEST_ADMIN_PASSCODE);
+      assert.equal(omitWelcome.roomId, 'main_public_world');
+      assert.equal(omitWelcome.role, 'admin', 'adminPasscode payload must remain intact for admin auth');
+      await omitClient.disconnect();
+
+      assert.equal(capturedMatchmakeCalls.length, 1, 'Expected 1 joinById matchmaking request');
+      const joinByIdCall = capturedMatchmakeCalls[0];
+      assert.match(joinByIdCall.url, /\/matchmake\/joinById\/main_public_world$/);
+      assert.equal(joinByIdCall.method, 'POST');
+      assert.equal(joinByIdCall.credentials, 'omit', 'joinById must send credentials: "omit"');
+      assert.equal(joinByIdCall.accept, 'application/json');
+      assert.equal(joinByIdCall.contentType, 'application/json');
+      assert.deepEqual(joinByIdCall.body, {
+        nickname: 'OmitUser',
+        playerKey: 'nettest_creds_omit_01',
+        adminPasscode: TEST_ADMIN_PASSCODE,
+      });
+
+      // B) Fallback to joinOrCreate when joinById returns 404
+      capturedMatchmakeCalls.length = 0;
+      simulateJoinById404 = true;
+      (globalThis as any).localStorage = createMemoryStorage('nettest_creds_fb_01');
+      const fallbackClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
+      const fallbackWelcome = await fallbackClient.connect('FallbackUser');
+      assert.equal(fallbackWelcome.roomId, 'main_public_world');
+      assert.equal(fallbackWelcome.role, 'player');
+      await fallbackClient.disconnect();
+
+      assert.equal(capturedMatchmakeCalls.length, 2, 'Expected joinById followed by joinOrCreate fallback');
+      assert.match(capturedMatchmakeCalls[0].url, /\/matchmake\/joinById\/main_public_world$/);
+      assert.equal(capturedMatchmakeCalls[0].credentials, 'omit');
+      const fallbackCall = capturedMatchmakeCalls[1];
+      assert.match(fallbackCall.url, /\/matchmake\/joinOrCreate\/global_world$/);
+      assert.equal(fallbackCall.method, 'POST');
+      assert.equal(fallbackCall.credentials, 'omit', 'joinOrCreate fallback must send credentials: "omit"');
+      assert.equal(fallbackCall.accept, 'application/json');
+      assert.equal(fallbackCall.contentType, 'application/json');
+      assert.deepEqual(fallbackCall.body, {
+        nickname: 'FallbackUser',
+        playerKey: 'nettest_creds_fb_01',
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // C) Verify CORS preflight and POST headers for production GitHub Pages origin
+    // Note: @colyseus/core 0.18.30 prepends its own request listener ahead of Express for
+    // OPTIONS and /matchmake/* routes, emitting DEFAULT_CORS_HEADERS (Access-Control-Allow-Credentials: true).
+    const ghOrigin = 'https://example-player.github.io';
+    const preflightRes = await fetch(
+      `http://127.0.0.1:${TEST_PORT}/matchmake/joinById/main_public_world`,
+      {
+        method: 'OPTIONS',
+        headers: {
+          Origin: ghOrigin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type, accept',
+        },
+      }
+    );
+    assert.ok(preflightRes.status === 200 || preflightRes.status === 204, `Unexpected preflight status: ${preflightRes.status}`);
+    assert.equal(preflightRes.headers.get('access-control-allow-origin'), ghOrigin);
+    assert.equal(preflightRes.headers.get('access-control-allow-credentials'), 'true');
+
+    // D) Verify Express CORS allowlist on GET /health accepts GitHub Pages and rejects disallowed origins
+    const healthAllowedRes = await fetch(`http://127.0.0.1:${TEST_PORT}/health`, {
+      headers: { Origin: ghOrigin },
+    });
+    assert.equal(healthAllowedRes.status, 200);
+    assert.equal(healthAllowedRes.headers.get('access-control-allow-origin'), ghOrigin);
+
+    const healthDisallowedRes = await fetch(`http://127.0.0.1:${TEST_PORT}/health`, {
+      headers: { Origin: 'https://evil.example.net' },
+    });
+    assert.equal(healthDisallowedRes.status, 500, 'Express CORS allowlist must reject disallowed origin on /health');
+    console.log('   ✓ Matchmaking credentials: "omit", headers, payloads, fallback & GitHub Pages CORS verified.');
+
     console.log('\nALL MULTIPLAYER NETWORK CLIENT TESTS PASSED.');
   } finally {
     (globalThis as any).localStorage = prevStorage;

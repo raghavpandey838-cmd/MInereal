@@ -753,7 +753,15 @@ export class MultiplayerClient {
       }
 
       if (!this.client) {
-        this.client = new Client(this.endpoint);
+        // Backend CORS uses credentials: false; override @colyseus/sdk default ("include")
+        // while preserving headers, JSON body, and other request options for all matchmaking calls.
+        this.client = new Client(this.endpoint, {
+          fetchFn: (url, init) =>
+            globalThis.fetch(url, {
+              ...init,
+              credentials: 'omit',
+            }),
+        });
       }
 
       const joinOptions: Record<string, string> = {
