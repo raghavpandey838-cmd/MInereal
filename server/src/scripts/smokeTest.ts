@@ -1067,6 +1067,10 @@ async function run(): Promise<void> {
     assert.ok(roomA.state.itemDrops.size > dropsBeforeC2S, 'item_drop must spawn shared ItemDropSchema');
 
     // Ender Pearl projectile -> server-authoritative player_teleport
+    const pearlInv = new Array(36).fill(null);
+    pearlInv[8] = { id: 'ender_pearl', count: 2 };
+    roomA.send('save_player_state', { inventoryJson: JSON.stringify(pearlInv) });
+    await delay(60);
     roomA.send('move', {
       x: 10,
       y: spawnedPig.y,
@@ -1331,6 +1335,8 @@ async function run(): Promise<void> {
       roomAdminZero.send('pve_health', { kind: 'heal', amount: 16, cause: 'golden_apple' });
     }
     roomAdminZero.send('move', { x: 86, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'wooden_sword' });
+    regRoom1.send('equip_mythic_kit', {});
+    await delay(80);
     regRoom1.send('move', { x: 84, y: 42, z: 80, yaw: 0, pitch: 0, isMoving: false, heldItem: 'fire_staff' });
     await delay(120);
     pvpHits.length = 0;
@@ -1387,6 +1393,14 @@ async function run(): Promise<void> {
     );
 
     // Boss kill via trident_strike -> single boss_defeated & mob_hit(killed=true)
+    const wardenFloor: BlockDelta[] = [];
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        wardenFloor.push({ x: 75 + dx, y: 41, z: 75 + dz, type: BlockType.STONE });
+      }
+    }
+    roomAdminZero.send('block_batch', { source: 'worldedit', changes: wardenFloor });
+    await delay(80);
     roomAdminZero.send('spawn_mob', { type: 'warden', x: 75, y: 42, z: 75 });
     await delay(140);
     let spawnedWarden: SmokeMobState | undefined;
@@ -1416,6 +1430,24 @@ async function run(): Promise<void> {
     await delay(550);
     // Bring warden down from 260 HP to 8 HP using 7 rounds * 2 lightning_trident crits (36*7=252), then finish with trident_strike (14)
     for (let i = 0; i < 7; i++) {
+      regRoom1Rejoined.send('move', {
+        x: spawnedWarden.x + 2.5,
+        y: spawnedWarden.y,
+        z: spawnedWarden.z,
+        yaw: 0,
+        pitch: 0,
+        isMoving: false,
+        heldItem: 'lightning_trident',
+      });
+      roomAdminZero.send('move', {
+        x: spawnedWarden.x - 2.5,
+        y: spawnedWarden.y,
+        z: spawnedWarden.z,
+        yaw: 0,
+        pitch: 0,
+        isMoving: false,
+        heldItem: 'lightning_trident',
+      });
       regRoom1Rejoined.send('mob_attack', { mobId: spawnedWarden.id, isCrit: true });
       roomAdminZero.send('mob_attack', { mobId: spawnedWarden.id, isCrit: true });
       await delay(540);
@@ -1442,6 +1474,14 @@ async function run(): Promise<void> {
 
     // 9f) Phase 2 Parity & Sync Tests: Mob explosion splash vs direct-hit exclusion, fluid queue, vehicle teleport reject, oxygen/seq welcome, Wither/Golem
     // Direct explosive fireball hit on Cow + Splash damage on nearby Chicken (Cow gets 1 hit, Chicken gets splash hit)
+    const fbFloor: BlockDelta[] = [];
+    for (let dx = -4; dx <= 5; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        fbFloor.push({ x: 140 + dx, y: 41, z: 140 + dz, type: BlockType.STONE });
+      }
+    }
+    roomAdminZero.send('block_batch', { source: 'worldedit', changes: fbFloor });
+    await delay(80);
     roomAdminZero.send('spawn_mob', { type: 'cow', x: 140, y: 42, z: 140 });
     roomAdminZero.send('spawn_mob', { type: 'chicken', x: 142, y: 42, z: 140 });
     await delay(140);

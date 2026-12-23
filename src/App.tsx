@@ -39,6 +39,11 @@ import {
   RemoteVehicleState,
 } from './game/types';
 import { MultiplayerClient } from './game/network';
+import {
+  addItemToInventoryList,
+  cloneInventoryStacks,
+  resolveIncomingInventorySync,
+} from './game/inventorySync';
 import { VoxelWorld } from './game/world';
 import { PhysicsEngine } from './game/physics';
 import { SkyManager } from './game/sky';
@@ -142,152 +147,6 @@ function getArmorStandSlot(itemId: string): number {
   if (low.includes('leggings') || low.includes('pants')) return 2;
   if (low.includes('boots')) return 3;
   return -1;
-}
-
-function addItemToInventoryList(
-  inv: (ItemStack | null)[],
-  id: ItemId,
-  count: number,
-  durability?: number,
-  maxDurability?: number
-): (ItemStack | null)[] {
-  const next = inv.map((s) => (s ? { ...s } : null));
-  let remaining = count;
-  const maxDur = maxDurability ?? ITEM_MAX_DURABILITY[id];
-  const stackLimit = maxDur ? 1 : 64;
-
-  if (stackLimit > 1) {
-    for (let i = 0; i < next.length && remaining > 0; i++) {
-      if (next[i] && next[i]!.id === id && next[i]!.count < stackLimit) {
-        const add = Math.min(stackLimit - next[i]!.count, remaining);
-        next[i]!.count += add;
-        remaining -= add;
-      }
-    }
-  }
-
-  for (let i = 0; i < next.length && remaining > 0; i++) {
-    if (!next[i]) {
-      const add = Math.min(stackLimit, remaining);
-      next[i] = maxDur
-        ? { id, count: add, durability: durability ?? maxDur, maxDurability: maxDur }
-        : { id, count: add };
-      remaining -= add;
-    }
-  }
-  return next;
-}
-
-function cloneInventoryStacks(inv: (ItemStack | null)[]): (ItemStack | null)[] {
-  return inv.map((s) => (s ? { ...s } : null));
-}
-
-function itemStackSig(s: ItemStack): string {
-  return `${s.id}|${s.durability ?? ''}|${s.maxDurability ?? ''}`;
-}
-
-function reconcileServerInventoryWithLocal(
-  localInv: (ItemStack | null)[],
-  baseServerInv: (ItemStack | null)[],
-  nextServerInv: (ItemStack | null)[]
-): (ItemStack | null)[] {
-  const next = cloneInventoryStacks(localInv);
-  const deltaMap = new Map<
-    string,
-    { sample: ItemStack; delta: number; removedSlots: number[]; addedSlots: number[] }
-  >();
-
-  const len = Math.max(baseServerInv.length, nextServerInv.length);
-  for (let i = 0; i < len; i++) {
-    const b = baseServerInv[i] ?? null;
-    const n = nextServerInv[i] ?? null;
-    if (b && b.count > 0) {
-      const sig = itemStackSig(b);
-      let entry = deltaMap.get(sig);
-      if (!entry) {
-        entry = { sample: b, delta: 0, removedSlots: [], addedSlots: [] };
-        deltaMap.set(sig, entry);
-      }
-      entry.delta -= b.count;
-      if (!n || itemStackSig(n) !== sig || n.count < b.count) {
-        entry.removedSlots.push(i);
-      }
-    }
-    if (n && n.count > 0) {
-      const sig = itemStackSig(n);
-      let entry = deltaMap.get(sig);
-      if (!entry) {
-        entry = { sample: n, delta: 0, removedSlots: [], addedSlots: [] };
-        deltaMap.set(sig, entry);
-      }
-      entry.delta += n.count;
-      if (!b || itemStackSig(b) !== sig || n.count > b.count) {
-        entry.addedSlots.push(i);
-      }
-    }
-  }
-
-  deltaMap.forEach((entry, sig) => {
-    if (entry.delta >= 0) return;
-    let toRemove = -entry.delta;
-    const trySlot = (idx: number, matchByIdOnly = false) => {
-      const cur = next[idx];
-      if (!cur || toRemove <= 0) return;
-      if (matchByIdOnly) {
-        if (cur.id !== entry.sample.id) return;
-      } else if (itemStackSig(cur) !== sig) {
-        return;
-      }
-      const take = Math.min(cur.count, toRemove);
-      cur.count -= take;
-      toRemove -= take;
-      if (cur.count <= 0) next[idx] = null;
-    };
-    for (const idx of entry.removedSlots) trySlot(idx);
-    for (let i = 0; i < next.length && toRemove > 0; i++) trySlot(i);
-    // Fallback for durable tools whose local durability drifted slightly before server ack
-    if (toRemove > 0 && (entry.sample.maxDurability || ITEM_MAX_DURABILITY[entry.sample.id])) {
-      for (const idx of entry.removedSlots) trySlot(idx, true);
-      for (let i = 0; i < next.length && toRemove > 0; i++) trySlot(i, true);
-    }
-  });
-
-  deltaMap.forEach((entry) => {
-    if (entry.delta <= 0) return;
-    let remaining = entry.delta;
-    const s = entry.sample;
-    const maxDur = s.maxDurability ?? ITEM_MAX_DURABILITY[s.id];
-    const stackLimit = maxDur ? 1 : 64;
-
-    for (const idx of entry.addedSlots) {
-      if (remaining <= 0) break;
-      const cur = next[idx];
-      if (!cur) {
-        const add = Math.min(stackLimit, remaining);
-        next[idx] = maxDur
-          ? { id: s.id, count: add, durability: s.durability ?? maxDur, maxDurability: maxDur }
-          : { id: s.id, count: add };
-        remaining -= add;
-      } else if (!maxDur && cur.id === s.id && cur.count < 64) {
-        const add = Math.min(64 - cur.count, remaining);
-        cur.count += add;
-        remaining -= add;
-      }
-    }
-
-    if (remaining > 0) {
-      const added = addItemToInventoryList(
-        next,
-        s.id as ItemId,
-        remaining,
-        s.durability,
-        s.maxDurability
-      );
-      for (let i = 0; i < next.length; i++) next[i] = added[i];
-    }
-  });
-
-  return next;
 }
 
 export default function App() {
@@ -963,6 +822,14 @@ export default function App() {
         const latestInv = stateRefs.current.inventory;
         const totemIdx = latestInv.findIndex((s, i) => i < 9 && s && s.id === 'totem_of_undying' && s.count > 0);
         if (totemIdx !== -1) {
+          if (curSession === 'multiplayer') {
+            // Server authoritatively validates and consumes totem_of_undying, heals to 12 HP, and broadcasts player_fx('totem')
+            networkClientRef.current?.sendPveHealth('damage', actualDmg, 'Environment');
+            return {
+              ...prev,
+              health: Math.max(1, prev.health),
+            };
+          }
           updateInventorySync((cur) => {
             const next = [...cur];
             const slot = next[totemIdx];
@@ -977,9 +844,6 @@ export default function App() {
             engineRef.current.entities.spawnParticleBurst(p.x, p.y + 1.0, p.z, '#facc15', 24);
             engineRef.current.playerVel.y = Math.max(engineRef.current.playerVel.y, 6);
             scratchRef.current.fallPeakY = p.y;
-          }
-          if (curSession === 'multiplayer') {
-            networkClientRef.current?.sendPveHealth('heal', 12, 'totem');
           }
           return {
             ...prev,
@@ -1077,7 +941,7 @@ export default function App() {
       if (!raw) return;
       const data = JSON.parse(raw);
 
-      engine.world.setSeed(data.seed || 42817);
+      engine.world.setSeed(data.seed || 7391542);
       engine.world.resetFluidSimulation();
       engine.world.clearWorldData();
       if (Array.isArray(data.modifiedBlocks)) {
@@ -1218,7 +1082,7 @@ export default function App() {
     const onContextLost = (e: Event) => e.preventDefault();
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
-    const world = new VoxelWorld(scene, 42817);
+    const world = new VoxelWorld(scene, 7391542);
     world.onChunksGenerated = (chunks) => {
       if (stateRefs.current.sessionMode === 'multiplayer') {
         networkClientRef.current?.requestChunkMods(chunks);
@@ -2853,11 +2717,21 @@ export default function App() {
       let bestMobId: string | null = null;
       let bestMobDist = 4.9;
       engine.entities.mobs.forEach(({ entity }, id) => {
-        sc.mobPos.set(entity.x, entity.y + 0.85, entity.z);
+        const mobH =
+          entity.type === 'ender_dragon'
+            ? 4.0
+            : entity.type === 'warden' || entity.type === 'wither'
+            ? 2.8
+            : entity.type === 'iron_golem'
+            ? 2.6
+            : 1.8;
+        const aimY = Math.max(entity.y + 0.4, Math.min(entity.y + mobH - 0.2, engine.camera.position.y + forwardDir.y * 2.5));
+        sc.mobPos.set(entity.x, aimY, entity.z);
         sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
         const dist = sc.toMob.length();
-        if (dist < bestMobDist && forwardDir.dot(sc.toMob.normalize()) > 0.82) {
-          if (!blockRayHit.hit || blockRayHit.distance + 0.35 >= dist) {
+        const dotMin = entity.type === 'warden' || entity.type === 'wither' || entity.type === 'ender_dragon' ? 0.74 : 0.82;
+        if (dist < bestMobDist && forwardDir.dot(sc.toMob.normalize()) > dotMin) {
+          if (!blockRayHit.hit || blockRayHit.distance + 0.45 >= dist) {
             bestMobDist = dist;
             bestMobId = id;
           }
@@ -2901,10 +2775,20 @@ export default function App() {
 
       engine.entities.mobs.forEach(({ entity }, id) => {
         if (hitMob) return;
-        sc.mobPos.set(entity.x, entity.y + 0.8, entity.z);
+        const mobH =
+          entity.type === 'ender_dragon'
+            ? 4.0
+            : entity.type === 'warden' || entity.type === 'wither'
+            ? 2.8
+            : entity.type === 'iron_golem'
+            ? 2.6
+            : 1.8;
+        const aimY = Math.max(entity.y + 0.4, Math.min(entity.y + mobH - 0.2, engine.camera.position.y + forwardDir.y * 2.5));
+        sc.mobPos.set(entity.x, aimY, entity.z);
         sc.toMob.copy(sc.mobPos).sub(engine.camera.position);
         const dist = sc.toMob.length();
-        if (dist < 4.7 && forwardDir.dot(sc.toMob.normalize()) > 0.84) {
+        const dotMin = entity.type === 'warden' || entity.type === 'wither' || entity.type === 'ender_dragon' ? 0.76 : 0.84;
+        if (dist < 4.9 && forwardDir.dot(sc.toMob.normalize()) > dotMin) {
           const died = engine.entities.damageMob(id, meleeDmg, forwardDir);
           if (isAirCrit) {
             soundsRef.current.playCritHit();
@@ -3579,7 +3463,7 @@ export default function App() {
         : engine.world.findHighestSolidY(Math.floor(tx), Math.floor(tz)) + 1;
       engine.hand.swing();
       if (sessionMode === 'multiplayer') {
-        networkClientRef.current?.sendTridentStrike(tx, ty, tz);
+        networkClientRef.current?.sendTridentStrike(tx, ty, tz, selectedHotbarIndex);
       } else {
         engine.entities.spawnLightningBolt(engine.world, tx, ty, tz, engine.playerPos, (dmg, kb) =>
           applyDamageRef.current(dmg, kb)
@@ -3605,7 +3489,8 @@ export default function App() {
           shootOrigin.z,
           forwardDir.x,
           forwardDir.y,
-          forwardDir.z
+          forwardDir.z,
+          selectedHotbarIndex
         );
       } else {
         engine.entities.spawnFireball('player_fireball', shootOrigin, forwardDir, true);
@@ -3629,7 +3514,7 @@ export default function App() {
         sc.grappleGraceTimer = 3.2;
         soundsRef.current.playGrapple();
         if (sessionMode === 'multiplayer') {
-          networkClientRef.current?.sendAbilityUse('grapple', { tx, ty, tz });
+          networkClientRef.current?.sendAbilityUse('grapple', { tx, ty, tz, slotIndex: selectedHotbarIndex });
         }
         return;
       }
@@ -3637,6 +3522,11 @@ export default function App() {
 
     // Nether Star: Activate 15s Nether Overdrive Aura
     if (held && held.id === 'nether_star') {
+      if (sessionMode === 'multiplayer') {
+        // Wait for authoritative server confirmation via player_fx('overdrive') before applying timer/heal/FX
+        networkClientRef.current?.sendAbilityUse('overdrive', { slotIndex: selectedHotbarIndex });
+        return;
+      }
       soundsRef.current.playTotemSave();
       sc.overdriveTimer = 15.0;
       setOverdriveActive(true);
@@ -3645,10 +3535,6 @@ export default function App() {
         health: Math.min(prev.maxHealth, prev.health + 10),
         hunger: prev.maxHunger,
       }));
-      if (sessionMode === 'multiplayer') {
-        networkClientRef.current?.sendPveHealth('heal', 10, 'golden_apple');
-        networkClientRef.current?.sendAbilityUse('overdrive', { slotIndex: selectedHotbarIndex });
-      }
       engine.entities.spawnParticleBurst(engine.playerPos.x, engine.playerPos.y + 1.1, engine.playerPos.z, '#facc15', 22);
       showToast('✦ NETHER OVERDRIVE ACTIVATED (15s Speed + Regen)');
       if (gameMode !== 'creative') {
@@ -3676,12 +3562,13 @@ export default function App() {
             shootOrigin.z,
             forwardDir.x,
             forwardDir.y,
-            forwardDir.z
+            forwardDir.z,
+            selectedHotbarIndex
           );
         } else {
           engine.entities.spawnPlayerArrow(shootOrigin, forwardDir);
         }
-        if (gameMode !== 'creative' && arrowSlotIdx !== -1) {
+        if (sessionMode !== 'multiplayer' && gameMode !== 'creative' && arrowSlotIdx !== -1) {
           updateInventorySync((prev) => {
             const next = [...prev];
             const slot = next[arrowSlotIdx];
@@ -3705,7 +3592,8 @@ export default function App() {
           throwOrigin.z,
           forwardDir.x,
           forwardDir.y,
-          forwardDir.z
+          forwardDir.z,
+          selectedHotbarIndex
         );
       } else {
         engine.entities.throwEnderPearl(throwOrigin, forwardDir, (landPos) => {
@@ -3714,7 +3602,7 @@ export default function App() {
           if (gameMode === 'survival' || gameMode === 'hardcore') applyPlayerDamage(4);
         });
       }
-      if (gameMode !== 'creative') {
+      if (sessionMode !== 'multiplayer' && gameMode !== 'creative') {
         updateInventorySync((prev) => {
           const next = [...prev];
           const slot = next[selectedHotbarIndex];
@@ -4559,6 +4447,12 @@ export default function App() {
             if (killerState) killerState.kills = p.killerKills;
           }
 
+          if (isLocalVictim) {
+            scratchRef.current.overdriveTimer = 0;
+            scratchRef.current.overdriveHealAccum = 0;
+            setOverdriveActive(false);
+          }
+
           if (isLocalKiller) {
             setPvpKills(p.killerKills);
             soundsRef.current.playLevelUp();
@@ -4704,56 +4598,40 @@ export default function App() {
           }
         },
         onInventorySync: (inventoryJson, ackedClientInvSeq, reason) => {
-          let parsed: (ItemStack | null)[];
-          try {
-            const rawParsed = JSON.parse(inventoryJson);
-            if (!Array.isArray(rawParsed) || rawParsed.length !== 36) return;
-            parsed = rawParsed;
-          } catch {
-            return;
-          }
-
-          const ackKey = typeof ackedClientInvSeq === 'number' ? ackedClientInvSeq : 0;
-          const currentJson = JSON.stringify(stateRefs.current.inventory);
-          const hasUnflushedLocalChange = currentJson !== lastSentInvJsonRef.current || localInvDirtyRef.current;
-          const isStaleAck =
-            typeof ackedClientInvSeq === 'number' && ackedClientInvSeq < localInvSeqRef.current;
-
-          if (!hasUnflushedLocalChange && !isStaleAck) {
-            if (reason === 'item_pickup') {
-              pickupSyncOutcomeQueueRef.current.push('applied');
-              if (pickupSyncOutcomeQueueRef.current.length > 32) pickupSyncOutcomeQueueRef.current.shift();
-            }
-            lastSentInvJsonRef.current = inventoryJson;
-            lastServerInvRef.current = cloneInventoryStacks(parsed);
-            invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
-            localInvDirtyRef.current = false;
-            updateInventorySync(parsed, { markDirty: false, skipPersist: true });
-            return;
-          }
-
-          // For item pickups while a local edit is still unflushed/in-flight, defer exact delta to onItemPickup
-          if (reason === 'item_pickup') {
-            lastServerInvRef.current = cloneInventoryStacks(parsed);
-            invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
-            pickupSyncOutcomeQueueRef.current.push('deferred');
-            if (pickupSyncOutcomeQueueRef.current.length > 32) pickupSyncOutcomeQueueRef.current.shift();
-            return;
-          }
-
-          // Non-pickup server sync (chest/furnace/item_drop): reconcile server delta with uncommitted local changes
-          const baseServerInv =
-            invSnapshotsBySeqRef.current.get(ackKey) ??
-            lastServerInvRef.current ??
-            cloneInventoryStacks(stateRefs.current.inventory);
-          const reconciled = reconcileServerInventoryWithLocal(
-            stateRefs.current.inventory,
-            baseServerInv,
-            parsed
+          const result = resolveIncomingInventorySync(
+            {
+              currentInventory: stateRefs.current.inventory,
+              lastSentInvJson: lastSentInvJsonRef.current,
+              localInvDirty: localInvDirtyRef.current,
+              localInvSeq: localInvSeqRef.current,
+              lastServerInv: lastServerInvRef.current,
+              invSnapshotsBySeq: invSnapshotsBySeqRef.current,
+            },
+            inventoryJson,
+            ackedClientInvSeq,
+            reason
           );
-          invSnapshotsBySeqRef.current.set(ackKey, cloneInventoryStacks(parsed));
-          lastServerInvRef.current = cloneInventoryStacks(parsed);
-          updateInventorySync(reconciled);
+          if (result.ignored) return;
+          if (result.pickupOutcome) {
+            pickupSyncOutcomeQueueRef.current.push(result.pickupOutcome);
+            if (pickupSyncOutcomeQueueRef.current.length > 32) pickupSyncOutcomeQueueRef.current.shift();
+          }
+          if (result.nextLastSentInvJson !== undefined) {
+            lastSentInvJsonRef.current = result.nextLastSentInvJson;
+          }
+          if (result.nextLastServerInv && result.ackKey !== undefined) {
+            invSnapshotsBySeqRef.current.set(result.ackKey, cloneInventoryStacks(result.nextLastServerInv));
+            lastServerInvRef.current = cloneInventoryStacks(result.nextLastServerInv);
+          }
+          if (result.nextLocalInvDirty !== undefined) {
+            localInvDirtyRef.current = result.nextLocalInvDirty;
+          }
+          if (result.nextInventory) {
+            updateInventorySync(result.nextInventory, {
+              markDirty: result.markDirty,
+              skipPersist: result.skipPersist,
+            });
+          }
         },
         onLocalProgressionSync: (level, experience) => {
           setPlayerStats((prev) =>
@@ -4795,7 +4673,52 @@ export default function App() {
               new THREE.Vector3(p.tx, p.ty, p.tz)
             );
           } else if (p.kind === 'overdrive') {
-            eng.entities.spawnParticleBurst(p.x, p.y + 1.1, p.z, '#facc15', 18);
+            eng.entities.spawnParticleBurst(p.x, p.y + 1.1, p.z, '#facc15', p.sessionId === client.getSessionId() ? 22 : 18);
+            if (p.sessionId === client.getSessionId()) {
+              const durationSec = Math.max(1, (p.durationMs ?? 15000) / 1000);
+              scratchRef.current.overdriveTimer = durationSec;
+              scratchRef.current.overdriveHealAccum = 0;
+              setOverdriveActive(true);
+              soundsRef.current.playTotemSave();
+              showToast('✦ NETHER OVERDRIVE ACTIVATED (15s Speed + Regen)');
+              setPlayerStats((prev) => ({
+                ...prev,
+                health: typeof p.health === 'number' ? Math.min(prev.maxHealth, p.health) : prev.health,
+                hunger: typeof p.hunger === 'number' ? Math.min(prev.maxHunger, p.hunger) : prev.hunger,
+              }));
+            }
+          } else if (p.kind === 'totem') {
+            eng.entities.spawnParticleBurst(p.x, p.y + 1.0, p.z, '#facc15', 24);
+            const restoredHp = typeof p.health === 'number' ? p.health : 12;
+            if (p.sessionId === client.getSessionId()) {
+              soundsRef.current.playTotemSave();
+              showToast('🏆 Totem of Undying saved your life!');
+              unlockAdvancement('postmortal');
+              eng.playerVel.y = Math.max(eng.playerVel.y, 6);
+              scratchRef.current.fallPeakY = eng.playerPos.y;
+              setPlayerStats((prev) => ({
+                ...prev,
+                health: Math.min(prev.maxHealth, restoredHp),
+                hunger:
+                  typeof p.hunger === 'number'
+                    ? Math.min(prev.maxHunger, p.hunger)
+                    : Math.min(prev.maxHunger, prev.hunger + 6),
+              }));
+            } else {
+              const targetState = remotePlayerStatesRef.current.get(p.sessionId);
+              const targetModel = remotePlayersRef.current.get(p.sessionId);
+              if (targetState) {
+                targetState.health = restoredHp;
+                targetState.isDead = false;
+              }
+              if (targetModel) {
+                targetModel.updateHealthBar(
+                  restoredHp,
+                  false,
+                  targetState?.role === 'admin' ? false : Boolean(targetState?.isSpawnProtected)
+                );
+              }
+            }
           } else if (p.kind === 'eat') {
             eng.entities.spawnParticleBurst(p.x, p.y + 1.4, p.z, '#d97706', 6);
           }
@@ -4934,8 +4857,20 @@ export default function App() {
             experience: welcome.experience ?? prev.experience,
           }));
           if (welcome.isDead) {
+            scratchRef.current.overdriveTimer = 0;
+            scratchRef.current.overdriveHealAccum = 0;
+            setOverdriveActive(false);
             setGameState('dead');
           } else {
+            const remOdMs = typeof welcome.overdriveRemainingMs === 'number' ? welcome.overdriveRemainingMs : 0;
+            if (welcome.isOverdrive && remOdMs > 0) {
+              scratchRef.current.overdriveTimer = remOdMs / 1000;
+              setOverdriveActive(true);
+            } else {
+              scratchRef.current.overdriveTimer = 0;
+              scratchRef.current.overdriveHealAccum = 0;
+              setOverdriveActive(false);
+            }
             setPvpDeathInfo(null);
             if (stateRefs.current.gameState === 'dead') {
               setGameState('playing');
@@ -5119,8 +5054,17 @@ export default function App() {
         level: welcome.level ?? 1,
         armor: welcome.armor ?? 0,
       });
+      const joinOdMs = typeof welcome.overdriveRemainingMs === 'number' ? welcome.overdriveRemainingMs : 0;
+      if (welcome.isOverdrive && joinOdMs > 0) {
+        scratchRef.current.overdriveTimer = joinOdMs / 1000;
+        setOverdriveActive(true);
+      } else {
+        scratchRef.current.overdriveTimer = 0;
+        scratchRef.current.overdriveHealAccum = 0;
+        setOverdriveActive(false);
+      }
 
-      engine.world.setSeed(welcome.worldSeed || 42817);
+      engine.world.setSeed(welcome.worldSeed || 7391542);
       engine.world.resetFluidSimulation();
       engine.world.clearWorldData();
       engine.world.setUnderwaterCulling(false);
@@ -5756,6 +5700,9 @@ export default function App() {
             showToast(`⚔️ ${boss.replace('_', ' ').toUpperCase()} ARENA ENGAGED!`);
           }}
           onEquipMythicKit={() => {
+            if (sessionMode === 'multiplayer') {
+              networkClientRef.current?.sendEquipMythicKit();
+            }
             updateInventorySync((prev) => {
               const next = [...prev];
               next[0] = { id: 'lightning_trident', count: 1, durability: ITEM_MAX_DURABILITY.lightning_trident, maxDurability: ITEM_MAX_DURABILITY.lightning_trident };
@@ -5768,7 +5715,7 @@ export default function App() {
               next[7] = { id: 'golden_apple', count: 8 };
               next[8] = { id: 'totem_of_undying', count: 1 };
               return next;
-            });
+            }, { markDirty: sessionMode !== 'multiplayer' });
             showToast('⚡ Equipped Mythic Boss Hunter Kit!');
           }}
           waypoints={waypoints}
@@ -6160,7 +6107,7 @@ export default function App() {
                     setGameState('playing');
                     tryLockPointer();
                   } else {
-                    handleStartGame(gameMode, eng?.world.seed || 42817);
+                    handleStartGame(gameMode, eng?.world.seed || 7391542);
                   }
                 }
               }}

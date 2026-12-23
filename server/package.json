@@ -13,7 +13,9 @@
     "test:smoke": "tsx src/scripts/smokeTest.ts",
     "test:network": "tsx src/scripts/networkClientTest.ts",
     "test:farming": "tsx src/scripts/farmingTest.ts",
-    "test:decor": "tsx src/scripts/decorTest.ts"
+    "test:decor": "tsx src/scripts/decorTest.ts",
+    "test:upgrade": "tsx src/scripts/worldUpgradeTest.ts",
+    "reset:world": "tsx src/scripts/resetWorld.ts"
   },
   "dependencies": {
     "@colyseus/schema": "^5.0.5",

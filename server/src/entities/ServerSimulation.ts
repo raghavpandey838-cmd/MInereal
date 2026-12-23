@@ -99,10 +99,25 @@ export const ITEM_MAX_DURABILITY: Record<string, number> = {
   diamond_hoe: 1562,
   shield: 336,
   bow: 384,
-  lightning_trident: 500,
-  fire_staff: 400,
-  grappling_hook: 256,
+  lightning_trident: 512,
+  fire_staff: 384,
+  grappling_hook: 384,
 };
+
+export function getMobHeight(type: string): number {
+  if (type === 'ender_dragon') return 4.0;
+  if (type === 'warden' || type === 'wither') return 2.8;
+  if (type === 'iron_golem') return 2.6;
+  return 1.8;
+}
+
+export function getMobHitRadius(type: string): number {
+  if (type === 'ender_dragon') return 3.5;
+  if (type === 'wither') return 1.6;
+  if (type === 'warden') return 1.45;
+  if (type === 'iron_golem') return 1.3;
+  return 1.35;
+}
 
 export const SEED_TO_CROP: Record<string, BlockType> = {
   wheat_seeds: BlockType.WHEAT_0,
@@ -623,8 +638,11 @@ export class ServerSimulation {
       schema.y = m.y;
       schema.z = m.z;
       schema.yaw = m.yaw;
-      schema.health = Math.max(1, Math.min(m.maxHealth, m.health));
-      schema.maxHealth = stats.health;
+      const rawMax = Number.isFinite(m.maxHealth) && m.maxHealth > 0 ? m.maxHealth : stats.health;
+      const safeMaxHealth = stats.health;
+      const rawHealth = Number.isFinite(m.health) ? m.health : rawMax;
+      schema.health = Math.max(1, Math.min(safeMaxHealth, rawHealth > 0 ? rawHealth : safeMaxHealth));
+      schema.maxHealth = safeMaxHealth;
       schema.isHostile = stats.hostile;
       this.state.mobs.set(m.id, schema);
       this.mobMeta.set(m.id, {
@@ -832,19 +850,28 @@ export class ServerSimulation {
   } {
     const mob = this.state.mobs.get(mobId);
     const meta = this.mobMeta.get(mobId);
-    if (!mob || !meta || mob.health <= 0) return { hit: false, killed: false };
+    if (!mob || !meta) return { hit: false, killed: false };
+    const mobType = mob.type as MobType;
+    const stats = MOB_STATS[mobType];
+    if (!Number.isFinite(mob.maxHealth) || mob.maxHealth <= 0) {
+      mob.maxHealth = stats.health;
+    }
+    if (!Number.isFinite(mob.health)) {
+      mob.health = mob.maxHealth;
+    }
+    if (mob.health <= 0) return { hit: false, killed: false };
 
-    mob.health = Math.max(0, Math.round((mob.health - damage) * 10) / 10);
+    const safeDamage = Number.isFinite(damage) && damage > 0 ? damage : 0;
+    mob.health = Math.max(0, Math.round((mob.health - safeDamage) * 10) / 10);
     mob.hurtSeq += 1;
-    mob.vx += knockX;
+    const clampedKx = Number.isFinite(knockX) ? Math.max(-14, Math.min(14, knockX)) : 0;
+    const clampedKz = Number.isFinite(knockZ) ? Math.max(-14, Math.min(14, knockZ)) : 0;
+    mob.vx = Math.max(-14, Math.min(14, mob.vx + clampedKx));
     mob.vy = Math.max(mob.vy, meta.isBoss ? 1.5 : 4.2);
-    mob.vz += knockZ;
+    mob.vz = Math.max(-14, Math.min(14, mob.vz + clampedKz));
     if (attacker) {
       meta.provokedBy = attacker.sessionId;
     }
-
-    const mobType = mob.type as MobType;
-    const stats = MOB_STATS[mobType];
 
     if (mob.health <= 0) {
       const mx = mob.x;
@@ -1450,17 +1477,35 @@ export class ServerSimulation {
           mob.vy -= 20 * clampedDt;
         }
 
+        const mobHeight = getMobHeight(mobType);
+        const topHeadOffset = mobHeight > 2.1 ? 2 : 1;
+
+        // Recover gracefully if a ground mob/boss ever becomes embedded in solid blocks
+        if (!meta.isBoss || mobType === 'warden') {
+          const curFx = Math.floor(mob.x);
+          const curFz = Math.floor(mob.z);
+          const curFeetSolid = this.terrain.isSolid(this.getBlock(curFx, Math.floor(mob.y + 0.1), curFz));
+          const curTopSolid = this.terrain.isSolid(this.getBlock(curFx, Math.floor(mob.y + topHeadOffset), curFz));
+          if (curFeetSolid || curTopSolid) {
+            mob.y = this.terrain.findSafeSurfaceY(mob.x, mob.z, mob.y + 1, (bx, by, bz) =>
+              this.worldStore.getModifiedBlock(bx, by, bz)
+            );
+            mob.vy = Math.max(mob.vy, 0);
+          }
+        }
+
         const nextX = mob.x + mob.vx * clampedDt;
         const nextZ = mob.z + mob.vz * clampedDt;
         const feetSolidAhead = this.terrain.isSolid(
           this.getBlock(Math.floor(nextX), Math.floor(mob.y), Math.floor(nextZ))
         );
-        const headClearAhead = !this.terrain.isSolid(
-          this.getBlock(Math.floor(nextX), Math.floor(mob.y + 1), Math.floor(nextZ))
-        );
+        const headClearAhead =
+          !this.terrain.isSolid(this.getBlock(Math.floor(nextX), Math.floor(mob.y + 1), Math.floor(nextZ))) &&
+          (topHeadOffset < 2 ||
+            !this.terrain.isSolid(this.getBlock(Math.floor(nextX), Math.floor(mob.y + 2), Math.floor(nextZ))));
         if (feetSolidAhead && headClearAhead) {
           mob.vy = Math.max(mob.vy, 6.8);
-        } else if (!feetSolidAhead || (meta.isBoss && mobType !== 'warden')) {
+        } else if ((!feetSolidAhead && headClearAhead) || (meta.isBoss && mobType !== 'warden')) {
           mob.x = nextX;
           mob.z = nextZ;
         } else {
@@ -1523,8 +1568,11 @@ export class ServerSimulation {
         let hitMobId: string | null = null;
         this.state.mobs.forEach((mob, mid) => {
           if (hitMobId) return;
-          const dist = Math.hypot(mob.x - proj.x, mob.y + 1.0 - proj.y, mob.z - proj.z);
-          if (dist < (mob.type === 'ender_dragon' ? 3.5 : 1.35)) {
+          const mHeight = getMobHeight(mob.type);
+          const mRadius = getMobHitRadius(mob.type);
+          const clampedY = Math.max(mob.y + 0.25, Math.min(mob.y + mHeight, proj.y));
+          const dist = Math.hypot(mob.x - proj.x, clampedY - proj.y, mob.z - proj.z);
+          if (dist < mRadius) {
             hitMobId = mid;
           }
         });

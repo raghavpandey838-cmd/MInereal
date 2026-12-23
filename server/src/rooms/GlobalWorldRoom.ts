@@ -10,6 +10,7 @@ import {
   FUEL_MAP,
   getArmorSlotIndex,
   getBlockDropItemId,
+  getMobHeight,
   isArmorStandBlock,
   isBannerBlock,
   isBedBlock,
@@ -130,6 +131,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   private spawnProtectedUntilMap = new Map<string, number>();
   private spawnProtectionTimers = new Map<string, { clear: () => void }>();
   private overdriveTimers = new Map<string, { clear: () => void }>();
+  private overdriveUntilMap = new Map<string, number>();
+  private overdriveUntilByPlayerKey = new Map<string, number>();
+  private lastMythicKitAt = new Map<string, number>();
   private lastPvpHitAtMap = new Map<string, number>();
   private containerViewers = new Map<string, Set<string>>();
   private lastAckedClientInvSeq = new Map<string, number>();
@@ -477,6 +481,24 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.state.players.set(client.sessionId, player);
     this.state.onlineCount = this.state.players.size;
 
+    const savedOverdriveUntil = this.overdriveUntilByPlayerKey.get(player.playerKey) ?? 0;
+    const remainingOverdriveMs = savedOverdriveUntil - now;
+    if (remainingOverdriveMs > 0 && !player.isDead) {
+      player.isOverdrive = true;
+      this.overdriveUntilMap.set(client.sessionId, savedOverdriveUntil);
+      const t = this.clock.setTimeout(() => {
+        this.overdriveTimers.delete(client.sessionId);
+        this.overdriveUntilMap.delete(client.sessionId);
+        this.overdriveUntilByPlayerKey.delete(player.playerKey);
+        const p = this.state.players.get(client.sessionId);
+        if (p) p.isOverdrive = false;
+      }, remainingOverdriveMs);
+      this.overdriveTimers.set(client.sessionId, t);
+    } else if (savedOverdriveUntil > 0) {
+      this.overdriveUntilByPlayerKey.delete(player.playerKey);
+      player.isOverdrive = false;
+    }
+
     // ADMIN PLAYERS MUST NEVER RECEIVE TIMED SPAWN PROTECTION
     const protectionMs = role === 'admin' ? 0 : SERVER_CONFIG.pvp.spawnProtectionMs;
     this.grantSpawnProtection(client.sessionId, player, protectionMs);
@@ -516,6 +538,10 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       kills: player.kills,
       deaths: player.deaths,
       isDead: player.isDead,
+      isOverdrive: Boolean(player.isOverdrive),
+      overdriveRemainingMs: player.isOverdrive
+        ? Math.max(0, (this.overdriveUntilMap.get(client.sessionId) ?? 0) - Date.now())
+        : 0,
       spawnProtectionMs,
       ackedClientInvSeq:
         this.lastAckedClientInvSeq.get(client.sessionId) ??
@@ -1312,7 +1338,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       const mob = this.state.mobs.get(payload.mobId);
       if (!mob) return;
 
-      const dist = Math.hypot(mob.x - player.x, mob.y - player.y, mob.z - player.z);
+      const clampedMobY = Math.max(mob.y, Math.min(mob.y + getMobHeight(mob.type), player.y + 1.4));
+      const dist = Math.hypot(mob.x - player.x, clampedMobY - (player.y + 1.2), mob.z - player.z);
       if (dist > 6.5) return;
 
       const rate = this.antiGrief.checkPvpAttackRate(client.sessionId);
@@ -1350,12 +1377,58 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
       if (kind === 'arrow') {
         if (player.heldItem !== 'bow') return;
+        const isCreative = player.gameMode === 'creative';
+        if (!isCreative) {
+          const bowSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'bow', payload.slotIndex, false);
+          if (bowSlotIdx < 0) return;
+          const arrowSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'arrow', undefined, true);
+          if (arrowSlotIdx < 0) return;
+
+          const inv = this.getOrInitInventoryArray(client.sessionId);
+          const arrowSlot = inv[arrowSlotIdx];
+          if (!arrowSlot || arrowSlot.id !== 'arrow' || arrowSlot.count <= 0) return;
+          inv[arrowSlotIdx] = arrowSlot.count > 1 ? { ...arrowSlot, count: arrowSlot.count - 1 } : null;
+
+          const bowSlot = inv[bowSlotIdx];
+          if (!bowSlot || bowSlot.id !== 'bow' || bowSlot.count <= 0) return;
+          const maxDur = bowSlot.maxDurability ?? ITEM_MAX_DURABILITY.bow;
+          if (maxDur) {
+            const nextDur = (bowSlot.durability ?? maxDur) - 1;
+            inv[bowSlotIdx] = nextDur <= 0 ? null : { ...bowSlot, durability: nextDur, maxDurability: maxDur };
+          }
+          const invJson = JSON.stringify(inv);
+          this.inventoryCache.set(client.sessionId, invJson);
+          this.persistSinglePlayer(player, Date.now());
+          this.sendInventorySync(client, client.sessionId, invJson, 'bow');
+        }
         this.simulation.spawnProjectile('arrow', client.sessionId, true, ox, oy, oz, nx * 36, ny * 36 + 1.5, nz * 36, 9, 0);
       } else if (kind === 'player_fireball') {
         if (player.heldItem !== 'fire_staff') return;
+        const isCreative = player.gameMode === 'creative';
+        const staffSlotIdx = isCreative
+          ? -1
+          : this.resolveOwnedItemSlot(client.sessionId, 'fire_staff', payload.slotIndex, false);
+        if (!isCreative && staffSlotIdx < 0) return;
         this.simulation.spawnProjectile('player_fireball', client.sessionId, true, ox, oy, oz, nx * 28, ny * 28, nz * 28, 12, 2);
+        if (!isCreative) {
+          this.consumeHeldDurability(client, player, 'fire_staff', 1, staffSlotIdx);
+        }
       } else if (kind === 'ender_pearl') {
         if (player.heldItem !== 'ender_pearl') return;
+        const isCreative = player.gameMode === 'creative';
+        if (!isCreative) {
+          const pearlSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'ender_pearl', payload.slotIndex, false);
+          if (pearlSlotIdx < 0) return;
+          const consumed = this.consumeInventoryItem(
+            client,
+            player,
+            'ender_pearl',
+            pearlSlotIdx,
+            undefined,
+            'ender_pearl'
+          );
+          if (!consumed) return;
+        }
         this.simulation.spawnProjectile('ender_pearl', client.sessionId, true, ox, oy, oz, nx * 26, ny * 26 + 3, nz * 26, 0, 0);
       }
     });
@@ -1365,6 +1438,13 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (player.heldItem !== 'lightning_trident') return;
+
+      const isCreative = player.gameMode === 'creative';
+      const tridentSlotIdx = isCreative
+        ? -1
+        : this.resolveOwnedItemSlot(client.sessionId, 'lightning_trident', payload.slotIndex, false);
+      if (!isCreative && tridentSlotIdx < 0) return;
+
       if (!this.antiGrief.checkTridentRate(client.sessionId)) return;
 
       const { tx, ty, tz } = payload;
@@ -1372,13 +1452,17 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (Math.hypot(tx - player.x, ty - player.y, tz - player.z) > 65) return;
 
       this.broadcast('lightning_fx', { tx, ty, tz, actorSessionId: client.sessionId });
+      if (!isCreative) {
+        this.consumeHeldDurability(client, player, 'lightning_trident', 1, tridentSlotIdx);
+      }
 
       // Damage nearby mobs and emit hit/boss-defeat/XP events
       const mobIds = Array.from(this.state.mobs.keys());
       for (const mid of mobIds) {
         const mob = this.state.mobs.get(mid);
         if (!mob) continue;
-        if (Math.hypot(mob.x - tx, mob.y - ty, mob.z - tz) <= 6.5) {
+        const clampedMobY = Math.max(mob.y, Math.min(mob.y + getMobHeight(mob.type), ty));
+        if (Math.hypot(mob.x - tx, clampedMobY - ty, mob.z - tz) <= 6.5) {
           const res = this.simulation.damageMob(mid, 14, 0, 0, player);
           if (res.hit) {
             this.emitMobHitAndBossDefeat(mid, 14, res, client.sessionId, player);
@@ -1402,18 +1486,66 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onMessage('ability_use', (client, payload: AbilityUsePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
-      if (!this.antiGrief.checkAbilityRate(client.sessionId, payload.kind)) return;
+
+      const isCreative = player.gameMode === 'creative';
+      let grappleSlotIdx = -1;
+      let overdriveSlotIdx = -1;
+
+      if (payload.kind === 'grapple') {
+        if (player.heldItem !== 'grappling_hook') return;
+        if (!isCreative) {
+          grappleSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'grappling_hook', payload.slotIndex, false);
+          if (grappleSlotIdx < 0) return;
+        }
+        const { tx, ty, tz } = payload;
+        if (![tx, ty, tz].every((n) => typeof n === 'number' && Number.isFinite(n))) return;
+        if (Math.hypot((tx as number) - player.x, (ty as number) - player.y, (tz as number) - player.z) > 48) return;
+      }
 
       if (payload.kind === 'overdrive') {
         if (player.heldItem !== 'nether_star') return;
+        if (!isCreative) {
+          overdriveSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'nether_star', payload.slotIndex, false);
+          if (overdriveSlotIdx < 0) return;
+        }
+      }
+
+      if (!this.antiGrief.checkAbilityRate(client.sessionId, payload.kind)) return;
+
+      if (payload.kind === 'grapple' && !isCreative) {
+        this.consumeHeldDurability(client, player, 'grappling_hook', 1, grappleSlotIdx);
+      }
+
+      let overdriveDurationMs: number | undefined;
+      if (payload.kind === 'overdrive') {
+        if (!isCreative) {
+          const consumed = this.consumeInventoryItem(
+            client,
+            player,
+            'nether_star',
+            overdriveSlotIdx,
+            undefined,
+            'overdrive'
+          );
+          if (!consumed) return;
+        }
+        overdriveDurationMs = 15_000;
+        const until = Date.now() + overdriveDurationMs;
         player.isOverdrive = true;
+        player.health = Math.min(SERVER_CONFIG.pvp.maxHealth, player.health + 10);
+        player.hunger = 20;
+        this.overdriveUntilMap.set(client.sessionId, until);
+        this.overdriveUntilByPlayerKey.set(player.playerKey, until);
+        this.persistSinglePlayer(player, Date.now());
         const existingTimer = this.overdriveTimers.get(client.sessionId);
         existingTimer?.clear();
         const t = this.clock.setTimeout(() => {
           this.overdriveTimers.delete(client.sessionId);
+          this.overdriveUntilMap.delete(client.sessionId);
+          this.overdriveUntilByPlayerKey.delete(player.playerKey);
           const p = this.state.players.get(client.sessionId);
           if (p) p.isOverdrive = false;
-        }, 15_000);
+        }, overdriveDurationMs);
         this.overdriveTimers.set(client.sessionId, t);
       }
 
@@ -1428,9 +1560,43 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
           tx: payload.tx,
           ty: payload.ty,
           tz: payload.tz,
+          ...(payload.kind === 'overdrive'
+            ? {
+                health: player.health,
+                hunger: player.hunger,
+                durationMs: overdriveDurationMs,
+              }
+            : {}),
         },
-        { except: client }
+        payload.kind === 'overdrive' ? undefined : { except: client }
       );
+    });
+
+    // Server-authoritative Mythic Boss Hunter Kit equip (preserves exact 9-slot kit)
+    this.onMessage('equip_mythic_kit', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead) return;
+      const now = Date.now();
+      const last = this.lastMythicKitAt.get(client.sessionId) ?? 0;
+      if (now - last < 1500) return;
+      this.lastMythicKitAt.set(client.sessionId, now);
+
+      const inv = this.getOrInitInventoryArray(client.sessionId);
+      inv[0] = { id: 'lightning_trident', count: 1, durability: ITEM_MAX_DURABILITY.lightning_trident, maxDurability: ITEM_MAX_DURABILITY.lightning_trident };
+      inv[1] = { id: 'fire_staff', count: 1, durability: ITEM_MAX_DURABILITY.fire_staff, maxDurability: ITEM_MAX_DURABILITY.fire_staff };
+      inv[2] = { id: 'grappling_hook', count: 1, durability: ITEM_MAX_DURABILITY.grappling_hook, maxDurability: ITEM_MAX_DURABILITY.grappling_hook };
+      inv[3] = { id: 'diamond_sword', count: 1, durability: ITEM_MAX_DURABILITY.diamond_sword, maxDurability: ITEM_MAX_DURABILITY.diamond_sword };
+      inv[4] = { id: 'diamond_pickaxe', count: 1, durability: ITEM_MAX_DURABILITY.diamond_pickaxe, maxDurability: ITEM_MAX_DURABILITY.diamond_pickaxe };
+      inv[5] = { id: 'bow', count: 1, durability: ITEM_MAX_DURABILITY.bow, maxDurability: ITEM_MAX_DURABILITY.bow };
+      inv[6] = { id: 'arrow', count: 64 };
+      inv[7] = { id: 'golden_apple', count: 8 };
+      inv[8] = { id: 'totem_of_undying', count: 1 };
+
+      const invJson = JSON.stringify(inv);
+      this.inventoryCache.set(client.sessionId, invJson);
+      player.heldItem = inv[0].id;
+      this.persistSinglePlayer(player, now, true);
+      this.sendInventorySync(client, client.sessionId, invJson, 'mythic_kit');
     });
 
     // Shared Vehicles
@@ -1661,10 +1827,13 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         isTargetBlocking
       );
       const weaponName = this.antiGrief.getWeaponDisplayName(attacker.heldItem);
-      const newHealth = Math.max(0, Math.round((target.health - damage) * 10) / 10);
-
-      target.health = newHealth;
+      const rawNewHealth = Math.max(0, Math.round((target.health - damage) * 10) / 10);
       this.lastPvpHitAtMap.set(target.sessionId, now);
+      const totemSaved = rawNewHealth <= 0 ? this.tryConsumeTotemSave(target, now) : false;
+      const finalHealth = totemSaved ? target.health : rawNewHealth;
+      if (!totemSaved) {
+        target.health = finalHealth;
+      }
 
       const horizDist = Math.hypot(dx, dz);
       const dirX = horizDist > 0.001 ? dx / horizDist : -Math.sin(attacker.yaw);
@@ -1680,19 +1849,20 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         weaponId: attacker.heldItem || 'fists',
         weaponName,
         damage,
-        newHealth,
+        newHealth: finalHealth,
         maxHealth: SERVER_CONFIG.pvp.maxHealth,
         isCrit,
         blocked: isTargetBlocking,
         knockbackX: Math.round(dirX * kbStrength * 100) / 100,
         knockbackZ: Math.round(dirZ * kbStrength * 100) / 100,
         timestamp: now,
+        ...(totemSaved ? { totemSaved: true } : {}),
       };
       this.broadcast('pvp_hit', hitBroadcast);
 
-      if (newHealth <= 0) {
+      if (rawNewHealth <= 0 && !totemSaved) {
         this.handlePlayerKilled(target, client.sessionId, attacker.nickname, attacker.heldItem || 'fists', weaponName, attacker, now);
-      } else {
+      } else if (!totemSaved) {
         this.persistSinglePlayer(target, now);
       }
     });
@@ -1753,23 +1923,28 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         const nextHp = Math.max(0, Math.round((player.health - amount) * 10) / 10);
         player.health = nextHp;
         if (nextHp <= 0) {
-          const causeName =
-            typeof payload.cause === 'string' && payload.cause.trim()
-              ? payload.cause.trim().slice(0, 32)
-              : 'Environment';
-          this.handlePlayerKilled(player, null, causeName, 'environment', causeName, undefined, now);
+          if (!this.tryConsumeTotemSave(player, now)) {
+            const causeName =
+              typeof payload.cause === 'string' && payload.cause.trim()
+                ? payload.cause.trim().slice(0, 32)
+                : 'Environment';
+            this.handlePlayerKilled(player, null, causeName, 'environment', causeName, undefined, now);
+          }
         }
       } else if (payload.kind === 'heal') {
+        // Totem saves and Nether Star Overdrive healing are strictly server-authoritative
+        if (payload.cause === 'totem' || payload.cause === 'nether_star') {
+          return;
+        }
         const lastPvpHitAt = this.lastPvpHitAtMap.get(client.sessionId) ?? 0;
         if (
           now - lastPvpHitAt < SERVER_CONFIG.pvp.combatRegenLockMs &&
-          payload.cause !== 'golden_apple' &&
-          payload.cause !== 'totem'
+          payload.cause !== 'golden_apple'
         ) {
           return;
         }
         const cappedHeal =
-          payload.cause === 'golden_apple' || payload.cause === 'totem' ? Math.min(16, amount) : Math.min(2, amount);
+          payload.cause === 'golden_apple' ? Math.min(16, amount) : Math.min(2, amount);
         player.health = Math.min(SERVER_CONFIG.pvp.maxHealth, player.health + cappedHeal);
       }
     });
@@ -3094,6 +3269,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     now: number
   ): void {
     this.clearPlayerSleepAndSit(target.sessionId);
+    const odTimer = this.overdriveTimers.get(target.sessionId);
+    if (odTimer) {
+      odTimer.clear();
+      this.overdriveTimers.delete(target.sessionId);
+    }
+    this.overdriveUntilMap.delete(target.sessionId);
+    this.overdriveUntilByPlayerKey.delete(target.playerKey);
+    target.isOverdrive = false;
     target.health = 0;
     target.isDead = true;
     target.deaths += 1;
@@ -3139,8 +3322,12 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     if (target.hasHelmet) armorMul -= 0.1;
     let damage = Math.max(1, Math.round(rawDamage * armorMul * (isBlocking ? 0.35 : 1.0)));
 
-    const newHealth = Math.max(0, Math.round((target.health - damage) * 10) / 10);
-    target.health = newHealth;
+    const rawNewHealth = Math.max(0, Math.round((target.health - damage) * 10) / 10);
+    const totemSaved = rawNewHealth <= 0 ? this.tryConsumeTotemSave(target, now) : false;
+    const finalHealth = totemSaved ? target.health : rawNewHealth;
+    if (!totemSaved) {
+      target.health = finalHealth;
+    }
 
     const cleanName = sourceName.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
     this.broadcast('pvp_hit', {
@@ -3151,18 +3338,19 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       weaponId: sourceName,
       weaponName: cleanName,
       damage,
-      newHealth,
+      newHealth: finalHealth,
       maxHealth: SERVER_CONFIG.pvp.maxHealth,
       isCrit: false,
       blocked: isBlocking,
       knockbackX: Math.round(kbX * 100) / 100,
       knockbackZ: Math.round(kbZ * 100) / 100,
       timestamp: now,
+      ...(totemSaved ? { totemSaved: true } : {}),
     } satisfies PvpHitBroadcast);
 
-    if (newHealth <= 0) {
+    if (rawNewHealth <= 0 && !totemSaved) {
       this.handlePlayerKilled(target, null, cleanName, sourceName, cleanName, undefined, now);
-    } else {
+    } else if (!totemSaved) {
       this.persistSinglePlayer(target, now);
     }
   }
@@ -3393,6 +3581,112 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     return 25 * (safeLevel - 1) * safeLevel + safeExp;
   }
 
+  private resolveOwnedItemSlot(
+    sessionId: string,
+    expectedItemId: string,
+    preferredSlotIndex?: number,
+    allowBackpack = false
+  ): number {
+    const raw = this.inventoryCache.get(sessionId);
+    if (!raw) return -1;
+    const inv = this.getOrInitInventoryArray(sessionId);
+    if (
+      typeof preferredSlotIndex === 'number' &&
+      Number.isInteger(preferredSlotIndex) &&
+      preferredSlotIndex >= 0 &&
+      preferredSlotIndex < (allowBackpack ? 36 : 9)
+    ) {
+      const s = inv[preferredSlotIndex];
+      if (s && s.id === expectedItemId && s.count > 0) return preferredSlotIndex;
+    }
+    const maxSlot = allowBackpack ? 36 : 9;
+    for (let i = 0; i < maxSlot; i++) {
+      const s = inv[i];
+      if (s && s.id === expectedItemId && s.count > 0) return i;
+    }
+    return -1;
+  }
+
+  private tryConsumeTotemSave(target: PlayerSchema, now: number): boolean {
+    if (target.gameMode === 'creative' || target.gameMode === 'spectator') return false;
+    const totemSlotIdx = this.resolveOwnedItemSlot(target.sessionId, 'totem_of_undying', undefined, false);
+    if (totemSlotIdx < 0) return false;
+
+    const inv = this.getOrInitInventoryArray(target.sessionId);
+    const slot = inv[totemSlotIdx];
+    if (!slot || slot.id !== 'totem_of_undying' || slot.count <= 0) return false;
+
+    inv[totemSlotIdx] = slot.count > 1 ? { ...slot, count: slot.count - 1 } : null;
+    const invJson = JSON.stringify(inv);
+    this.inventoryCache.set(target.sessionId, invJson);
+
+    target.health = Math.min(SERVER_CONFIG.pvp.maxHealth, 12);
+    target.hunger = Math.min(20, target.hunger + 6);
+    target.isDead = false;
+    this.persistSinglePlayer(target, now, true);
+
+    const targetClient = this.clients.find((cl) => cl.sessionId === target.sessionId);
+    if (targetClient) {
+      this.sendInventorySync(targetClient, target.sessionId, invJson, 'totem');
+    }
+    this.broadcast('player_fx', {
+      sessionId: target.sessionId,
+      kind: 'totem',
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      health: target.health,
+      hunger: target.hunger,
+      isDead: false,
+    });
+    return true;
+  }
+
+  private consumeHeldDurability(
+    client: Client,
+    player: PlayerSchema,
+    expectedItemId: string,
+    amount: number = 1,
+    preferredSlotIndex?: number
+  ): boolean {
+    if (player.gameMode === 'creative') return true;
+    const raw = this.inventoryCache.get(client.sessionId);
+    if (!raw) return false;
+    const inv = this.getOrInitInventoryArray(client.sessionId);
+
+    let idx = -1;
+    if (
+      typeof preferredSlotIndex === 'number' &&
+      Number.isInteger(preferredSlotIndex) &&
+      preferredSlotIndex >= 0 &&
+      preferredSlotIndex < 36
+    ) {
+      const candidate = inv[preferredSlotIndex];
+      if (candidate && candidate.id === expectedItemId && candidate.count > 0) {
+        idx = preferredSlotIndex;
+      }
+    }
+    if (idx < 0) {
+      idx = this.resolveOwnedItemSlot(client.sessionId, expectedItemId, undefined, false);
+    }
+    if (idx < 0) return false;
+
+    const slot = inv[idx]!;
+    const maxDur = slot.maxDurability ?? ITEM_MAX_DURABILITY[expectedItemId];
+    if (!maxDur) return false;
+    const nextDur = (slot.durability ?? maxDur) - amount;
+    if (nextDur <= 0) {
+      inv[idx] = null;
+    } else {
+      inv[idx] = { ...slot, durability: nextDur, maxDurability: maxDur };
+    }
+    const invJson = JSON.stringify(inv);
+    this.inventoryCache.set(client.sessionId, invJson);
+    this.persistSinglePlayer(player, Date.now());
+    this.sendInventorySync(client, client.sessionId, invJson, 'durability');
+    return true;
+  }
+
   private sendInventorySync(
     client: Client,
     sessionId: string,
@@ -3605,6 +3899,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const odTimer = this.overdriveTimers.get(sessionId);
     odTimer?.clear();
     this.overdriveTimers.delete(sessionId);
+    this.overdriveUntilMap.delete(sessionId);
+    this.lastMythicKitAt.delete(sessionId);
     this.spawnProtectedUntilMap.delete(sessionId);
     this.lastPvpHitAtMap.delete(sessionId);
     this.firstSeenMap.delete(sessionId);

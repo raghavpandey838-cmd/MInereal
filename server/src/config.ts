@@ -50,7 +50,7 @@ export const SERVER_CONFIG = {
   dbPath: path.resolve(SERVER_ROOT, process.env.DB_PATH?.trim() || './data/minereal.sqlite'),
   tursoDatabaseUrl: process.env.TURSO_DATABASE_URL?.trim() || '',
   tursoAuthToken: process.env.TURSO_AUTH_TOKEN?.trim() || '',
-  worldSeed: parseIntEnv('WORLD_SEED', 42817, -2147483648, 2147483647),
+  worldSeed: parseIntEnv('WORLD_SEED', 7391542, -2147483648, 2147483647),
   maxPlayers: parseIntEnv('MAX_PLAYERS', 100, 1, 500),
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
   adminPasscode: process.env.ADMIN_PASSCODE?.trim() || '',

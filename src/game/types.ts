@@ -720,6 +720,8 @@ export interface WelcomeSnapshot {
   kills?: number;
   deaths?: number;
   isDead?: boolean;
+  isOverdrive?: boolean;
+  overdriveRemainingMs?: number;
   spawnProtectionMs?: number;
   ackedClientInvSeq?: number;
   inventoryJson: string | null;
@@ -793,6 +795,7 @@ export interface PvpHitInboundPayload {
   knockbackX: number;
   knockbackZ: number;
   timestamp: number;
+  totemSaved?: boolean;
 }
 
 export interface PvpDeathInboundPayload {
@@ -829,13 +832,17 @@ export interface LightningFxInboundPayload {
 
 export interface PlayerFxInboundPayload {
   sessionId: string;
-  kind: 'dash' | 'grapple' | 'overdrive' | 'eat';
+  kind: 'dash' | 'grapple' | 'overdrive' | 'eat' | 'totem';
   x: number;
   y: number;
   z: number;
   tx?: number;
   ty?: number;
   tz?: number;
+  health?: number;
+  hunger?: number;
+  isDead?: boolean;
+  durationMs?: number;
 }
 
 export interface MobHitInboundPayload {

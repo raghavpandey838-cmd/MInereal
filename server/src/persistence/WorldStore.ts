@@ -1206,35 +1206,38 @@ export class WorldStore {
   }
 
   public saveMob(mob: PersistedMobRecord): void {
-    this.mobsCache.set(mob.id, { ...mob });
+    const safeMaxHealth = Number.isFinite(mob.maxHealth) && mob.maxHealth > 0 ? mob.maxHealth : 20;
+    const safeHealth = Number.isFinite(mob.health) ? Math.max(0, Math.min(safeMaxHealth, mob.health)) : safeMaxHealth;
+    const safeMob: PersistedMobRecord = { ...mob, health: safeHealth, maxHealth: safeMaxHealth };
+    this.mobsCache.set(safeMob.id, safeMob);
     if (this.db && this.stmtUpsertMob) {
       this.stmtUpsertMob.run(
-        mob.id,
-        mob.type,
-        mob.x,
-        mob.y,
-        mob.z,
-        mob.yaw,
-        mob.health,
-        mob.maxHealth,
-        mob.isBoss ? 1 : 0,
-        mob.updatedAt
+        safeMob.id,
+        safeMob.type,
+        safeMob.x,
+        safeMob.y,
+        safeMob.z,
+        safeMob.yaw,
+        safeMob.health,
+        safeMob.maxHealth,
+        safeMob.isBoss ? 1 : 0,
+        safeMob.updatedAt
       );
     } else if (this.libsql) {
       this.enqueueWrite(async () => {
         await this.libsql?.execute({
           sql: SQL_UPSERT_MOB,
           args: [
-            mob.id,
-            mob.type,
-            mob.x,
-            mob.y,
-            mob.z,
-            mob.yaw,
-            mob.health,
-            mob.maxHealth,
-            mob.isBoss ? 1 : 0,
-            mob.updatedAt,
+            safeMob.id,
+            safeMob.type,
+            safeMob.x,
+            safeMob.y,
+            safeMob.z,
+            safeMob.yaw,
+            safeMob.health,
+            safeMob.maxHealth,
+            safeMob.isBoss ? 1 : 0,
+            safeMob.updatedAt,
           ],
         });
       });
@@ -1242,7 +1245,7 @@ export class WorldStore {
   }
 
   public deleteMob(id: string): void {
-    if (!this.mobsCache.delete(id)) return;
+    this.mobsCache.delete(id);
     if (this.db && this.stmtDeleteMob) {
       this.stmtDeleteMob.run(id);
     } else if (this.libsql) {

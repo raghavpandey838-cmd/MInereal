@@ -896,6 +896,7 @@ export class MultiplayerClient {
     this.emitChatHistorySnapshot(room);
 
     state.players.forEach((p, sid) => {
+      this.bindPlayerListeners(room, p, sid);
       if (sid !== this.localSessionId) {
         this.handlers.onPlayerJoin?.(toRemoteSnapshot(sid, p));
       }
@@ -905,17 +906,118 @@ export class MultiplayerClient {
       this.handlers.onWeatherSync?.(state.weather as WeatherType);
     }
     state.mobs?.forEach((m, id) => {
+      this.bindMobListeners(room, m, id);
       this.handlers.onMobAdd?.(toRemoteMob(id, m));
     });
     state.projectiles?.forEach((pr, id) => {
+      this.bindProjectileListeners(room, pr, id);
       this.handlers.onProjectileAdd?.(toRemoteProjectile(id, pr));
     });
     state.itemDrops?.forEach((d, id) => {
+      this.bindItemDropListeners(room, d, id);
       this.handlers.onItemDropAdd?.(toRemoteItemDrop(id, d));
     });
     state.vehicles?.forEach((v, id) => {
+      this.bindVehicleListeners(room, v, id);
       this.handlers.onVehicleAdd?.(toRemoteVehicle(id, v));
     });
+  }
+
+  private bindPlayerListeners(
+    room: Room<any, ServerWorldStateLike>,
+    player: ServerPlayerSchemaLike,
+    sessionId: string
+  ): void {
+    const $ = getStateCallbacks<ServerWorldStateLike>(room);
+    const prevChangeDetach = this.playerChangeDetachers.get(sessionId);
+    if (prevChangeDetach) {
+      try {
+        prevChangeDetach();
+      } catch {
+        // Ignore stale callback detach
+      }
+    }
+    const detachChange = $(player).onChange(() => {
+      if (this.room !== room) return;
+      this.emitRosterSnapshot(room);
+      if (sessionId === this.localSessionId) {
+        if (typeof player.level === 'number' && typeof player.experience === 'number') {
+          this.handlers.onLocalProgressionSync?.(player.level, player.experience);
+        }
+        if (typeof player.isSitting === 'boolean' || typeof player.isSleeping === 'boolean') {
+          this.handlers.onLocalPostureSync?.(
+            Boolean(player.isSitting),
+            Boolean(player.isSleeping),
+            Number.isFinite(player.x) ? player.x : 0,
+            Number.isFinite(player.y) ? player.y : 42,
+            Number.isFinite(player.z) ? player.z : 0
+          );
+        }
+      } else {
+        this.handlers.onPlayerUpdate?.(toRemoteSnapshot(sessionId, player));
+      }
+    });
+    this.playerChangeDetachers.set(sessionId, detachChange);
+  }
+
+  private bindMobListeners(
+    room: Room<any, ServerWorldStateLike>,
+    mob: ServerMobSchemaLike,
+    id: string
+  ): void {
+    const $ = getStateCallbacks<ServerWorldStateLike>(room);
+    const key = `mob:${id}`;
+    this.entityChangeDetachers.get(key)?.();
+    const detachCh = $(mob).onChange(() => {
+      if (this.room !== room) return;
+      this.handlers.onMobUpdate?.(toRemoteMob(id, mob));
+    });
+    this.entityChangeDetachers.set(key, detachCh);
+  }
+
+  private bindProjectileListeners(
+    room: Room<any, ServerWorldStateLike>,
+    proj: ServerProjectileSchemaLike,
+    id: string
+  ): void {
+    const $ = getStateCallbacks<ServerWorldStateLike>(room);
+    const key = `proj:${id}`;
+    this.entityChangeDetachers.get(key)?.();
+    const detachCh = $(proj).onChange(() => {
+      if (this.room !== room) return;
+      this.handlers.onProjectileUpdate?.(toRemoteProjectile(id, proj));
+    });
+    this.entityChangeDetachers.set(key, detachCh);
+  }
+
+  private bindItemDropListeners(
+    room: Room<any, ServerWorldStateLike>,
+    drop: ServerItemDropSchemaLike,
+    id: string
+  ): void {
+    const $ = getStateCallbacks<ServerWorldStateLike>(room);
+    const key = `drop:${id}`;
+    this.entityChangeDetachers.get(key)?.();
+    const detachCh = $(drop).onChange(() => {
+      if (this.room !== room) return;
+      this.handlers.onItemDropUpdate?.(toRemoteItemDrop(id, drop));
+    });
+    this.entityChangeDetachers.set(key, detachCh);
+  }
+
+  private bindVehicleListeners(
+    room: Room<any, ServerWorldStateLike>,
+    veh: ServerVehicleSchemaLike,
+    id: string
+  ): void {
+    const $ = getStateCallbacks<ServerWorldStateLike>(room);
+    const key = `veh:${id}`;
+    this.entityChangeDetachers.get(key)?.();
+    const detachCh = $(veh).onChange(() => {
+      if (this.room !== room) return;
+      this.handlers.onVehicleUpdate?.(toRemoteVehicle(id, veh));
+    });
+    this.entityChangeDetachers.set(key, detachCh);
   }
 
   private emitRosterSnapshot(room: Room<any, ServerWorldStateLike>): void {
@@ -982,37 +1084,7 @@ export class MultiplayerClient {
     const detachAdd = $(room.state).players.onAdd((player, sessionId) => {
       if (this.room !== room) return;
       this.emitRosterSnapshot(room);
-
-      const prevChangeDetach = this.playerChangeDetachers.get(sessionId);
-      if (prevChangeDetach) {
-        try {
-          prevChangeDetach();
-        } catch {
-          // Ignore stale callback detach
-        }
-      }
-      const detachChange = $(player).onChange(() => {
-        if (this.room !== room) return;
-        this.emitRosterSnapshot(room);
-        if (sessionId === this.localSessionId) {
-          if (typeof player.level === 'number' && typeof player.experience === 'number') {
-            this.handlers.onLocalProgressionSync?.(player.level, player.experience);
-          }
-          if (typeof player.isSitting === 'boolean' || typeof player.isSleeping === 'boolean') {
-            this.handlers.onLocalPostureSync?.(
-              Boolean(player.isSitting),
-              Boolean(player.isSleeping),
-              Number.isFinite(player.x) ? player.x : 0,
-              Number.isFinite(player.y) ? player.y : 42,
-              Number.isFinite(player.z) ? player.z : 0
-            );
-          }
-        } else {
-          this.handlers.onPlayerUpdate?.(toRemoteSnapshot(sessionId, player));
-        }
-      });
-      this.playerChangeDetachers.set(sessionId, detachChange);
-
+      this.bindPlayerListeners(room, player, sessionId);
       if (sessionId !== this.localSessionId) {
         this.handlers.onPlayerJoin?.(toRemoteSnapshot(sessionId, player));
       }
@@ -1067,13 +1139,7 @@ export class MultiplayerClient {
     if (room.state.mobs) {
       const detachMobAdd = reqCallbacks.mobs.onAdd((mob, id) => {
         if (this.room !== room) return;
-        const key = `mob:${id}`;
-        this.entityChangeDetachers.get(key)?.();
-        const detachCh = $(mob).onChange(() => {
-          if (this.room !== room) return;
-          this.handlers.onMobUpdate?.(toRemoteMob(id, mob));
-        });
-        this.entityChangeDetachers.set(key, detachCh);
+        this.bindMobListeners(room, mob, id);
         this.handlers.onMobAdd?.(toRemoteMob(id, mob));
       }, false);
       const detachMobRemove = reqCallbacks.mobs.onRemove((_mob, id) => {
@@ -1089,13 +1155,7 @@ export class MultiplayerClient {
     if (room.state.projectiles) {
       const detachProjAdd = reqCallbacks.projectiles.onAdd((proj, id) => {
         if (this.room !== room) return;
-        const key = `proj:${id}`;
-        this.entityChangeDetachers.get(key)?.();
-        const detachCh = $(proj).onChange(() => {
-          if (this.room !== room) return;
-          this.handlers.onProjectileUpdate?.(toRemoteProjectile(id, proj));
-        });
-        this.entityChangeDetachers.set(key, detachCh);
+        this.bindProjectileListeners(room, proj, id);
         this.handlers.onProjectileAdd?.(toRemoteProjectile(id, proj));
       }, false);
       const detachProjRemove = reqCallbacks.projectiles.onRemove((_proj, id) => {
@@ -1111,13 +1171,7 @@ export class MultiplayerClient {
     if (room.state.itemDrops) {
       const detachDropAdd = reqCallbacks.itemDrops.onAdd((drop, id) => {
         if (this.room !== room) return;
-        const key = `drop:${id}`;
-        this.entityChangeDetachers.get(key)?.();
-        const detachCh = $(drop).onChange(() => {
-          if (this.room !== room) return;
-          this.handlers.onItemDropUpdate?.(toRemoteItemDrop(id, drop));
-        });
-        this.entityChangeDetachers.set(key, detachCh);
+        this.bindItemDropListeners(room, drop, id);
         this.handlers.onItemDropAdd?.(toRemoteItemDrop(id, drop));
       }, false);
       const detachDropRemove = reqCallbacks.itemDrops.onRemove((_drop, id) => {
@@ -1133,13 +1187,7 @@ export class MultiplayerClient {
     if (room.state.vehicles) {
       const detachVehAdd = reqCallbacks.vehicles.onAdd((veh, id) => {
         if (this.room !== room) return;
-        const key = `veh:${id}`;
-        this.entityChangeDetachers.get(key)?.();
-        const detachCh = $(veh).onChange(() => {
-          if (this.room !== room) return;
-          this.handlers.onVehicleUpdate?.(toRemoteVehicle(id, veh));
-        });
-        this.entityChangeDetachers.set(key, detachCh);
+        this.bindVehicleListeners(room, veh, id);
         this.handlers.onVehicleAdd?.(toRemoteVehicle(id, veh));
       }, false);
       const detachVehRemove = reqCallbacks.vehicles.onRemove((_veh, id) => {
@@ -1912,15 +1960,30 @@ export class MultiplayerClient {
     oz: number,
     dx: number,
     dy: number,
-    dz: number
+    dz: number,
+    slotIndex?: number
   ): void {
     if (!this.room || this.status !== 'connected') return;
-    this.room.send('projectile_fire', { kind, ox, oy, oz, dx, dy, dz });
+    this.room.send('projectile_fire', {
+      kind,
+      ox,
+      oy,
+      oz,
+      dx,
+      dy,
+      dz,
+      ...(typeof slotIndex === 'number' ? { slotIndex } : {}),
+    });
   }
 
-  public sendTridentStrike(tx: number, ty: number, tz: number): void {
+  public sendTridentStrike(tx: number, ty: number, tz: number, slotIndex?: number): void {
     if (!this.room || this.status !== 'connected') return;
-    this.room.send('trident_strike', { tx, ty, tz });
+    this.room.send('trident_strike', {
+      tx,
+      ty,
+      tz,
+      ...(typeof slotIndex === 'number' ? { slotIndex } : {}),
+    });
   }
 
   public sendAbilityUse(
@@ -1929,6 +1992,11 @@ export class MultiplayerClient {
   ): void {
     if (!this.room || this.status !== 'connected') return;
     this.room.send('ability_use', { kind, ...extra });
+  }
+
+  public sendEquipMythicKit(): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send('equip_mythic_kit', {});
   }
 
   public sendVehicleSpawn(type: VehicleType, pos?: { x: number; y: number; z: number }): void {

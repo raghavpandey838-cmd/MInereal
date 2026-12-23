@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { BlockType, DecorRecord, DecorStateData } from './types';
 import { Chunk } from './chunk';
 import { SimplexNoise } from './noise';
+import { DEFAULT_WORLD_SEED, WorldGenerator } from './worldGen';
 import {
   CHUNK_SIZE_X,
   CHUNK_SIZE_Z,
@@ -55,6 +56,7 @@ export class VoxelWorld {
   public onChunksGenerated?: (chunks: { cx: number; cz: number }[]) => void;
 
   public noise: SimplexNoise;
+  public generator: WorldGenerator;
   public atlasTexture: THREE.CanvasTexture;
   public normalTexture: THREE.CanvasTexture;
   public roughnessTexture: THREE.CanvasTexture;
@@ -84,11 +86,12 @@ export class VoxelWorld {
   public decorMeta: Map<string, DecorRecord> = new Map();
   public decorRenderer: DecorRenderer;
 
-  constructor(scene: THREE.Scene, seed: number = 42817) {
+  constructor(scene: THREE.Scene, seed: number = DEFAULT_WORLD_SEED) {
     this.scene = scene;
     this.decorRenderer = new DecorRenderer(scene);
     this.seed = seed;
     this.noise = new SimplexNoise(seed);
+    this.generator = new WorldGenerator(seed);
     this.atlasTexture = TextureManager.getAtlasTexture();
     this.normalTexture = TextureManager.getNormalTexture();
     this.roughnessTexture = TextureManager.getRoughnessTexture();
@@ -251,6 +254,7 @@ export class VoxelWorld {
   public setSeed(seed: number) {
     this.seed = seed;
     this.noise = new SimplexNoise(seed);
+    this.generator.setSeed(seed);
   }
 
   public chunkKey(cx: number, cz: number): string {
@@ -981,75 +985,12 @@ export class VoxelWorld {
       for (let lx = 0; lx < CHUNK_SIZE_X; lx++) {
         const wx = wx0 + lx;
         const wz = wz0 + lz;
-
-        const nBase = this.noise.fbm2D(wx * 0.008, wz * 0.008, 4);
-        const nMountain = Math.max(0, this.noise.noise2D(wx * 0.02, wz * 0.02)) * 14;
-        const height = Math.floor(SEA_LEVEL + 4 + nBase * 18 + nMountain);
-
-        chunk.setBlock(lx, 0, lz, BlockType.BEDROCK);
-
-        const maxColumnY = Math.max(height, SEA_LEVEL);
-        for (let y = 1; y <= maxColumnY && y < CHUNK_HEIGHT; y++) {
-          if (y <= 4) {
-            const bedrockHash = Math.abs(Math.sin(wx * 12.9898 + y * 78.233 + wz * 37.719 + this.seed * 0.01));
-            if (bedrockHash > y * 0.21) {
-              chunk.setBlock(lx, y, lz, BlockType.BEDROCK);
-              continue;
-            }
-          }
-          if (y < height - 4) {
-            const oreRoll = Math.sin(wx * 11 + y * 7 + wz * 13);
-            if (y < 16 && oreRoll > 0.88) {
-              chunk.setBlock(lx, y, lz, BlockType.DIAMOND_ORE);
-            } else if (y < 28 && oreRoll > 0.82) {
-              chunk.setBlock(lx, y, lz, BlockType.GOLD_ORE);
-            } else if (y < 45 && oreRoll > 0.72) {
-              chunk.setBlock(lx, y, lz, BlockType.IRON_ORE);
-            } else if (oreRoll > 0.65) {
-              chunk.setBlock(lx, y, lz, BlockType.COAL_ORE);
-            } else {
-              chunk.setBlock(lx, y, lz, BlockType.STONE);
-            }
-          } else if (y < height) {
-            chunk.setBlock(lx, y, lz, BlockType.DIRT);
-          } else if (y === height) {
-            if (height <= SEA_LEVEL + 1) {
-              chunk.setBlock(lx, y, lz, BlockType.SAND);
-            } else if (height > 52) {
-              chunk.setBlock(lx, y, lz, BlockType.SNOW);
-            } else {
-              chunk.setBlock(lx, y, lz, BlockType.GRASS);
-            }
-          } else if (y <= SEA_LEVEL && y > height) {
-            chunk.setBlock(lx, y, lz, BlockType.WATER);
-          }
-        }
-
-        // Procedural Trees on grass
-        if (
-          height > SEA_LEVEL + 1 &&
-          height < 48 &&
-          wx % 7 === 0 &&
-          wz % 7 === 0 &&
-          Math.abs(this.noise.noise2D(wx, wz)) > 0.35
-        ) {
-          const treeH = 5;
-          for (let th = 1; th <= treeH; th++) {
-            chunk.setBlock(lx, height + th, lz, BlockType.OAK_WOOD);
-          }
-          for (let ox = -2; ox <= 2; ox++) {
-            for (let oz = -2; oz <= 2; oz++) {
-              for (let oy = treeH - 1; oy <= treeH + 1; oy++) {
-                if (Math.abs(ox) === 2 && Math.abs(oz) === 2 && oy === treeH + 1) continue;
-                const leafX = lx + ox;
-                const leafZ = lz + oz;
-                if (leafX >= 0 && leafX < CHUNK_SIZE_X && leafZ >= 0 && leafZ < CHUNK_SIZE_Z) {
-                  if (chunk.getBlock(leafX, height + oy, leafZ) === BlockType.AIR) {
-                    chunk.setBlock(leafX, height + oy, leafZ, BlockType.OAK_LEAVES);
-                  }
-                }
-              }
-            }
+        const col = this.generator.getColumnInfo(wx, wz);
+        const maxY = Math.min(CHUNK_HEIGHT - 1, Math.max(SEA_LEVEL, col.height) + 15);
+        for (let y = 0; y <= maxY; y++) {
+          const b = this.generator.getBlockAt(wx, y, wz);
+          if (b !== BlockType.AIR) {
+            chunk.setBlock(lx, y, lz, b);
           }
         }
       }

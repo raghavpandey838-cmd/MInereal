@@ -516,6 +516,7 @@ export interface PvpHitBroadcast {
   knockbackX: number;
   knockbackZ: number;
   timestamp: number;
+  totemSaved?: boolean;
 }
 
 export interface PvpDeathBroadcast {
@@ -612,12 +613,14 @@ export interface ProjectileFirePayload {
   dx: number;
   dy: number;
   dz: number;
+  slotIndex?: number;
 }
 
 export interface TridentStrikePayload {
   tx: number;
   ty: number;
   tz: number;
+  slotIndex?: number;
 }
 
 export interface AbilityUsePayload {

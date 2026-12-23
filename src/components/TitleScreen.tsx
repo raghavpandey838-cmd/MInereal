@@ -27,7 +27,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   mpError = null,
 }) => {
   const [selectedMode, setSelectedMode] = React.useState<GameMode>('survival');
-  const [seed, setSeed] = React.useState<number>(42817);
+  const [seed, setSeed] = React.useState<number>(7391542);
   const [nickname, setNickname] = React.useState<string>(() => {
     try {
       return localStorage.getItem(NICKNAME_STORAGE_KEY) || 'Explorer';

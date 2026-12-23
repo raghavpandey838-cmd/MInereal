@@ -109,7 +109,7 @@ export class ChatMessageSchema extends Schema {
 }
 
 export class GlobalWorldState extends Schema {
-  @type('int32') worldSeed: number = 42817;
+  @type('int32') worldSeed: number = 7391542;
   @type('float32') timeOfDay: number = 0.28;
   @type('string') weather: string = 'clear';
   @type('uint16') onlineCount: number = 0;
