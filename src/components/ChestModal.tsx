@@ -193,45 +193,50 @@ export const ChestModal: React.FC<ChestModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto p-3 select-none"
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-3 select-none"
       onClick={onClose}
     >
       <div
-        className="w-[480px] max-w-[96vw] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 overflow-hidden"
+        className="w-[480px] max-w-full sm:max-w-[96vw] max-h-[92dvh] sm:max-h-[90vh] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center px-4 py-3 bg-stone-950 border-b border-stone-800">
-          <div className="flex items-center gap-2">
-            <Archive className="w-5 h-5 text-amber-400" />
-            <h2 className="font-bold text-sm uppercase tracking-wider text-white">
+        <div className="flex justify-between items-center gap-2 px-3 py-2 sm:px-4 sm:py-3 bg-stone-950 border-b border-stone-800 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Archive className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
+            <h2 className="font-bold text-xs sm:text-sm uppercase tracking-wider text-white truncate">
               {containerTitle} ({chestSlots.length} Slots){isMultiplayer ? ' · Shared Live' : ''}
             </h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer">
+          <button
+            onClick={onClose}
+            className="p-2 sm:p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Close storage"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="p-2.5 sm:p-4 space-y-2.5 sm:space-y-3 overflow-y-auto min-h-0">
           <div>
-            <span className="text-xs font-bold text-amber-300 uppercase mb-1 block">
-              {containerTitle} Container{isMultiplayer ? ' (Shift+Click to quick-transfer)' : ''}
+            <span className="text-[11px] sm:text-xs font-bold text-amber-300 uppercase mb-1 block">
+              {containerTitle} Container
+              {isMultiplayer && <span className="hidden sm:inline"> (Shift+Click to quick-transfer)</span>}
             </span>
-            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-amber-900/50 rounded">
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1 bg-stone-950 p-1 sm:p-2 border border-amber-900/50 rounded">
               {chestSlots.map((slot, idx) => {
                 const isSelected = selectedSource?.type === 'chest' && selectedSource.index === idx;
                 return (
                   <button
                     key={`chest-slot-${idx}`}
                     onClick={(e) => handleChestSlotClick(idx, e.shiftKey)}
-                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                    className={`aspect-square sm:aspect-auto sm:h-10 rounded border flex items-center justify-center relative cursor-pointer ${
                       isSelected ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
                     }`}
                     title={slot ? `${getItemDisplayName(slot.id)} (${slot.count})` : 'Empty Storage Slot'}
                   >
-                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-5 h-5 sm:w-7 sm:h-7 pixelated pointer-events-none" />}
                     {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                      <span className="absolute bottom-0 right-0.5 sm:right-1 text-[9px] sm:text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
                     )}
                   </button>
                 );
@@ -240,8 +245,8 @@ export const ChestModal: React.FC<ChestModalProps> = ({
           </div>
 
           <div>
-            <span className="text-xs font-bold text-stone-300 uppercase mb-1 block">Player Inventory</span>
-            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+            <span className="text-[11px] sm:text-xs font-bold text-stone-300 uppercase mb-1 block">Player Inventory</span>
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1 bg-stone-950 p-1 sm:p-2 border border-stone-800 rounded">
               {inventory.slice(9, 36).map((slot, i) => {
                 const actualIdx = i + 9;
                 const isSelected = selectedSource?.type === 'inv' && selectedSource.index === actualIdx;
@@ -249,13 +254,13 @@ export const ChestModal: React.FC<ChestModalProps> = ({
                   <button
                     key={`chest-inv-${actualIdx}`}
                     onClick={(e) => handleInvSlotClick(actualIdx, e.shiftKey)}
-                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                    className={`aspect-square sm:aspect-auto sm:h-10 rounded border flex items-center justify-center relative cursor-pointer ${
                       isSelected ? 'border-emerald-400 bg-emerald-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
                     }`}
                   >
-                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-5 h-5 sm:w-7 sm:h-7 pixelated pointer-events-none" />}
                     {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                      <span className="absolute bottom-0 right-0.5 sm:right-1 text-[9px] sm:text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
                     )}
                   </button>
                 );
@@ -264,21 +269,21 @@ export const ChestModal: React.FC<ChestModalProps> = ({
           </div>
 
           <div>
-            <span className="text-xs font-bold text-stone-300 uppercase mb-1 block">Hotbar</span>
-            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+            <span className="text-[11px] sm:text-xs font-bold text-stone-300 uppercase mb-1 block">Hotbar</span>
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1 bg-stone-950 p-1 sm:p-2 border border-stone-800 rounded">
               {inventory.slice(0, 9).map((slot, i) => {
                 const isSelected = selectedSource?.type === 'inv' && selectedSource.index === i;
                 return (
                   <button
                     key={`chest-hotbar-${i}`}
                     onClick={(e) => handleInvSlotClick(i, e.shiftKey)}
-                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                    className={`aspect-square sm:aspect-auto sm:h-10 rounded border flex items-center justify-center relative cursor-pointer ${
                       isSelected ? 'border-emerald-400 bg-emerald-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
                     }`}
                   >
-                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-5 h-5 sm:w-7 sm:h-7 pixelated pointer-events-none" />}
                     {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                      <span className="absolute bottom-0 right-0.5 sm:right-1 text-[9px] sm:text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
                     )}
                   </button>
                 );

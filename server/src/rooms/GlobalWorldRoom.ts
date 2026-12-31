@@ -44,6 +44,7 @@ import {
   VehicleSchema,
 } from '../schema/WorldState.js';
 import {
+  type AdminRemoveMobPayload,
   type AbilityUsePayload,
   type AdminModePayload,
   type AdminTimePayload,
@@ -308,8 +309,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
     }, 1000);
 
-    // 4. Server-authoritative furnace smelting tick (400ms)
+    // 4. Server-authoritative furnace smelting tick (400ms; skipped while server is empty)
     this.clock.setInterval(() => {
+      if (this.state.players.size === 0) return;
       const containers = this.worldStore.getAllContainers();
       for (const c of containers) {
         if (c.kind !== 'furnace') continue;
@@ -597,8 +599,57 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.worldStore.saveTimeOfDay(this.state.timeOfDay, true);
   }
 
+  private sendBlockRejectChunks(
+    client: Client,
+    reason: string,
+    changes: { x: number; y: number; z: number }[]
+  ): void {
+    const chunkSize = 256;
+    for (let offset = 0; offset < changes.length; offset += chunkSize) {
+      client.send('block_reject', {
+        reason,
+        changes: changes.slice(offset, offset + chunkSize),
+      });
+    }
+  }
+
+  private broadcastAdminWardens(): void {
+    const wardens = this.simulation.getAllWardensForAdmin();
+    for (const c of this.clients) {
+      const p = this.state.players.get(c.sessionId);
+      if (p?.role === 'admin') {
+        try {
+          c.send('admin_wardens', { wardens });
+        } catch {
+          // Ignore closing client socket
+        }
+      }
+    }
+  }
+
+  private onSafeMessage<T = any>(
+    type: string,
+    handler: (client: Client, payload: T) => void
+  ): void {
+    this.onMessage(type, (client, payload: T) => {
+      try {
+        handler(client, payload);
+      } catch (err) {
+        console.error(
+          `[GlobalWorldRoom] Message handler error (${type}, sid=${client.sessionId}):`,
+          err instanceof Error ? err.stack || err.message : err
+        );
+        try {
+          client.send('error_notice', { message: 'Server error while handling action.' });
+        } catch {
+          // Ignore closed socket
+        }
+      }
+    });
+  }
+
   private registerMessageHandlers(): void {
-    this.onMessage('request_welcome', (client) => {
+    this.onSafeMessage('request_welcome', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       const inventoryJson = this.inventoryCache.get(client.sessionId) ?? null;
@@ -606,7 +657,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Player movement & animation sync
-    this.onMessage('move', (client, payload: MovePayload) => {
+    this.onSafeMessage('move', (client, payload: MovePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead) return;
       if (!this.antiGrief.checkMoveRate(client.sessionId)) return;
@@ -671,7 +722,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Single block break / place
-    this.onMessage('block_update', (client, payload: BlockUpdatePayload) => {
+    this.onSafeMessage('block_update', (client, payload: BlockUpdatePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
 
@@ -709,7 +760,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Batched block updates (Vein Miner, admin brushes, etc.)
-    this.onMessage('block_batch', (client, payload: BlockBatchPayload) => {
+    this.onSafeMessage('block_batch', (client, payload: BlockBatchPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !Array.isArray(payload.changes)) return;
 
@@ -742,15 +793,16 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
       const totalRejected = [...result.rejected, ...bedrockRejected];
       if (totalRejected.length > 0) {
-        client.send('block_reject', {
-          reason: result.reason || 'Some block edits were rejected by server protection rules.',
-          changes: totalRejected.slice(0, 64),
-        });
+        this.sendBlockRejectChunks(
+          client,
+          result.reason || 'Some block edits were rejected by server protection rules.',
+          totalRejected
+        );
       }
     });
 
     // Admin-only WorldEdit
-    this.onMessage('worldedit', (client, payload: WorldEditPayload) => {
+    this.onSafeMessage('worldedit', (client, payload: WorldEditPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
 
@@ -836,7 +888,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Controlled TNT ignition
-    this.onMessage('tnt_ignite', (client, payload: TntIgnitePayload) => {
+    this.onSafeMessage('tnt_ignite', (client, payload: TntIgnitePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
 
@@ -902,7 +954,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Admin mode/flight toggle (never grants timed spawn protection)
-    this.onMessage('admin_mode', (client, payload: AdminModePayload) => {
+    this.onSafeMessage('admin_mode', (client, payload: AdminModePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
 
@@ -927,7 +979,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Admin shared weather & time sync
-    this.onMessage('admin_weather', (client, payload: AdminWeatherPayload) => {
+    this.onSafeMessage('admin_weather', (client, payload: AdminWeatherPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (player.role !== 'admin') {
@@ -941,7 +993,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       this.broadcastSystemNotice(`${player.nickname} set weather to ${clean.toUpperCase()}.`);
     });
 
-    this.onMessage('admin_time', (client, payload: AdminTimePayload) => {
+    this.onSafeMessage('admin_time', (client, payload: AdminTimePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (player.role !== 'admin') {
@@ -955,7 +1007,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Stream chunk block modifications & decor metadata
-    this.onMessage('request_chunk_mods', (client, payload: ChunkModsRequestPayload) => {
+    this.onSafeMessage('request_chunk_mods', (client, payload: ChunkModsRequestPayload) => {
       if (!payload || !Array.isArray(payload.chunks)) return;
       const bounded = payload.chunks
         .slice(0, SERVER_CONFIG.limits.maxChunkRequestCount)
@@ -968,7 +1020,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Shared Containers (Chest, Furnace, Cabinet & Shelf)
-    this.onMessage('container_open', (client, payload: ContainerOpenPayload) => {
+    this.onSafeMessage('container_open', (client, payload: ContainerOpenPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
 
@@ -1012,7 +1064,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       client.send('container_state', container);
     });
 
-    this.onMessage('container_close', (client, payload: ContainerClosePayload) => {
+    this.onSafeMessage('container_close', (client, payload: ContainerClosePayload) => {
       if (!payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) {
         this.removeViewerFromAllContainers(client.sessionId);
         return;
@@ -1021,7 +1073,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       this.containerViewers.get(key)?.delete(client.sessionId);
     });
 
-    this.onMessage('container_action', (client, payload: ContainerActionPayload) => {
+    this.onSafeMessage('container_action', (client, payload: ContainerActionPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
 
@@ -1270,7 +1322,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Global Item Drop into shared 3D world
-    this.onMessage('item_drop', (client, payload: ItemDropPayload) => {
+    this.onSafeMessage('item_drop', (client, payload: ItemDropPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (typeof payload.slotIndex !== 'number' || payload.slotIndex < 0 || payload.slotIndex >= 36) return;
@@ -1310,7 +1362,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Mob spawning (Admin only in multiplayer)
-    this.onMessage('spawn_mob', (client, payload: MobSpawnPayload) => {
+    this.onSafeMessage('spawn_mob', (client, payload: MobSpawnPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
       if (player.role !== 'admin') {
@@ -1328,11 +1380,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
       if (payload.type === 'ender_dragon' || payload.type === 'wither' || payload.type === 'warden') {
         this.broadcastSystemNotice(`${player.nickname} summoned ${payload.type.replace('_', ' ').toUpperCase()}!`);
+        if (payload.type === 'warden') {
+          this.broadcastAdminWardens();
+        }
       }
     });
 
     // Server-authoritative Mob Melee Attack
-    this.onMessage('mob_attack', (client, payload: MobAttackPayload) => {
+    this.onSafeMessage('mob_attack', (client, payload: MobAttackPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload || typeof payload.mobId !== 'string') return;
       const mob = this.state.mobs.get(payload.mobId);
@@ -1358,10 +1413,13 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (!res.hit) return;
 
       this.emitMobHitAndBossDefeat(payload.mobId, damage, res, client.sessionId, player);
+      if (res.mobType === 'warden') {
+        this.broadcastAdminWardens();
+      }
     });
 
     // Server-authoritative Projectiles (Bow, Fire Staff, Ender Pearl)
-    this.onMessage('projectile_fire', (client, payload: ProjectileFirePayload) => {
+    this.onSafeMessage('projectile_fire', (client, payload: ProjectileFirePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.checkProjectileRate(client.sessionId)) return;
@@ -1434,7 +1492,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Lightning Trident server-authoritative strike
-    this.onMessage('trident_strike', (client, payload: TridentStrikePayload) => {
+    this.onSafeMessage('trident_strike', (client, payload: TridentStrikePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (player.heldItem !== 'lightning_trident') return;
@@ -1483,7 +1541,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Abilities & FX broadcast (Dash, Grapple, Overdrive, Eat)
-    this.onMessage('ability_use', (client, payload: AbilityUsePayload) => {
+    this.onSafeMessage('ability_use', (client, payload: AbilityUsePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
 
@@ -1573,7 +1631,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Mythic Boss Hunter Kit equip (preserves exact 9-slot kit)
-    this.onMessage('equip_mythic_kit', (client) => {
+    this.onSafeMessage('equip_mythic_kit', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead) return;
       const now = Date.now();
@@ -1600,7 +1658,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Shared Vehicles
-    this.onMessage('vehicle_spawn', (client, payload: VehicleSpawnPayload) => {
+    this.onSafeMessage('vehicle_spawn', (client, payload: VehicleSpawnPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !VALID_VEHICLES.has(payload.type)) return;
       if (player.role !== 'admin') {
@@ -1641,7 +1699,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       });
     });
 
-    this.onMessage('vehicle_mount', (client, payload: VehicleMountPayload) => {
+    this.onSafeMessage('vehicle_mount', (client, payload: VehicleMountPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead) return;
 
@@ -1685,7 +1743,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       candidate.driverSessionId = client.sessionId;
     });
 
-    this.onMessage('vehicle_update', (client, payload: VehicleUpdatePayload) => {
+    this.onSafeMessage('vehicle_update', (client, payload: VehicleUpdatePayload) => {
       if (!payload || typeof payload.vehicleId !== 'string') return;
       const v = this.state.vehicles.get(payload.vehicleId);
       if (!v || v.driverSessionId !== client.sessionId) return;
@@ -1727,7 +1785,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Global chat
-    this.onMessage('chat', (client, payload: ChatPayload) => {
+    this.onSafeMessage('chat', (client, payload: ChatPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
 
@@ -1773,7 +1831,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative PvP melee combat (ZERO spawn protection for admins)
-    this.onMessage('pvp_attack', (client, payload: PvpAttackPayload) => {
+    this.onSafeMessage('pvp_attack', (client, payload: PvpAttackPayload) => {
       if (!SERVER_CONFIG.pvp.enabled) return;
       const attacker = this.state.players.get(client.sessionId);
       if (!attacker || attacker.isDead) return;
@@ -1868,7 +1926,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative PvP / global world respawn (Bed Respawn Point + Safe Fallback)
-    this.onMessage('pvp_respawn', (client) => {
+    this.onSafeMessage('pvp_respawn', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (!player.isDead && player.health > 0) return;
@@ -1907,7 +1965,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Synchronize legitimate PvE environmental damage/healing
-    this.onMessage('pve_health', (client, payload: PveHealthDeltaPayload) => {
+    this.onSafeMessage('pve_health', (client, payload: PveHealthDeltaPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (player.gameMode === 'creative' || player.gameMode === 'spectator') return;
@@ -1950,7 +2008,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Persist survival inventory, vitals, armor, xp/level, waypoints & advancements
-    this.onMessage('save_player_state', (client, payload: PlayerStateSavePayload) => {
+    this.onSafeMessage('save_player_state', (client, payload: PlayerStateSavePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
 
@@ -2032,7 +2090,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Farming: Till Dirt/Grass with Hoe
-    this.onMessage('farm_till', (client, payload: FarmTillPayload) => {
+    this.onSafeMessage('farm_till', (client, payload: FarmTillPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2113,7 +2171,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Farming: Plant Seeds/Carrots/Potatoes on Farmland
-    this.onMessage('farm_plant', (client, payload: FarmPlantPayload) => {
+    this.onSafeMessage('farm_plant', (client, payload: FarmPlantPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2201,7 +2259,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Farming: Harvest Mature or Immature Crops
-    this.onMessage('farm_harvest', (client, payload: FarmHarvestPayload) => {
+    this.onSafeMessage('farm_harvest', (client, payload: FarmHarvestPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2220,7 +2278,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Farming: Jump-Trampling Farmland back to Dirt
-    this.onMessage('farm_trample', (client, payload: FarmTramplePayload) => {
+    this.onSafeMessage('farm_trample', (client, payload: FarmTramplePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || player.isSneaking || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2236,13 +2294,25 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Decoration, Door, Bed, Furniture, Painting & Shaped Block Placement
-    this.onMessage('decor_place', (client, payload: DecorPlacePayload) => {
+    this.onSafeMessage('decor_place', (client, payload: DecorPlacePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
-      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
-      if (payload.y <= 0 || payload.y >= CHUNK_HEIGHT - 1) return;
-      if (typeof payload.type !== 'number' || !VALID_BLOCK_TYPES.has(payload.type)) return;
-      if (!this.antiGrief.checkDecorRate(client.sessionId)) return;
+      if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) {
+        client.send('error_notice', { message: 'Invalid placement coordinates.' });
+        return;
+      }
+      if (payload.y <= 0 || payload.y >= CHUNK_HEIGHT - 1) {
+        client.send('error_notice', { message: 'Cannot place block at world height limit.' });
+        return;
+      }
+      if (typeof payload.type !== 'number' || !VALID_BLOCK_TYPES.has(payload.type)) {
+        client.send('error_notice', { message: 'Invalid block type.' });
+        return;
+      }
+      if (!this.antiGrief.checkDecorRate(client.sessionId)) {
+        client.send('error_notice', { message: 'Placement rate limit reached. Slow down briefly.' });
+        return;
+      }
 
       const dist = Math.hypot(
         payload.x + 0.5 - player.x,
@@ -2250,11 +2320,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         payload.z + 0.5 - player.z
       );
       if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.0) {
+        client.send('error_notice', { message: 'Block is out of reach.' });
         return;
       }
 
       const itemId = getBlockDropItemId(payload.type);
-      if (!itemId) return;
+      if (!itemId) {
+        client.send('error_notice', { message: 'This block cannot be placed directly.' });
+        return;
+      }
 
       const facing: CardinalFacing =
         payload.facing === 0 || payload.facing === 1 || payload.facing === 2 || payload.facing === 3
@@ -2286,6 +2360,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
 
       if (existing !== BlockType.AIR && existing !== BlockType.WATER) {
+        client.send('error_notice', { message: 'Target block space is already occupied.' });
         return;
       }
 
@@ -2293,9 +2368,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       const toPlace: { x: number; y: number; z: number; type: BlockType; meta: DecorStateData }[] = [];
 
       if (isDoorBlock(payload.type)) {
-        if (payload.y + 1 >= CHUNK_HEIGHT) return;
+        if (payload.y + 1 >= CHUNK_HEIGHT) {
+          client.send('error_notice', { message: 'Door requires 2 blocks of vertical space.' });
+          return;
+        }
         const above = this.simulation.getBlock(payload.x, payload.y + 1, payload.z);
-        if (above !== BlockType.AIR) return;
+        if (above !== BlockType.AIR) {
+          client.send('error_notice', { message: 'Door requires 2 blocks of vertical space.' });
+          return;
+        }
         const leftDelta = this.getLeftNeighborDelta(facing);
         const leftBlock = this.simulation.getBlock(payload.x + leftDelta.dx, payload.y, payload.z + leftDelta.dz);
         const leftMeta = this.worldStore.getDecorMeta(payload.x + leftDelta.dx, payload.y, payload.z + leftDelta.dz);
@@ -2529,7 +2610,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Decoration & Furniture Interactions
-    this.onMessage('decor_interact', (client, payload: DecorInteractPayload) => {
+    this.onSafeMessage('decor_interact', (client, payload: DecorInteractPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2704,7 +2785,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Bed Respawn Selection & Multiplayer Sleep Voting
-    this.onMessage('bed_sleep', (client, payload: BedSleepPayload) => {
+    this.onSafeMessage('bed_sleep', (client, payload: BedSleepPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2784,7 +2865,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
     });
 
-    this.onMessage('bed_leave', (client) => {
+    this.onSafeMessage('bed_leave', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (this.sleepingPlayers.delete(client.sessionId)) {
@@ -2794,7 +2875,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
 
     // Server-authoritative Chair & Stool Sitting
-    this.onMessage('seat_sit', (client, payload: SeatSitPayload) => {
+    this.onSafeMessage('seat_sit', (client, payload: SeatSitPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
@@ -2823,12 +2904,52 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       player.z = payload.z + 0.5;
     });
 
-    this.onMessage('seat_leave', (client) => {
+    this.onSafeMessage('seat_leave', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
       if (this.sittingPlayers.delete(client.sessionId)) {
         player.isSitting = false;
       }
+    });
+
+    // Admin-only Warden discovery (inspects BOTH live mobs and persisted world_mobs, zero distance filter)
+    this.onSafeMessage('admin_list_wardens', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      if (player.role !== 'admin') {
+        client.send('error_notice', { message: 'Warden Tracker is restricted to administrators.' });
+        return;
+      }
+      client.send('admin_wardens', { wardens: this.simulation.getAllWardensForAdmin() });
+    });
+
+    // Admin-only targeted single Warden removal (strictly 1 exact ID, never mass deletion)
+    this.onSafeMessage<AdminRemoveMobPayload>('admin_remove_mob', (client, payload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      if (player.role !== 'admin') {
+        client.send('error_notice', { message: 'Removing Wardens is restricted to administrators.' });
+        return;
+      }
+      const rawId = typeof payload?.mobId === 'string' ? payload.mobId.trim() : '';
+      if (!rawId || rawId.length > 128) {
+        client.send('error_notice', { message: 'Invalid Warden ID.' });
+        return;
+      }
+      const res = this.simulation.removeMobById(rawId, 'warden');
+      if (!res.removed || !res.mob) {
+        client.send('error_notice', { message: res.reason || 'Failed to remove Warden.' });
+        return;
+      }
+      const coords = `(${res.mob.x.toFixed(1)}, ${res.mob.y.toFixed(1)}, ${res.mob.z.toFixed(1)})`;
+      this.worldStore.logAudit(
+        player.playerKey,
+        player.nickname,
+        'admin_remove_warden',
+        `Removed Warden id=${res.mob.id} at ${coords} hp=${res.mob.health}/${res.mob.maxHealth}`
+      );
+      this.broadcastSystemNotice(`Admin ${player.nickname} removed Warden ${res.mob.id} at ${coords}.`);
+      this.broadcastAdminWardens();
     });
   }
 
@@ -3100,7 +3221,48 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       const prev = this.simulation.getBlock(c.x, c.y, c.z);
       if (prev === c.type || c.type !== BlockType.AIR) {
         if (prev !== c.type && c.type !== BlockType.AIR && source !== 'decor') {
-          this.worldStore.deleteDecorMeta(c.x, c.y, c.z);
+          if (isSlabBlock(c.type)) {
+            const existingMeta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+            if (!existingMeta?.half) {
+              this.worldStore.saveDecorMeta({ x: c.x, y: c.y, z: c.z, half: 'bottom' });
+            }
+          } else if (isStairBlock(c.type)) {
+            const existingMeta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+            if (existingMeta?.facing === undefined || !existingMeta?.half) {
+              this.worldStore.saveDecorMeta({
+                x: c.x,
+                y: c.y,
+                z: c.z,
+                facing: existingMeta?.facing ?? 0,
+                half: existingMeta?.half ?? 'bottom',
+              });
+            }
+          } else if (isTrapdoorBlock(c.type)) {
+            const existingMeta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+            if (existingMeta?.facing === undefined || !existingMeta?.half) {
+              this.worldStore.saveDecorMeta({
+                x: c.x,
+                y: c.y,
+                z: c.z,
+                facing: existingMeta?.facing ?? 0,
+                half: existingMeta?.half ?? 'bottom',
+                open: existingMeta?.open ?? false,
+              });
+            }
+          } else if (isFenceGateBlock(c.type)) {
+            const existingMeta = this.worldStore.getDecorMeta(c.x, c.y, c.z);
+            if (existingMeta?.facing === undefined) {
+              this.worldStore.saveDecorMeta({
+                x: c.x,
+                y: c.y,
+                z: c.z,
+                facing: 0,
+                open: false,
+              });
+            }
+          } else {
+            this.worldStore.deleteDecorMeta(c.x, c.y, c.z);
+          }
         }
         continue;
       }

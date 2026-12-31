@@ -907,3 +907,15 @@ export interface OnlinePlayerEntry {
   isDead: boolean;
   isSpawnProtected: boolean;
 }
+
+export interface AdminWardenEntry {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  health: number;
+  maxHealth: number;
+  isAlive: boolean;
+  source: 'loaded' | 'persisted' | 'both';
+  updatedAt?: number;
+}

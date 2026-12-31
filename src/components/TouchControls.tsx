@@ -192,9 +192,9 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* LEFT CLUSTER: Navigation Joystick + Sprint / Sneak */}
-      <div className="absolute bottom-20 left-3 sm:bottom-24 sm:left-5 flex flex-col items-start gap-2 pointer-events-none">
+      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+4.85rem)] [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] left-[calc(env(safe-area-inset-left)+0.5rem)] sm:bottom-24 sm:left-5 flex flex-col items-start gap-1 sm:gap-2 pointer-events-none">
         {/* Sprint & Sneak/Dive Row */}
-        <div className="flex gap-2 pointer-events-auto">
+        <div className="flex gap-1 sm:gap-2 pointer-events-auto">
           <button
             type="button"
             onTouchStart={(e) => {
@@ -205,7 +205,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
               e.stopPropagation();
               onToggleSprint();
             }}
-            className={`px-3 py-1.5 rounded-lg border text-[11px] font-bold tracking-wide flex items-center gap-1 shadow-lg touch-none active:scale-95 transition-transform ${
+            className={`min-h-[32px] px-2 py-1 sm:min-h-0 sm:px-3 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-bold tracking-wide flex items-center gap-1 shadow-lg touch-none active:scale-95 transition-transform ${
               isSprinting
                 ? 'bg-amber-600/90 border-amber-300 text-white'
                 : 'bg-black/55 border-white/25 text-stone-200'
@@ -239,7 +239,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
                 setSneak(false);
               }}
               onMouseLeave={() => sneakHeld && setSneak(false)}
-              className={`px-3 py-1.5 rounded-lg border text-[11px] font-bold tracking-wide shadow-lg touch-none active:scale-95 transition-transform ${
+              className={`min-h-[32px] px-2 py-1 sm:min-h-0 sm:px-3 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-bold tracking-wide shadow-lg touch-none active:scale-95 transition-transform ${
                 sneakHeld
                   ? 'bg-sky-600/90 border-sky-300 text-white'
                   : 'bg-black/55 border-white/25 text-stone-200'
@@ -258,22 +258,22 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
           onTouchEnd={handlePadTouchEnd}
           onTouchCancel={handlePadTouchEnd}
           onMouseDown={handlePadMouseDown}
-          className={`pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border-2 touch-none flex items-center justify-center shadow-2xl ${
+          className={`pointer-events-auto relative w-[104px] h-[104px] min-[390px]:w-28 min-[390px]:h-28 [@media(max-height:480px)]:w-24 [@media(max-height:480px)]:h-24 sm:w-36 sm:h-36 rounded-full border-2 touch-none flex items-center justify-center shadow-2xl ${
             padActive ? 'bg-black/70 border-emerald-400/75' : 'bg-black/55 border-white/25'
           }`}
         >
           {/* Cardinal Guides */}
-          <span className="absolute top-2 text-[11px] font-bold text-white/55 pointer-events-none">▲</span>
-          <span className="absolute bottom-2 text-[11px] font-bold text-white/55 pointer-events-none">▼</span>
-          <span className="absolute left-2.5 text-[11px] font-bold text-white/55 pointer-events-none">◀</span>
-          <span className="absolute right-2.5 text-[11px] font-bold text-white/55 pointer-events-none">▶</span>
+          <span className="absolute top-1.5 sm:top-2 text-[9px] sm:text-[11px] font-bold text-white/55 pointer-events-none">▲</span>
+          <span className="absolute bottom-1.5 sm:bottom-2 text-[9px] sm:text-[11px] font-bold text-white/55 pointer-events-none">▼</span>
+          <span className="absolute left-1.5 sm:left-2.5 text-[9px] sm:text-[11px] font-bold text-white/55 pointer-events-none">◀</span>
+          <span className="absolute right-1.5 sm:right-2.5 text-[9px] sm:text-[11px] font-bold text-white/55 pointer-events-none">▶</span>
 
           {/* Inner Ring */}
-          <div className="w-16 h-16 rounded-full border border-white/10 pointer-events-none" />
+          <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full border border-white/10 pointer-events-none" />
 
           {/* Movable Thumb Puck */}
           <div
-            className={`absolute w-12 h-12 rounded-full border-2 shadow-lg pointer-events-none transition-colors ${
+            className={`absolute w-9 h-9 [@media(max-height:480px)]:w-8 [@media(max-height:480px)]:h-8 sm:w-12 sm:h-12 rounded-full border-2 shadow-lg pointer-events-none transition-colors ${
               padActive ? 'bg-emerald-500/85 border-emerald-200' : 'bg-stone-700/85 border-white/40'
             }`}
             style={{
@@ -284,7 +284,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
       </div>
 
       {/* RIGHT CLUSTER: Dash, Mine, Place, Jump (Walking) / Fly Up & Fly Down (Flying) */}
-      <div className="absolute bottom-20 right-3 sm:bottom-24 sm:right-5 flex flex-col items-end gap-2 pointer-events-none">
+      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+4.85rem)] [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] right-[calc(env(safe-area-inset-right)+0.5rem)] sm:bottom-24 sm:right-5 flex flex-col items-end gap-1 sm:gap-2 pointer-events-none">
         {onDashAction && (
           <button
             type="button"
@@ -296,18 +296,18 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
               e.stopPropagation();
               onDashAction();
             }}
-            className={`pointer-events-auto px-3.5 py-1.5 rounded-lg border text-[11px] font-bold tracking-wider flex items-center gap-1 shadow-lg touch-none active:scale-95 transition-transform ${
+            className={`pointer-events-auto min-h-[32px] px-2.5 py-1 sm:min-h-0 sm:px-3.5 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-bold tracking-wider flex items-center gap-1 shadow-lg touch-none active:scale-95 transition-transform ${
               dashReady
                 ? 'bg-sky-600/85 border-sky-300 text-white'
                 : 'bg-black/45 border-white/15 text-stone-400'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" />
+            <Zap className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             DASH
           </button>
         )}
         {/* Action Row: MINE & PLACE */}
-        <div className="flex gap-2.5 pointer-events-auto">
+        <div className="flex gap-1.5 sm:gap-2.5 pointer-events-auto">
           <button
             type="button"
             onTouchStart={(e) => {
@@ -331,14 +331,14 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
               setMiningHeld(false);
             }}
             onMouseLeave={() => miningHeld && setMiningHeld(false)}
-            className={`w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 font-bold shadow-xl touch-none active:scale-95 transition-transform ${
+            className={`w-[52px] h-[52px] min-[390px]:w-14 min-[390px]:h-14 [@media(max-height:480px)]:w-12 [@media(max-height:480px)]:h-12 sm:w-[70px] sm:h-[70px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 font-bold shadow-xl touch-none active:scale-95 transition-transform ${
               miningHeld
                 ? 'bg-red-600/90 border-red-200 text-white'
                 : 'bg-black/65 border-red-400/60 text-red-100'
             }`}
           >
-            <Hammer className="w-5 h-5" />
-            <span className="text-[11px] tracking-wider">MINE</span>
+            <Hammer className="w-4 h-4 sm:w-5 sm:h-5" />
+            <span className="text-[9px] sm:text-[11px] tracking-wider">MINE</span>
           </button>
 
           <button
@@ -351,16 +351,16 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
               e.stopPropagation();
               onPlaceAction();
             }}
-            className="w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-xl border-2 bg-black/65 active:bg-emerald-600/90 border-emerald-400/65 active:border-emerald-200 text-emerald-100 flex flex-col items-center justify-center gap-0.5 font-bold shadow-xl touch-none active:scale-95 transition-transform"
+            className="w-[52px] h-[52px] min-[390px]:w-14 min-[390px]:h-14 [@media(max-height:480px)]:w-12 [@media(max-height:480px)]:h-12 sm:w-[70px] sm:h-[70px] rounded-xl border-2 bg-black/65 active:bg-emerald-600/90 border-emerald-400/65 active:border-emerald-200 text-emerald-100 flex flex-col items-center justify-center gap-0.5 font-bold shadow-xl touch-none active:scale-95 transition-transform"
           >
-            <Layers className="w-5 h-5" />
-            <span className="text-[11px] tracking-wider">PLACE</span>
+            <Layers className="w-4 h-4 sm:w-5 sm:h-5" />
+            <span className="text-[9px] sm:text-[11px] tracking-wider">PLACE</span>
           </button>
         </div>
 
         {/* Vertical Control Row: Walking Jump OR Flying Up/Down */}
         {isFlying ? (
-          <div className="flex gap-2.5 pointer-events-auto">
+          <div className="flex gap-1.5 sm:gap-2.5 pointer-events-auto">
             <button
               type="button"
               onTouchStart={(e) => {
@@ -384,14 +384,14 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
                 setFlyUp(false);
               }}
               onMouseLeave={() => upHeld && setFlyUp(false)}
-              className={`w-16 h-14 sm:w-[70px] sm:h-16 rounded-xl border-2 flex flex-col items-center justify-center font-bold shadow-xl touch-none active:scale-95 transition-transform ${
+              className={`w-[52px] h-11 min-[390px]:w-14 min-[390px]:h-12 [@media(max-height:480px)]:w-12 [@media(max-height:480px)]:h-10 sm:w-[70px] sm:h-16 rounded-xl border-2 flex flex-col items-center justify-center font-bold shadow-xl touch-none active:scale-95 transition-transform ${
                 upHeld
                   ? 'bg-cyan-600/90 border-cyan-200 text-white'
                   : 'bg-black/65 border-cyan-400/65 text-cyan-100'
               }`}
             >
-              <ArrowUp className="w-5 h-5" />
-              <span className="text-[10px] tracking-wider">FLY UP</span>
+              <ArrowUp className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="text-[8px] sm:text-[10px] tracking-wider">FLY UP</span>
             </button>
 
             <button
@@ -417,14 +417,14 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
                 setFlyDown(false);
               }}
               onMouseLeave={() => downHeld && setFlyDown(false)}
-              className={`w-16 h-14 sm:w-[70px] sm:h-16 rounded-xl border-2 flex flex-col items-center justify-center font-bold shadow-xl touch-none active:scale-95 transition-transform ${
+              className={`w-[52px] h-11 min-[390px]:w-14 min-[390px]:h-12 [@media(max-height:480px)]:w-12 [@media(max-height:480px)]:h-10 sm:w-[70px] sm:h-16 rounded-xl border-2 flex flex-col items-center justify-center font-bold shadow-xl touch-none active:scale-95 transition-transform ${
                 downHeld
                   ? 'bg-indigo-600/90 border-indigo-200 text-white'
                   : 'bg-black/65 border-indigo-400/65 text-indigo-100'
               }`}
             >
-              <ArrowDown className="w-5 h-5" />
-              <span className="text-[10px] tracking-wider">FLY DN</span>
+              <ArrowDown className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="text-[8px] sm:text-[10px] tracking-wider">FLY DN</span>
             </button>
           </div>
         ) : (
@@ -452,14 +452,14 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
                 setJump(false);
               }}
               onMouseLeave={() => jumpHeld && setJump(false)}
-              className={`w-[138px] sm:w-[150px] h-14 sm:h-16 rounded-xl border-2 flex items-center justify-center gap-1.5 font-bold shadow-xl touch-none active:scale-95 transition-transform ${
+              className={`w-[110px] min-[390px]:w-[120px] [@media(max-height:480px)]:w-[102px] h-11 min-[390px]:h-12 [@media(max-height:480px)]:h-10 sm:w-[150px] sm:h-16 rounded-xl border-2 flex items-center justify-center gap-1 sm:gap-1.5 font-bold shadow-xl touch-none active:scale-95 transition-transform ${
                 jumpHeld
                   ? 'bg-amber-500/90 border-amber-200 text-white'
                   : 'bg-black/65 border-white/35 text-white'
               }`}
             >
-              <ArrowUp className="w-5 h-5" />
-              <span className="text-xs tracking-widest">{isUnderwater ? 'SWIM UP' : 'JUMP'}</span>
+              <ArrowUp className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="text-[10px] sm:text-xs tracking-widest">{isUnderwater ? 'SWIM UP' : 'JUMP'}</span>
             </button>
           </div>
         )}

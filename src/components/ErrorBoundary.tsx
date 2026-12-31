@@ -44,8 +44,8 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="fixed inset-0 bg-[#121212] text-white flex flex-col items-center justify-center p-6 z-50 select-none">
-          <div className="max-w-md w-full bg-[#202020] border-4 border-[#3c3c3c] p-6 shadow-2xl text-center space-y-4">
+        <div className="fixed inset-0 bg-[#121212] text-white flex flex-col items-center justify-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto z-50 select-none">
+          <div className="max-w-md w-full bg-[#202020] border-4 border-[#3c3c3c] p-4 sm:p-6 shadow-2xl text-center space-y-3 sm:space-y-4 my-auto">
             <h1 className="text-2xl font-bold text-red-400 tracking-wider">GAME CRASHED</h1>
             <p className="text-sm text-gray-300">
               Minecraft Web Edition encountered an unexpected error during execution.

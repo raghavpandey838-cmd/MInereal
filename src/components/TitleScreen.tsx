@@ -60,21 +60,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
-      <div className="max-w-md w-full bg-stone-900/95 border-4 border-stone-700 shadow-2xl p-5 sm:p-6 text-white text-center rounded-lg my-auto">
-        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-widest text-emerald-400 mb-1 drop-shadow-md">
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-4 overflow-y-auto">
+      <div className="max-w-md w-full max-h-[96dvh] overflow-y-auto bg-stone-900/95 border-4 border-stone-700 shadow-2xl p-4 sm:p-6 text-white text-center rounded-lg my-auto">
+        <h1 className="text-2xl sm:text-4xl font-extrabold tracking-widest text-emerald-400 mb-1 drop-shadow-md">
           MINECRAFT 3D
         </h1>
-        <p className="text-[11px] uppercase tracking-widest text-stone-400 mb-4 font-semibold">
+        <p className="text-[10px] sm:text-[11px] uppercase tracking-widest text-stone-400 mb-3 sm:mb-4 font-semibold">
           Voxel Sandbox · Global Public World &amp; Offline Studio
         </p>
 
         {/* Global Shared Public Multiplayer */}
         {onJoinGlobalWorld && (
-          <div className="mb-5 p-3.5 rounded-md bg-sky-950/40 border-2 border-sky-500/50 text-left space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="mb-4 sm:mb-5 p-3 sm:p-3.5 rounded-md bg-sky-950/40 border-2 border-sky-500/50 text-left space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-xs uppercase font-extrabold tracking-wider text-sky-300 flex items-center gap-1.5">
-                <Globe className="w-4 h-4 text-sky-400" />
+                <Globe className="w-4 h-4 text-sky-400 shrink-0" />
                 Global Public World
               </span>
               <span className="text-[10px] font-bold uppercase text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 rounded">
@@ -93,7 +93,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 placeholder="Enter nickname..."
                 onChange={(e) => setNickname(e.target.value)}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full bg-stone-900 border-2 border-stone-700 rounded px-3 py-1.5 text-sm text-white focus:outline-none focus:border-sky-400 font-mono"
+                className="w-full bg-stone-900 border-2 border-stone-700 rounded px-3 py-1.5 text-base sm:text-sm text-white focus:outline-none focus:border-sky-400 font-mono select-text"
               />
             </div>
 
@@ -118,7 +118,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 placeholder="Server ADMIN_PASSCODE..."
                 onChange={(e) => setAdminPasscode(e.target.value)}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full bg-stone-900 border border-amber-500/50 rounded px-3 py-1.5 text-xs text-amber-100 focus:outline-none focus:border-amber-400 font-mono"
+                className="w-full bg-stone-900 border border-amber-500/50 rounded px-3 py-1.5 text-base sm:text-xs text-amber-100 focus:outline-none focus:border-amber-400 font-mono select-text"
               />
             )}
 
@@ -190,7 +190,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               value={seed}
               onChange={(e) => setSeed(parseInt(e.target.value, 10) || 0)}
               onClick={(e) => e.stopPropagation()}
-              className="w-full bg-stone-800 border-2 border-stone-700 rounded px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-500 font-mono"
+              className="w-full bg-stone-800 border-2 border-stone-700 rounded px-3 py-1.5 text-base sm:text-sm text-white focus:outline-none focus:border-emerald-500 font-mono select-text"
             />
           </div>
 

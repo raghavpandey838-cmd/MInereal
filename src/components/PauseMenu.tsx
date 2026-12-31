@@ -58,10 +58,10 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto select-none p-4"
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto select-none pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-4"
     >
-      <div className="w-80 max-w-full bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl p-5 text-stone-100 flex flex-col gap-2.5">
-        <h2 className="text-lg font-extrabold uppercase tracking-wider text-center text-white border-b border-stone-800 pb-2">
+      <div className="w-80 max-w-full max-h-[92dvh] overflow-y-auto bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl p-4 sm:p-5 text-stone-100 flex flex-col gap-2 sm:gap-2.5">
+        <h2 className="text-base sm:text-lg font-extrabold uppercase tracking-wider text-center text-white border-b border-stone-800 pb-2">
           Game Paused
         </h2>
 

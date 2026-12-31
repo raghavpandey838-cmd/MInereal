@@ -717,3 +717,23 @@ export interface SeatSitPayload {
   y: number;
   z: number;
 }
+
+export interface AdminRemoveMobPayload {
+  mobId: string;
+}
+
+export interface AdminWardenEntry {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  health: number;
+  maxHealth: number;
+  isAlive: boolean;
+  source: 'loaded' | 'persisted' | 'both';
+  updatedAt?: number;
+}
+
+export interface AdminWardensPayload {
+  wardens: AdminWardenEntry[];
+}

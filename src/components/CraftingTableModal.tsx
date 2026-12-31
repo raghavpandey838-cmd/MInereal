@@ -299,24 +299,24 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto p-3 select-none"
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto p-2 sm:p-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] select-none"
       onClick={onClose}
     >
       <div
-        className="w-[580px] max-w-[96vw] max-h-[92vh] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col overflow-hidden"
+        className="w-[580px] max-w-full sm:max-w-[96vw] max-h-[92dvh] sm:max-h-[92vh] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center px-4 py-3 bg-stone-950 border-b border-stone-800">
-          <div className="flex items-center gap-2">
-            <span className="text-lg">🪓</span>
-            <h2 className="font-bold text-sm uppercase tracking-wider text-white">Crafting Table (3x3 Workbench)</h2>
+        <div className="flex justify-between items-center px-3 sm:px-4 py-2 sm:py-3 bg-stone-950 border-b border-stone-800 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base sm:text-lg shrink-0">🪓</span>
+            <h2 className="font-bold text-xs sm:text-sm uppercase tracking-wider text-white truncate">Crafting Table (3×3)</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer">
+          <button onClick={onClose} className="p-2 sm:p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="overflow-y-auto p-4 space-y-3">
+        <div className="overflow-y-auto p-2.5 sm:p-4 space-y-2.5 sm:space-y-3 min-h-0">
           {/* Quick Recipes */}
           <div className="bg-stone-950/70 p-2.5 rounded border border-stone-800">
             <div className="flex justify-between items-center mb-1.5">
@@ -411,7 +411,7 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1 bg-stone-950 p-1 sm:p-2 border border-stone-800 rounded">
               {inventory.slice(9, 36).map((slot, i) => {
                 const actualIdx = i + 9;
                 const isSelected = selectedSlotIndex === actualIdx;
@@ -423,14 +423,14 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
                       e.preventDefault();
                       handleSplitStack(actualIdx);
                     }}
-                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                    className={`aspect-square sm:aspect-auto sm:h-10 rounded border flex items-center justify-center relative cursor-pointer ${
                       isSelected ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
                     }`}
                     title={slot ? `${getItemDisplayName(slot.id)} (${slot.count})` : 'Empty Slot'}
                   >
-                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-5 h-5 sm:w-7 sm:h-7 pixelated pointer-events-none object-contain" />}
                     {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                      <span className="absolute bottom-0 right-0.5 sm:right-1 text-[9px] sm:text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
                     )}
                   </button>
                 );
@@ -439,8 +439,8 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
           </div>
 
           <div>
-            <span className="text-xs font-bold text-stone-300 uppercase mb-1 block">Hotbar</span>
-            <div className="grid grid-cols-9 gap-1 bg-stone-950 p-2 border border-stone-800 rounded">
+            <span className="text-[11px] sm:text-xs font-bold text-stone-300 uppercase mb-1 block">Hotbar</span>
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1 bg-stone-950 p-1 sm:p-2 border border-stone-800 rounded">
               {inventory.slice(0, 9).map((slot, i) => {
                 const isSelected = selectedSlotIndex === i;
                 return (
@@ -451,14 +451,14 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
                       e.preventDefault();
                       handleSplitStack(i);
                     }}
-                    className={`h-10 rounded border flex items-center justify-center relative cursor-pointer ${
+                    className={`aspect-square sm:aspect-auto sm:h-10 rounded border flex items-center justify-center relative cursor-pointer ${
                       isSelected ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700 bg-stone-800 hover:border-stone-500'
                     }`}
                   >
-                    <span className="absolute top-0 left-0.5 text-[8px] text-stone-500">{i + 1}</span>
-                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-7 h-7 pixelated pointer-events-none" />}
+                    <span className="hidden sm:block absolute top-0 left-0.5 text-[8px] text-stone-500">{i + 1}</span>
+                    {slot && <img src={getItemIcon(slot.id)} alt="" className="w-5 h-5 sm:w-7 sm:h-7 pixelated pointer-events-none object-contain" />}
                     {slot && slot.count > 1 && (
-                      <span className="absolute bottom-0 right-1 text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
+                      <span className="absolute bottom-0 right-0.5 sm:right-1 text-[9px] sm:text-[10px] font-bold text-white drop-shadow">{slot.count}</span>
                     )}
                   </button>
                 );
@@ -467,9 +467,10 @@ export const CraftingTableModal: React.FC<CraftingTableModalProps> = ({
           </div>
         </div>
 
-        <div className="px-4 py-2 bg-stone-950 border-t border-stone-800 flex justify-between text-[10px] text-stone-400 font-mono">
-          <span>Shift-Click: Quick Move · Right-Click: Split Stack</span>
-          <span>ESC / E: Close</span>
+        <div className="px-3 sm:px-4 py-1.5 sm:py-2 bg-stone-950 border-t border-stone-800 flex flex-wrap justify-between gap-1 text-[9px] sm:text-[10px] text-stone-400 font-mono">
+          <span className="hidden sm:inline">Shift-Click: Quick Move · Right-Click: Split Stack</span>
+          <span className="sm:hidden">Tap slot to select · Toggle Quick Move above</span>
+          <span className="hidden sm:inline">ESC / E: Close</span>
         </div>
       </div>
     </div>

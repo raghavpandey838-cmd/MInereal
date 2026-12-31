@@ -37,7 +37,7 @@ export const F3DebugScreen: React.FC<F3DebugScreenProps> = ({
   else if (deg >= 225 && deg < 315) facing = 'East (+X)';
 
   return (
-    <div className="absolute top-2 left-2 text-[11px] font-mono text-white bg-black/60 p-2.5 rounded pointer-events-none z-20 space-y-0.5 leading-tight">
+    <div className="absolute top-[max(0.5rem,env(safe-area-inset-top))] left-[max(0.5rem,env(safe-area-inset-left))] max-w-[calc(100vw-env(safe-area-inset-left)-env(safe-area-inset-right)-1rem)] break-words text-[10px] sm:text-[11px] font-mono text-white bg-black/60 p-2 sm:p-2.5 rounded pointer-events-none z-20 space-y-0.5 leading-tight">
       <div className="text-yellow-300 font-bold">Minecraft Web Edition (Three.js WebGL)</div>
       <div>FPS: {fps} · Voxel Chunks active</div>
       <div>

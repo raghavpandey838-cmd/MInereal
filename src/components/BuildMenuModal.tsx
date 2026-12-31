@@ -154,33 +154,33 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 pointer-events-auto select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-3 pointer-events-auto select-none"
       onClick={onClose}
     >
       <div
-        className="w-[760px] max-w-[97vw] max-h-[90vh] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col overflow-hidden"
+        className="w-[760px] max-w-full sm:max-w-[97vw] max-h-[92dvh] sm:max-h-[90vh] bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 bg-stone-950/90 border-b border-stone-800">
-          <div className="flex items-center gap-2.5">
-            <Hammer className="w-5 h-5 text-emerald-400" />
-            <div>
-              <h2 className="text-sm font-bold uppercase tracking-wider text-white">Architect & Flight Studio</h2>
-              <p className="text-[11px] text-stone-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3 bg-stone-950/90 border-b border-stone-800 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <Hammer className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white truncate">Architect & Flight Studio</h2>
+              <p className="hidden sm:block text-[11px] text-stone-400">
                 WorldEdit brushes, 4-way mirror symmetry, flight dynamics & instant blueprints
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               onClick={() => {
                 sounds.playPop();
                 onUndo();
               }}
               disabled={undoCount === 0}
-              className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-xs font-bold flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+              className="px-2 py-1.5 sm:px-2.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] sm:text-xs font-bold flex items-center gap-1 disabled:opacity-35 cursor-pointer"
               title="Undo [Z]"
             >
               <Undo2 className="w-3.5 h-3.5" /> Undo ({undoCount})
@@ -191,19 +191,23 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                 onRedo();
               }}
               disabled={redoCount === 0}
-              className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-xs font-bold flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+              className="px-2 py-1.5 sm:px-2.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] sm:text-xs font-bold flex items-center gap-1 disabled:opacity-35 cursor-pointer"
               title="Redo [Y]"
             >
               <Redo2 className="w-3.5 h-3.5" /> Redo ({redoCount})
             </button>
-            <button onClick={onClose} className="p-1.5 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer">
+            <button
+              onClick={onClose}
+              className="p-2 sm:p-1.5 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer"
+              aria-label="Close studio"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1 px-4 pt-2.5 bg-stone-900 border-b border-stone-800 overflow-x-auto">
+        <div className="flex items-center gap-1 px-2.5 sm:px-4 pt-1.5 sm:pt-2.5 bg-stone-900 border-b border-stone-800 overflow-x-auto shrink-0">
           {[
             { id: 'worldedit', label: 'Brushes & WorldEdit', icon: Hammer },
             { id: 'flight', label: 'Flight Lab', icon: Wind },
@@ -221,7 +225,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                   sounds.playPop();
                   setActiveTab(tab.id as typeof activeTab);
                 }}
-                className={`px-3 py-2 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                   active
                     ? 'border-emerald-400 text-emerald-300 bg-stone-800/50'
                     : 'border-transparent text-stone-400 hover:text-stone-200'
@@ -235,7 +239,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-3 sm:space-y-4 min-h-0">
           {activeTab === 'worldedit' && (
             <>
               {/* Reach + Symmetry + Replace Controls */}
@@ -280,7 +284,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                       Set Anchor Here
                     </button>
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {SYMMETRIES.map((sym) => (
                       <button
                         key={sym.id}
@@ -426,10 +430,10 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
 
           {activeTab === 'flight' && (
             <div className="space-y-4">
-              <div className="bg-stone-950/70 border border-stone-800 rounded p-4 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-white">Flight Mode [F / Double-Tap Space]</h3>
-                  <p className="text-xs text-stone-400 mt-0.5">
+              <div className="bg-stone-950/70 border border-stone-800 rounded p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-xs sm:text-sm font-bold text-white">Flight Mode [F / Double-Tap Space]</h3>
+                  <p className="text-[11px] sm:text-xs text-stone-400 mt-0.5">
                     3D aerial navigation with instant hover lock and smooth dynamic FOV boost
                   </p>
                 </div>
@@ -438,7 +442,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                     sounds.playPop();
                     onToggleFly();
                   }}
-                  className={`px-4 py-2 rounded font-bold text-xs uppercase border cursor-pointer ${
+                  className={`px-3.5 py-2 rounded font-bold text-xs uppercase border cursor-pointer shrink-0 ${
                     isFlying
                       ? 'bg-cyan-700 border-cyan-400 text-white'
                       : 'bg-stone-800 border-stone-600 text-stone-300 hover:border-stone-400'
@@ -448,12 +452,12 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                 </button>
               </div>
 
-              <div className="bg-stone-950/70 border border-stone-800 rounded p-4 space-y-2">
-                <div className="flex justify-between text-xs font-bold uppercase text-stone-300">
+              <div className="bg-stone-950/70 border border-stone-800 rounded p-3 sm:p-4 space-y-2">
+                <div className="flex justify-between items-center gap-2 text-xs font-bold uppercase text-stone-300">
                   <span>Flight Speed Multiplier ([ / ])</span>
-                  <span className="text-cyan-400">{flightConfig.speedMultiplier}x</span>
+                  <span className="text-cyan-400 shrink-0">{flightConfig.speedMultiplier}x</span>
                 </div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {([0.5, 1, 2, 4] as const).map((mult) => (
                     <button
                       key={mult}
@@ -520,7 +524,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                   placeholder="Search megacity, castle, villa, treehouse..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-stone-950 border border-stone-700 rounded pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full min-w-0 bg-stone-950 border border-stone-700 rounded pl-9 pr-3 py-2 text-base sm:text-xs text-white focus:outline-none focus:border-emerald-500 select-text"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -686,14 +690,14 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                   </p>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap sm:flex-nowrap gap-2">
                   <input
                     type="text"
                     maxLength={24}
                     placeholder="Waypoint name (e.g. Base, Arena, Mine)..."
                     value={waypointName}
                     onChange={(e) => setWaypointName(e.target.value)}
-                    className="flex-1 bg-stone-900 border border-stone-700 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
+                    className="flex-1 min-w-0 bg-stone-900 border border-stone-700 rounded px-3 py-1.5 text-base sm:text-xs text-white focus:outline-none focus:border-sky-400 select-text"
                   />
                   <button
                     onClick={() => {
@@ -701,7 +705,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                       setWaypointName('');
                     }}
                     disabled={waypoints.length >= 6}
-                    className="px-3 py-1.5 rounded bg-sky-700 hover:bg-sky-600 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
+                    className="px-3 py-2 sm:py-1.5 rounded bg-sky-700 hover:bg-sky-600 disabled:opacity-40 text-xs font-bold text-white cursor-pointer shrink-0"
                   >
                     + Save Here
                   </button>
@@ -759,10 +763,10 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
                   placeholder="Search blocks, lighting, tools..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-stone-950 border border-stone-700 rounded pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full min-w-0 bg-stone-950 border border-stone-700 rounded pl-9 pr-3 py-2 text-base sm:text-xs text-white focus:outline-none focus:border-emerald-500 select-text"
                 />
               </div>
-              <div className="grid grid-cols-5 sm:grid-cols-8 gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+              <div className="grid grid-cols-4 min-[380px]:grid-cols-5 sm:grid-cols-8 gap-1.5 max-h-[380px] overflow-y-auto pr-1">
                 {filteredCatalog.map((item) => (
                   <button
                     key={item.id}
@@ -785,7 +789,7 @@ export const BuildMenuModal: React.FC<BuildMenuModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2 bg-stone-950 border-t border-stone-800 flex flex-wrap justify-between items-center text-[10px] text-stone-400 font-mono">
+        <div className="hidden sm:flex px-4 py-2 bg-stone-950 border-t border-stone-800 flex-wrap justify-between items-center text-[10px] text-stone-400 font-mono shrink-0">
           <span>[B] Studio · [F] Fly · [H] Hover Lock · [M] Symmetry</span>
           <span>[Z]/[Y] Undo/Redo · [G] or Middle-Click: Pick Block</span>
         </div>

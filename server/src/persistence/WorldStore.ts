@@ -821,7 +821,7 @@ export class WorldStore {
     }
   }
 
-  private enqueueWrite(task: () => Promise<void>): void {
+  private enqueueWrite(task: () => Promise<void>, label: string = 'write'): void {
     if (!this.libsql || this.closed) return;
     this.writeChain = this.writeChain.then(async () => {
       if (!this.libsql || this.closed) return;
@@ -832,12 +832,19 @@ export class WorldStore {
           return;
         } catch (err) {
           lastErr = err;
+          const errMsg = err instanceof Error ? err.message : String(err);
           if (attempt < 2) {
+            console.warn(
+              `[WorldStore] Turso ${label} attempt ${attempt + 1}/3 failed (${errMsg}); retrying...`
+            );
             await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
           }
         }
       }
-      console.error('[WorldStore] Turso write failed after retries:', lastErr);
+      console.error(
+        `[WorldStore] Turso ${label} permanently failed after 3 attempts:`,
+        lastErr instanceof Error ? lastErr.stack || lastErr.message : lastErr
+      );
     });
   }
 
@@ -954,7 +961,7 @@ export class WorldStore {
           }));
           await this.libsql.batch(stmts, 'write');
         }
-      });
+      }, `saveBlockBatch(${items.length})`);
     }
   }
 
@@ -1240,7 +1247,7 @@ export class WorldStore {
             safeMob.updatedAt,
           ],
         });
-      });
+      }, `saveMob(${safeMob.id}:${safeMob.type})`);
     }
   }
 
@@ -1254,7 +1261,7 @@ export class WorldStore {
           sql: SQL_DELETE_MOB,
           args: [id],
         });
-      });
+      }, `deleteMob(${id})`);
     }
   }
 
@@ -1317,7 +1324,7 @@ export class WorldStore {
           sql: SQL_INSERT_CHAT,
           args: [senderKey, senderName, role, message, now],
         });
-      });
+      }, 'saveChatMessage');
     }
 
     const entry: PersistedChatMessage = {
@@ -1350,7 +1357,7 @@ export class WorldStore {
           sql: SQL_INSERT_AUDIT,
           args: [actorKey, actorName, action, details, now],
         });
-      });
+      }, `logAudit(${action})`);
     }
   }
 

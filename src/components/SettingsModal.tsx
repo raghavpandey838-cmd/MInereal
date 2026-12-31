@@ -30,25 +30,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 pointer-events-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-4 pointer-events-auto"
       onClick={onClose}
     >
       <div
-        className="w-[440px] max-w-[96vw] max-h-[90vh] overflow-y-auto bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl p-5 text-white"
+        className="w-[440px] max-w-full sm:max-w-[96vw] max-h-[92dvh] sm:max-h-[90vh] overflow-y-auto bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl p-3.5 sm:p-5 text-white"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center mb-4 border-b border-stone-800 pb-2">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-stone-100">World, Flight & Graphics Settings</h2>
-          <button onClick={onClose} className="p-1 hover:bg-stone-800 rounded cursor-pointer">
+        <div className="flex justify-between items-center gap-2 mb-3 sm:mb-4 border-b border-stone-800 pb-2">
+          <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-stone-100">World, Flight & Graphics Settings</h2>
+          <button
+            onClick={onClose}
+            className="p-2 sm:p-1 hover:bg-stone-800 rounded cursor-pointer shrink-0"
+            aria-label="Close settings"
+          >
             <X className="w-5 h-5 text-stone-400" />
           </button>
         </div>
 
-        <div className="space-y-4 text-xs">
+        <div className="space-y-3.5 sm:space-y-4 text-xs">
           {/* Day / Night Control */}
           <div>
             <label className="text-stone-300 font-bold block mb-1.5 uppercase">Celestial Time</label>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {[
                 { label: 'Sunrise', time: 0.25, icon: <Sun className="w-3.5 h-3.5 text-amber-400" /> },
                 { label: 'Noon', time: 0.5, icon: <Sun className="w-3.5 h-3.5 text-yellow-300" /> },
@@ -70,7 +74,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Weather Selector */}
           <div>
             <label className="text-stone-300 font-bold block mb-1.5 uppercase">Weather System</label>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {(['clear', 'rain', 'thunder', 'snow'] as WeatherType[]).map((w) => (
                 <button
                   key={w}
@@ -90,7 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Graphics Preset */}
           <div>
             <label className="text-stone-300 font-bold block mb-1.5 uppercase">Graphics Quality</label>
-            <div className="grid grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
               {(['low', 'medium', 'high', 'ultra', 'cinematic'] as const).map((preset) => (
                 <button
                   key={preset}
@@ -180,7 +184,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {/* Sound Volume & Sensitivity */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <div className="flex justify-between text-stone-300 font-bold mb-1">
                 <span>SOUND</span>
@@ -220,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="checkbox"
               checked={settings.isAutoDayNight}
               onChange={(e) => onUpdateSettings({ isAutoDayNight: e.target.checked })}
-              className="w-4 h-4 accent-emerald-500 rounded"
+              className="w-5 h-5 sm:w-4 sm:h-4 accent-emerald-500 rounded"
             />
           </div>
         </div>

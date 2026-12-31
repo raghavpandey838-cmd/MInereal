@@ -37,8 +37,8 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
     greet: false,
     gracefullyShutdown: false,
     transport: new WebSocketTransport({
-      pingInterval: 5000,
-      pingMaxRetries: 3,
+      pingInterval: 10000,
+      pingMaxRetries: 4,
     }),
     express: (app: Application): void => {
       app.set('trust proxy', 1);

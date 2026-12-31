@@ -215,7 +215,7 @@ export class AntiGriefGuard {
     if (changes.length > maxBatch) {
       return {
         accepted: [],
-        rejected: changes.slice(0, 64).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+        rejected: changes.slice(0, maxBatch).map((c) => ({ x: c.x, y: c.y, z: c.z })),
         rejectedCount: changes.length,
         reason: `Batch exceeds limit (${maxBatch} blocks max)`,
       };
@@ -233,7 +233,7 @@ export class AntiGriefGuard {
         if (state.fluidCountInWindow + changes.length > SERVER_CONFIG.limits.maxFluidBlocksPerSecond) {
           return {
             accepted: [],
-            rejected: changes.slice(0, 32).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+            rejected: changes.map((c) => ({ x: c.x, y: c.y, z: c.z })),
             rejectedCount: changes.length,
             reason: 'Fluid simulation rate limit exceeded',
           };
@@ -247,7 +247,7 @@ export class AntiGriefGuard {
         if (state.blockCountInWindow + changes.length > SERVER_CONFIG.limits.maxBlocksPerSecond) {
           return {
             accepted: [],
-            rejected: changes.slice(0, 32).map((c) => ({ x: c.x, y: c.y, z: c.z })),
+            rejected: changes.map((c) => ({ x: c.x, y: c.y, z: c.z })),
             rejectedCount: changes.length,
             reason: 'Block edit rate limit exceeded',
           };

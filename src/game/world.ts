@@ -54,6 +54,7 @@ export class VoxelWorld {
   private modHashMap: Map<number, BlockType> = new Map();
   private modEntriesByChunk: Map<number, Map<number, BlockType>> = new Map();
   public onChunksGenerated?: (chunks: { cx: number; cz: number }[]) => void;
+  public onChunkUnloaded?: (cx: number, cz: number) => void;
 
   public noise: SimplexNoise;
   public generator: WorldGenerator;
@@ -1085,9 +1086,12 @@ export class VoxelWorld {
         const unloadDist = radius + 3;
         for (const [key, chunk] of this.chunks.entries()) {
           if (Math.abs(chunk.cx - centerCx) > unloadDist || Math.abs(chunk.cz - centerCz) > unloadDist) {
+            const ucx = chunk.cx;
+            const ucz = chunk.cz;
             chunk.dispose();
             this.chunks.delete(key);
-            this.chunkHashMap.delete(chunkHash(chunk.cx, chunk.cz));
+            this.chunkHashMap.delete(chunkHash(ucx, ucz));
+            this.onChunkUnloaded?.(ucx, ucz);
           }
         }
       }

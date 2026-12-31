@@ -427,7 +427,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         onContextMenu={(e) => handleSlotRightClick(area, idx, e)}
         onMouseEnter={() => setHoveredItem(slot)}
         onMouseLeave={() => setHoveredItem(null)}
-        className={`w-10 h-10 relative flex items-center justify-center border rounded transition-all cursor-pointer select-none ${
+        className={`w-full aspect-square max-w-[40px] sm:w-10 sm:h-10 relative flex items-center justify-center border rounded transition-all cursor-pointer select-none ${
           isSelected
             ? 'bg-emerald-950/70 border-emerald-400 ring-2 ring-emerald-400/50 scale-105'
             : isHotbarActive
@@ -437,7 +437,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         title={slot ? `${getItemDisplayName(slot.id)} (${slot.count})` : 'Empty Slot'}
       >
         {hotkeyLabel && (
-          <span className="absolute top-0.5 left-1 text-[9px] text-stone-500 font-mono leading-none pointer-events-none">
+          <span className="hidden sm:block absolute top-0.5 left-1 text-[9px] text-stone-500 font-mono leading-none pointer-events-none">
             {hotkeyLabel}
           </span>
         )}
@@ -446,10 +446,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             <img
               src={TextureManager.getItemIcon(slot.id)}
               alt={getItemDisplayName(slot.id)}
-              className="w-7 h-7 object-contain pointer-events-none"
+              className="w-5 h-5 sm:w-7 sm:h-7 object-contain pointer-events-none"
             />
             {slot.count > 1 && (
-              <span className="absolute bottom-0.5 right-1 text-[11px] font-bold text-white tabular-nums drop-shadow-[0_1px_2px_#000] pointer-events-none">
+              <span className="absolute bottom-0 right-0.5 sm:bottom-0.5 sm:right-1 text-[9px] sm:text-[11px] font-bold text-white tabular-nums drop-shadow-[0_1px_2px_#000] pointer-events-none">
                 {slot.count}
               </span>
             )}
@@ -461,26 +461,26 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]"
       onMouseDown={(e) => e.stopPropagation()}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-stone-900 border border-stone-700 rounded-lg shadow-2xl p-5 text-stone-100 flex flex-col max-h-[90vh]"
+        className="w-full max-w-2xl bg-stone-900 border border-stone-700 rounded-lg shadow-2xl p-2.5 sm:p-5 text-stone-100 flex flex-col max-h-[92dvh] sm:max-h-[90vh] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-stone-800 pb-3 mb-3">
-          <div>
-            <h2 className="text-base font-bold tracking-wide text-white">Inventory & Crafting Workbench</h2>
-            <p className="text-xs text-stone-400 mt-0.5">
-              HP {stats.health}/{stats.maxHealth} · Hunger {stats.hunger}/{stats.maxHunger} · Level {stats.level} · Mode {gameMode.toUpperCase()}
+        <div className="flex items-center justify-between border-b border-stone-800 pb-2 sm:pb-3 mb-2 sm:mb-3 gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold tracking-wide text-white truncate">Inventory &amp; Crafting Workbench</h2>
+            <p className="text-[10px] sm:text-xs text-stone-400 mt-0.5 truncate">
+              HP {stats.health}/{stats.maxHealth} · Hunger {stats.hunger}/{stats.maxHunger} · Lv {stats.level} · {gameMode.toUpperCase()}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+            className="p-2 sm:p-1.5 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors shrink-0 cursor-pointer"
             title="Close Inventory (E or Esc)"
           >
             <X className="w-5 h-5" />
@@ -488,12 +488,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-          <div className="flex items-center gap-1 bg-stone-950 p-1 rounded border border-stone-800">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 mb-2 sm:mb-3">
+          <div className="flex items-center gap-1 bg-stone-950 p-1 rounded border border-stone-800 overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('workbench')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap ${
                 activeTab === 'workbench' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
               }`}
             >
@@ -503,7 +503,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('catalog')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap ${
                 activeTab === 'catalog' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
               }`}
             >
@@ -513,7 +513,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('recipes')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`shrink-0 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap ${
                 activeTab === 'recipes' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-white'
               }`}
             >
@@ -522,11 +522,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
             <button
               type="button"
               onClick={() => setQuickMove((v) => !v)}
-              className={`px-2.5 py-1.5 text-xs font-semibold rounded border transition-colors whitespace-nowrap ${
+              className={`px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold rounded border transition-colors whitespace-nowrap ${
                 quickMove
                   ? 'bg-emerald-950/70 border-emerald-400 text-emerald-300'
                   : 'bg-stone-800 border-stone-700 text-stone-300 hover:border-stone-500'
@@ -538,7 +538,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             <button
               type="button"
               onClick={handleAutoStackAndSort}
-              className="px-2.5 py-1.5 text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-stone-200 hover:border-stone-500 flex items-center gap-1 whitespace-nowrap"
+              className="px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-stone-200 hover:border-stone-500 flex items-center gap-1 whitespace-nowrap"
               title="Merge identical stacks and sort storage alphabetically"
             >
               <ArrowUpDown className="w-3.5 h-3.5" />
@@ -548,7 +548,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               type="button"
               onClick={handleDeleteSelected}
               disabled={!selectedSlotRef}
-              className="px-2.5 py-1.5 text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-red-300 hover:border-red-500 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap"
+              className="px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold rounded bg-stone-800 border border-stone-700 text-red-300 hover:border-red-500 disabled:opacity-40 flex items-center gap-1 whitespace-nowrap"
               title="Delete selected item stack"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -558,15 +558,15 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Main Tab Content */}
-        <div className="flex-1 overflow-y-auto pr-1 space-y-4">
+        <div className="flex-1 overflow-y-auto pr-0.5 sm:pr-1 space-y-2.5 sm:space-y-4 min-h-0">
           {activeTab === 'workbench' && (
             <>
               {/* 2x2 Crafting Section */}
-              <div className="flex items-center justify-between gap-4 bg-stone-950/70 border border-stone-800 rounded p-3">
-                <div className="flex items-center gap-4">
-                  <div>
-                    <div className="text-xs font-semibold text-stone-300 mb-1.5">2×2 Crafting</div>
-                    <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4 bg-stone-950/70 border border-stone-800 rounded p-2.5 sm:p-3">
+                <div className="flex items-center justify-center sm:justify-start gap-3 sm:gap-4">
+                  <div className="w-[86px] sm:w-auto shrink-0">
+                    <div className="text-[11px] sm:text-xs font-semibold text-stone-300 mb-1 sm:mb-1.5">2×2 Crafting</div>
+                    <div className="grid grid-cols-2 gap-1 sm:gap-1.5">
                       {craftGrid.map((slot, i) => renderSlot(slot, 'craft', i))}
                     </div>
                   </div>
@@ -619,15 +619,15 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 </div>
 
                 {/* Quick Controls & Tooltip Inspector */}
-                <div className="flex-1 flex flex-col items-end justify-between text-right gap-2">
+                <div className="flex-1 flex flex-col items-center sm:items-end justify-between text-center sm:text-right gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={handleClearCraftGrid}
-                    className="px-2.5 py-1 text-xs bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-stone-300"
+                    className="px-2.5 py-1 text-[11px] sm:text-xs bg-stone-800 hover:bg-stone-700 border border-stone-700 rounded text-stone-300"
                   >
                     Return Craft Items
                   </button>
-                  <div className="text-xs text-stone-300 min-h-[2.25rem]">
+                  <div className="text-[11px] sm:text-xs text-stone-300 min-h-[1.75rem] sm:min-h-[2.25rem]">
                     {hoveredItem ? (
                       <div>
                         <div className="font-semibold text-white">
@@ -643,7 +643,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       </div>
                     ) : (
                       <div className="text-stone-500">
-                        Click to select/swap · Right-click to split · Shift+Click to quick-move
+                        <span className="hidden sm:inline">Click to select/swap · Right-click to split · Shift+Click to quick-move</span>
+                        <span className="sm:hidden">Tap to select/swap · Toggle Quick-Move above</span>
                       </div>
                     )}
                   </div>
@@ -653,25 +654,25 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           )}
 
           {activeTab === 'catalog' && (
-            <div className="space-y-3 bg-stone-950/70 border border-stone-800 rounded p-3">
+            <div className="space-y-2.5 sm:space-y-3 bg-stone-950/70 border border-stone-800 rounded p-2 sm:p-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="relative flex-1 min-w-[180px]">
-                  <Search className="w-4 h-4 text-stone-500 absolute left-2.5 top-2" />
+                <div className="relative flex-1 min-w-[160px] w-full sm:w-auto">
+                  <Search className="w-4 h-4 text-stone-500 absolute left-2.5 top-2.5 sm:top-2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search blocks, tools, lighting..."
-                    className="w-full bg-stone-900 border border-stone-700 rounded pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-stone-900 border border-stone-700 rounded pl-8 pr-3 py-1.5 text-base sm:text-xs text-white focus:outline-none focus:border-emerald-500 select-text"
                   />
                 </div>
-                <div className="flex items-center gap-1 flex-wrap">
+                <div className="flex items-center gap-1 overflow-x-auto max-w-full pb-0.5 sm:flex-wrap sm:overflow-visible">
                   {(['all', 'blocks', 'decor', 'furniture', 'nature', 'lighting', 'tools', 'food'] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCatalogCategory(cat)}
-                      className={`px-2.5 py-1 text-xs rounded capitalize transition-colors ${
+                      className={`shrink-0 px-2.5 py-1 text-[11px] sm:text-xs rounded capitalize transition-colors ${
                         catalogCategory === cat
                           ? 'bg-emerald-600 text-white font-semibold'
                           : 'bg-stone-900 text-stone-400 hover:text-white border border-stone-800'
@@ -683,7 +684,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5 max-h-48 overflow-y-auto p-1">
+              <div className="grid grid-cols-5 min-[380px]:grid-cols-6 sm:grid-cols-9 gap-1 sm:gap-1.5 max-h-44 sm:max-h-48 overflow-y-auto p-0.5 sm:p-1">
                 {filteredCatalog.map((item) => (
                   <button
                     key={item.id}
@@ -782,29 +783,31 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
           {/* Persistent 27-Slot Storage Grid */}
           <div>
-            <div className="flex items-center justify-between text-xs text-stone-400 mb-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-stone-400 mb-1 sm:mb-1.5 flex-wrap">
               <span className="font-semibold text-stone-300 flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5" />
                 Storage (27 Slots)
               </span>
               {selectedSlotRef && (
-                <span className="text-emerald-400">
-                  Selected slot ready · Click destination slot to place or swap
+                <span className="text-emerald-400 text-[10px] sm:text-xs">
+                  Selected · Tap target slot
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-9 gap-1.5 bg-stone-950/70 p-2 border border-stone-800 rounded">
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1.5 bg-stone-950/70 p-1 sm:p-2 border border-stone-800 rounded justify-items-center">
               {inventory.slice(9, 36).map((slot, i) => renderSlot(slot, 'inv', i + 9))}
             </div>
           </div>
 
           {/* Persistent 9-Slot Hotbar */}
           <div>
-            <div className="flex items-center justify-between text-xs text-stone-400 mb-1.5">
-              <span className="font-semibold text-stone-300">Hotbar (Keys 1–9)</span>
-              {onSelectSlot && <span>Active Slot: {selectedSlot + 1}</span>}
+            <div className="flex items-center justify-between text-[11px] sm:text-xs text-stone-400 mb-1 sm:mb-1.5">
+              <span className="font-semibold text-stone-300">
+                Hotbar<span className="hidden sm:inline"> (Keys 1–9)</span>
+              </span>
+              {onSelectSlot && <span>Active: {selectedSlot + 1}</span>}
             </div>
-            <div className="grid grid-cols-9 gap-1.5 bg-stone-950/70 p-2 border border-stone-800 rounded">
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1.5 bg-stone-950/70 p-1 sm:p-2 border border-stone-800 rounded justify-items-center">
               {inventory.slice(0, 9).map((slot, i) => renderSlot(slot, 'inv', i, String(i + 1)))}
             </div>
           </div>

@@ -4,12 +4,14 @@
  */
 
 import {
+  type AdminWardenEntry,
   BlockDelta,
   BlockType,
   CHUNK_HEIGHT,
   type ContainerStateData,
   type ItemStackData,
   type MobType,
+  type PersistedMobRecord,
   type ProjectileKind,
 } from '../types/world.js';
 import { SERVER_CONFIG } from '../config.js';
@@ -240,6 +242,43 @@ export function isSlabBlock(type: BlockType | number): boolean {
 
 export function isStairBlock(type: BlockType | number): boolean {
   return (type >= BlockType.OAK_STAIRS && type <= BlockType.ROOF_TILE_STAIRS) || type === BlockType.SLATE_ROOF_STAIRS;
+}
+
+export function isPaneBlock(type: BlockType | number): boolean {
+  return type >= BlockType.GLASS_PANE && type <= BlockType.STAINED_GLASS_PANE_WHITE;
+}
+
+export function isCustomDecorRendered(type: BlockType | number): boolean {
+  return (
+    isDoorBlock(type) ||
+    isTrapdoorBlock(type) ||
+    isFenceGateBlock(type) ||
+    isBedBlock(type) ||
+    isTableBlock(type) ||
+    isChairBlock(type) ||
+    isCabinetBlock(type) ||
+    type === BlockType.FLOWER_POT ||
+    type === BlockType.POTTED_SHRUB ||
+    type === BlockType.ARMOR_STAND ||
+    type === BlockType.PAINTING ||
+    type === BlockType.ITEM_FRAME ||
+    type === BlockType.CHAIN ||
+    type === BlockType.BELL ||
+    isLanternBlock(type) ||
+    isCandleBlock(type) ||
+    isBannerBlock(type)
+  );
+}
+
+export function isChunkShapedBlock(type: BlockType | number): boolean {
+  return (
+    isSlabBlock(type) ||
+    isStairBlock(type) ||
+    isFenceBlock(type) ||
+    isWallBlock(type) ||
+    isPaneBlock(type) ||
+    isCarpetBlock(type)
+  );
 }
 
 export function isArmorStandBlock(type: BlockType | number): boolean {
@@ -628,6 +667,7 @@ export class ServerSimulation {
     }
 
     const savedMobs = this.worldStore.getAllMobs();
+    let hydratedWardens = 0;
     for (const m of savedMobs) {
       if (!VALID_MOB_TYPES.has(m.type)) continue;
       const stats = MOB_STATS[m.type];
@@ -656,6 +696,13 @@ export class ServerSimulation {
         fuseTimer: 0,
         persistCounter: 0,
       });
+      if (m.type === 'warden') {
+        hydratedWardens++;
+      }
+    }
+
+    if (hydratedWardens > 0) {
+      console.log(`[ServerSimulation] Hydrated ${hydratedWardens} persisted Warden(s) from world_mobs.`);
     }
 
     if (this.state.mobs.size === 0) {
@@ -912,7 +959,119 @@ export class ServerSimulation {
       };
     }
 
+    // Persist partial boss HP immediately so restarts never restore full health on damaged bosses
+    if (meta.isBoss) {
+      meta.persistCounter = 0;
+      this.worldStore.saveMob({
+        id: mob.id,
+        type: mobType,
+        x: mob.x,
+        y: mob.y,
+        z: mob.z,
+        yaw: mob.yaw,
+        health: mob.health,
+        maxHealth: mob.maxHealth,
+        isBoss: true,
+        updatedAt: Date.now(),
+      });
+    }
+
     return { hit: true, killed: false, mobType, isBoss: stats.boss, newHealth: mob.health };
+  }
+
+  /**
+   * Lists ALL Wardens across both live Colyseus state and persisted world_mobs records,
+   * deduplicated by exact ID with no distance filtering.
+   */
+  public getAllWardensForAdmin(): AdminWardenEntry[] {
+    const byId = new Map<string, AdminWardenEntry>();
+
+    this.state.mobs.forEach((mob, id) => {
+      if (mob.type !== 'warden') return;
+      byId.set(id, {
+        id,
+        x: mob.x,
+        y: mob.y,
+        z: mob.z,
+        health: mob.health,
+        maxHealth: mob.maxHealth,
+        isAlive: mob.health > 0,
+        source: 'loaded',
+      });
+    });
+
+    for (const m of this.worldStore.getAllMobs()) {
+      if (m.type !== 'warden') continue;
+      const existing = byId.get(m.id);
+      if (existing) {
+        existing.source = 'both';
+        existing.updatedAt = m.updatedAt;
+      } else {
+        byId.set(m.id, {
+          id: m.id,
+          x: m.x,
+          y: m.y,
+          z: m.z,
+          health: m.health,
+          maxHealth: m.maxHealth,
+          isAlive: m.health > 0,
+          source: 'persisted',
+          updatedAt: m.updatedAt,
+        });
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /**
+   * Safely removes exactly ONE mob by its authoritative ID from both live state and persistence.
+   * Never performs mass deletion.
+   */
+  public removeMobById(
+    mobId: string,
+    expectedType?: MobType
+  ): { removed: boolean; mob?: PersistedMobRecord; reason?: string } {
+    const cleanId = mobId.trim();
+    if (!cleanId) {
+      return { removed: false, reason: 'Invalid mob ID.' };
+    }
+
+    const live = this.state.mobs.get(cleanId);
+    const persisted = this.worldStore.getAllMobs().find((m) => m.id === cleanId);
+
+    if (!live && !persisted) {
+      return { removed: false, reason: `Mob "${cleanId}" was not found.` };
+    }
+
+    const actualType = (live?.type ?? persisted?.type) as MobType;
+    if (expectedType && actualType !== expectedType) {
+      return {
+        removed: false,
+        reason: `Mob "${cleanId}" is type "${actualType}", not "${expectedType}".`,
+      };
+    }
+
+    const snapshot: PersistedMobRecord = {
+      id: cleanId,
+      type: actualType,
+      x: live ? live.x : persisted!.x,
+      y: live ? live.y : persisted!.y,
+      z: live ? live.z : persisted!.z,
+      yaw: live ? live.yaw : persisted!.yaw,
+      health: live ? live.health : persisted!.health,
+      maxHealth: live ? live.maxHealth : persisted!.maxHealth,
+      isBoss: MOB_STATS[actualType]?.boss ?? Boolean(persisted?.isBoss),
+      updatedAt: Date.now(),
+    };
+
+    if (live) {
+      this.state.mobs.delete(cleanId);
+      this.mobMeta.delete(cleanId);
+    }
+    this.worldStore.deleteMob(cleanId);
+
+    return { removed: true, mob: snapshot };
   }
 
   public queueFluidAndGravityAround(changes: BlockDelta[]): BlockDelta[] {

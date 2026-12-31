@@ -34,7 +34,7 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
 
   return (
     <div
-      className="pointer-events-auto fixed top-14 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1rem)] max-w-lg rounded-lg border-2 border-stone-600/85 bg-stone-950/92 shadow-2xl backdrop-blur-md"
+      className="pointer-events-auto fixed top-[calc(env(safe-area-inset-top)+3.25rem)] sm:top-14 left-1/2 -translate-x-1/2 z-40 w-[min(calc(100vw-env(safe-area-inset-left)-env(safe-area-inset-right)-1rem),32rem)] max-h-[68dvh] sm:max-h-none flex flex-col rounded-lg border-2 border-stone-600/85 bg-stone-950/92 shadow-2xl backdrop-blur-md"
       onMouseDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
@@ -42,20 +42,20 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
       onTouchEnd={(e) => e.stopPropagation()}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-stone-700/80 bg-stone-900/90 rounded-t-lg">
-        <div className="flex items-center gap-2">
-          <Users className="w-4 h-4 text-emerald-400" />
-          <span className="text-xs sm:text-sm font-bold tracking-wide text-white">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-2 sm:px-3.5 sm:py-2.5 border-b border-stone-700/80 bg-stone-900/90 rounded-t-lg shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="text-[11px] sm:text-sm font-bold tracking-wide text-white truncate">
             PLAYERS &amp; PVP LEADERBOARD
           </span>
-          <span className="px-2 py-0.5 rounded bg-emerald-900/70 border border-emerald-500/50 text-emerald-200 text-[11px] font-bold tabular-nums">
+          <span className="px-1.5 sm:px-2 py-0.5 rounded bg-emerald-900/70 border border-emerald-500/50 text-emerald-200 text-[10px] sm:text-[11px] font-bold tabular-nums shrink-0">
             {displayCount}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span
-            className={`text-[10px] font-bold uppercase ${
+            className={`text-[9px] sm:text-[10px] font-bold uppercase ${
               networkStatus === 'connected'
                 ? 'text-emerald-400'
                 : networkStatus === 'reconnecting' || networkStatus === 'connecting'
@@ -68,7 +68,7 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
+            className="p-2 sm:p-1 rounded text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer shrink-0"
             aria-label="Close online players panel"
           >
             <X className="w-4 h-4" />
@@ -78,22 +78,22 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
 
       {/* Column Subheader */}
       {leaderboard.length > 0 && (
-        <div className="px-4 py-1.5 border-b border-stone-800/80 bg-stone-900/50 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-stone-400">
+        <div className="px-2.5 sm:px-4 py-1.5 border-b border-stone-800/80 bg-stone-900/50 flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-stone-400 shrink-0">
           <span>Player</span>
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1 text-emerald-300">
-              <Swords className="w-3 h-3" /> Kills
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <span className="inline-flex items-center justify-center gap-0.5 sm:gap-1 w-6 sm:w-auto text-emerald-300" title="Kills">
+              <Swords className="w-3 h-3" /> <span className="hidden sm:inline">Kills</span>
             </span>
-            <span className="inline-flex items-center gap-1 text-rose-300">
-              <Skull className="w-3 h-3" /> Deaths
+            <span className="inline-flex items-center justify-center gap-0.5 sm:gap-1 w-6 sm:w-auto text-rose-300" title="Deaths">
+              <Skull className="w-3 h-3" /> <span className="hidden sm:inline">Deaths</span>
             </span>
-            <span className="w-12 text-right">HP</span>
+            <span className="w-11 sm:w-14 text-right">HP</span>
           </div>
         </div>
       )}
 
       {/* Player List */}
-      <div className="max-h-[58vh] overflow-y-auto p-2.5 space-y-1.5">
+      <div className="flex-1 min-h-0 max-h-[58dvh] sm:max-h-[58vh] overflow-y-auto p-2 sm:p-2.5 space-y-1.5">
         {leaderboard.length === 0 ? (
           <div className="text-center text-xs text-stone-400 py-6">
             Syncing global world roster...
@@ -105,7 +105,7 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
             return (
               <div
                 key={p.sessionId}
-                className={`flex items-center justify-between gap-2 px-3 py-2 rounded border ${
+                className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 rounded border ${
                   isAdmin
                     ? 'bg-amber-950/45 border-amber-500/50 text-amber-50'
                     : p.isLocal
@@ -160,11 +160,11 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
-                  <span className="w-8 text-center font-bold text-emerald-300">{p.kills}</span>
-                  <span className="w-8 text-center font-bold text-rose-300">{p.deaths}</span>
-                  <div className="w-14 flex flex-col items-end gap-0.5">
-                    <span className="text-[10px] font-bold text-stone-200">
+                <div className="flex items-center gap-1.5 sm:gap-3 shrink-0 font-mono text-[11px] sm:text-xs tabular-nums">
+                  <span className="w-6 sm:w-8 text-center font-bold text-emerald-300">{p.kills}</span>
+                  <span className="w-6 sm:w-8 text-center font-bold text-rose-300">{p.deaths}</span>
+                  <div className="w-11 sm:w-14 flex flex-col items-end gap-0.5">
+                    <span className="text-[9px] sm:text-[10px] font-bold text-stone-200">
                       {p.isDead ? '0/20' : `${Math.ceil(p.health)}/20`}
                     </span>
                     <div className="w-full h-1 bg-stone-800 rounded overflow-hidden">
@@ -190,7 +190,7 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = React.memo(
       </div>
 
       {/* Footer Hint */}
-      <div className="px-3.5 py-1.5 border-t border-stone-800 bg-stone-900/60 rounded-b-lg flex items-center justify-between text-[10px] text-stone-400">
+      <div className="px-2.5 sm:px-3.5 py-1.5 border-t border-stone-800 bg-stone-900/60 rounded-b-lg flex items-center justify-between text-[10px] text-stone-400 shrink-0">
         <span>Global Shared World · PvP Enabled</span>
         <span className="hidden sm:inline">Press [Tab] or [Esc] to close</span>
       </div>

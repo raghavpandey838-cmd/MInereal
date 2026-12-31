@@ -5,6 +5,7 @@
 
 import { Client, CloseCode, getStateCallbacks, Room } from '@colyseus/sdk';
 import {
+  AdminWardenEntry,
   BlockAckInboundPayload,
   BlockBatchInboundPayload,
   BlockNetworkSource,
@@ -198,6 +199,7 @@ export interface MultiplayerHandlers {
   onMobAdd?: (mob: RemoteMobState) => void;
   onMobUpdate?: (mob: RemoteMobState) => void;
   onMobRemove?: (id: string) => void;
+  onAdminWardensSync?: (wardens: AdminWardenEntry[]) => void;
   onProjectileAdd?: (proj: RemoteProjectileState) => void;
   onProjectileUpdate?: (proj: RemoteProjectileState) => void;
   onProjectileRemove?: (id: string) => void;
@@ -1437,6 +1439,13 @@ export class MultiplayerClient {
       if (payload) this.handlers.onPvpRespawn?.(payload);
     });
 
+    room.onMessage('admin_wardens', (payload: { wardens?: AdminWardenEntry[] }) => {
+      if (this.room !== room) return;
+      if (payload && Array.isArray(payload.wardens)) {
+        this.handlers.onAdminWardensSync?.(payload.wardens);
+      }
+    });
+
     room.onMessage('container_state', (payload: ContainerStateInbound) => {
       if (this.room !== room) return;
       if (payload) this.handlers.onContainerState?.(payload);
@@ -1550,6 +1559,15 @@ export class MultiplayerClient {
 
       if (!this.shouldStayConnected || code === CloseCode.CONSENTED) {
         this.setStatus('disconnected', null);
+        return;
+      }
+
+      // Close code 4000 indicates this playerKey joined from a newer tab/device; stop auto-reconnect to prevent ping-pong loops
+      if (code === 4000) {
+        this.shouldStayConnected = false;
+        const msg = 'Session opened in another tab or device. Reconnect paused.';
+        this.setStatus('disconnected', msg);
+        this.handlers.onNotice?.(msg);
         return;
       }
 
@@ -1712,7 +1730,18 @@ export class MultiplayerClient {
 
     this.lastMoveSentAt = now;
     this.lastSentMove = { ...payload };
-    this.room.send('move', payload);
+    this.safeSend('move', payload);
+  }
+
+  private safeSend(type: string, payload?: unknown): boolean {
+    if (!this.room || this.status !== 'connected') return false;
+    try {
+      this.room.send(type, payload);
+      return true;
+    } catch (err) {
+      console.warn(`[MultiplayerClient] Failed to send "${type}":`, err);
+      return false;
+    }
   }
 
   public sendBlockUpdate(x: number, y: number, z: number, type: BlockType, oldType?: BlockType): void {
@@ -1720,7 +1749,7 @@ export class MultiplayerClient {
     if (oldType !== undefined) {
       this.pendingEdits.set(this.coordKey(x, y, z), { oldType, newType: type, ts: Date.now() });
     }
-    this.room.send('block_update', { x, y, z, type });
+    this.safeSend('block_update', { x, y, z, type });
   }
 
   public sendBlockBatch(
@@ -1746,7 +1775,7 @@ export class MultiplayerClient {
         }
         outbound.push({ x: item.x, y: item.y, z: item.z, type: item.type });
       }
-      this.room.send('block_batch', { changes: outbound, source });
+      this.safeSend('block_batch', { changes: outbound, source });
     }
   }
 
@@ -1757,12 +1786,11 @@ export class MultiplayerClient {
     blockType: BlockType
   ): void {
     if (!this.room || this.status !== 'connected') return;
-    this.room.send('worldedit', { action, pos1, pos2, blockType });
+    this.safeSend('worldedit', { action, pos1, pos2, blockType });
   }
 
   public sendTntIgnite(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('tnt_ignite', { x, y, z });
+    this.safeSend('tnt_ignite', { x, y, z });
   }
 
   public requestChunkMods(chunks: { cx: number; cz: number }[], force: boolean = false): boolean {
@@ -1782,9 +1810,14 @@ export class MultiplayerClient {
     if (toFetch.length === 0) return false;
 
     for (let offset = 0; offset < toFetch.length; offset += MAX_CHUNK_REQUEST_BATCH) {
-      this.room.send('request_chunk_mods', {
-        chunks: toFetch.slice(offset, offset + MAX_CHUNK_REQUEST_BATCH),
-      });
+      try {
+        this.room.send('request_chunk_mods', {
+          chunks: toFetch.slice(offset, offset + MAX_CHUNK_REQUEST_BATCH),
+        });
+      } catch (err) {
+        console.warn('[MultiplayerClient] Failed to send "request_chunk_mods":', err);
+        return false;
+      }
     }
     return true;
   }
@@ -1807,35 +1840,29 @@ export class MultiplayerClient {
   }
 
   public sendAdminMode(gameMode?: GameMode, isFlying?: boolean): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('admin_mode', { gameMode, isFlying });
+    this.safeSend('admin_mode', { gameMode, isFlying });
   }
 
   public sendPvpAttack(targetSessionId: string, isCrit: boolean = false): void {
-    if (!this.room || this.status !== 'connected') return;
     if (!targetSessionId || targetSessionId === this.localSessionId) return;
-    this.room.send('pvp_attack', { targetSessionId, isCrit });
+    this.safeSend('pvp_attack', { targetSessionId, isCrit });
   }
 
   public sendPvpRespawn(): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('pvp_respawn');
+    this.safeSend('pvp_respawn');
   }
 
   public sendPveHealth(kind: 'damage' | 'heal', amount: number, cause?: string): void {
-    if (!this.room || this.status !== 'connected') return;
     if (!Number.isFinite(amount) || amount <= 0) return;
-    this.room.send('pve_health', { kind, amount, cause });
+    this.safeSend('pve_health', { kind, amount, cause });
   }
 
   public sendContainerOpen(x: number, y: number, z: number, kind: ContainerKind): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('container_open', { x, y, z, kind });
+    this.safeSend('container_open', { x, y, z, kind });
   }
 
   public sendContainerClose(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('container_close', { x, y, z });
+    this.safeSend('container_close', { x, y, z });
   }
 
   public sendContainerAction(payload: {
@@ -1855,8 +1882,7 @@ export class MultiplayerClient {
     chestSlotIndex?: number;
     targetSlot?: 'input' | 'fuel' | 'output' | 'chest' | 'inv';
   }): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('container_action', payload);
+    this.safeSend('container_action', payload);
   }
 
   public sendItemDrop(
@@ -1864,13 +1890,11 @@ export class MultiplayerClient {
     count: number = 1,
     dir?: { dx: number; dy: number; dz: number }
   ): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('item_drop', { slotIndex, count, dx: dir?.dx, dy: dir?.dy, dz: dir?.dz });
+    this.safeSend('item_drop', { slotIndex, count, dx: dir?.dx, dy: dir?.dy, dz: dir?.dz });
   }
 
   public sendFarmTill(x: number, y: number, z: number, slotIndex?: number, clientInvSeq?: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('farm_till', { x, y, z, slotIndex, clientInvSeq });
+    this.safeSend('farm_till', { x, y, z, slotIndex, clientInvSeq });
   }
 
   public sendFarmPlant(
@@ -1881,18 +1905,15 @@ export class MultiplayerClient {
     seedItem?: string,
     clientInvSeq?: number
   ): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('farm_plant', { x, y, z, slotIndex, seedItem, clientInvSeq });
+    this.safeSend('farm_plant', { x, y, z, slotIndex, seedItem, clientInvSeq });
   }
 
   public sendFarmHarvest(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('farm_harvest', { x, y, z });
+    this.safeSend('farm_harvest', { x, y, z });
   }
 
   public sendFarmTrample(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('farm_trample', { x, y, z });
+    this.safeSend('farm_trample', { x, y, z });
   }
 
   public sendDecorPlace(payload: {
@@ -1907,8 +1928,7 @@ export class MultiplayerClient {
     slotIndex?: number;
     clientInvSeq?: number;
   }): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('decor_place', payload);
+    this.safeSend('decor_place', payload);
   }
 
   public sendDecorInteract(
@@ -1918,39 +1938,42 @@ export class MultiplayerClient {
     slotIndex?: number,
     clientInvSeq?: number
   ): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('decor_interact', { x, y, z, slotIndex, clientInvSeq });
+    this.safeSend('decor_interact', { x, y, z, slotIndex, clientInvSeq });
   }
 
   public sendBedSleep(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('bed_sleep', { x, y, z });
+    this.safeSend('bed_sleep', { x, y, z });
   }
 
   public sendBedLeave(): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('bed_leave', {});
+    this.safeSend('bed_leave', {});
   }
 
   public sendSeatSit(x: number, y: number, z: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('seat_sit', { x, y, z });
+    this.safeSend('seat_sit', { x, y, z });
   }
 
   public sendSeatLeave(): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('seat_leave', {});
+    this.safeSend('seat_leave', {});
   }
 
   public sendMobAttack(mobId: string, isCrit: boolean = false): void {
-    if (!this.room || this.status !== 'connected') return;
     if (!mobId) return;
-    this.room.send('mob_attack', { mobId, isCrit });
+    this.safeSend('mob_attack', { mobId, isCrit });
   }
 
   public sendSpawnMob(type: MobType, pos?: { x: number; y: number; z: number }): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('spawn_mob', { type, x: pos?.x, y: pos?.y, z: pos?.z });
+    this.safeSend('spawn_mob', { type, x: pos?.x, y: pos?.y, z: pos?.z });
+  }
+
+  public sendAdminListWardens(): void {
+    this.safeSend('admin_list_wardens', {});
+  }
+
+  public sendAdminRemoveMob(mobId: string): void {
+    const cleanId = mobId.trim();
+    if (!cleanId) return;
+    this.safeSend('admin_remove_mob', { mobId: cleanId });
   }
 
   public sendProjectileFire(
@@ -1963,8 +1986,7 @@ export class MultiplayerClient {
     dz: number,
     slotIndex?: number
   ): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('projectile_fire', {
+    this.safeSend('projectile_fire', {
       kind,
       ox,
       oy,
@@ -1977,8 +1999,7 @@ export class MultiplayerClient {
   }
 
   public sendTridentStrike(tx: number, ty: number, tz: number, slotIndex?: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('trident_strike', {
+    this.safeSend('trident_strike', {
       tx,
       ty,
       tz,
@@ -1990,49 +2011,40 @@ export class MultiplayerClient {
     kind: 'dash' | 'grapple' | 'overdrive' | 'eat',
     extra?: { tx?: number; ty?: number; tz?: number; itemId?: string; slotIndex?: number }
   ): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('ability_use', { kind, ...extra });
+    this.safeSend('ability_use', { kind, ...extra });
   }
 
   public sendEquipMythicKit(): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('equip_mythic_kit', {});
+    this.safeSend('equip_mythic_kit', {});
   }
 
   public sendVehicleSpawn(type: VehicleType, pos?: { x: number; y: number; z: number }): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('vehicle_spawn', { type, x: pos?.x, y: pos?.y, z: pos?.z });
+    this.safeSend('vehicle_spawn', { type, x: pos?.x, y: pos?.y, z: pos?.z });
   }
 
   public sendVehicleMount(vehicleId?: string): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('vehicle_mount', { vehicleId });
+    this.safeSend('vehicle_mount', { vehicleId });
   }
 
   public sendVehicleUpdate(vehicleId: string, x: number, y: number, z: number, yaw: number, speed: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('vehicle_update', { vehicleId, x, y, z, yaw, speed });
+    this.safeSend('vehicle_update', { vehicleId, x, y, z, yaw, speed });
   }
 
   public sendAdminWeather(weather: WeatherType): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('admin_weather', { weather });
+    this.safeSend('admin_weather', { weather });
   }
 
   public sendAdminTime(timeOfDay: number): void {
-    if (!this.room || this.status !== 'connected') return;
-    this.room.send('admin_time', { timeOfDay });
+    this.safeSend('admin_time', { timeOfDay });
   }
 
   public sendChat(rawText: string): boolean {
-    if (!this.room || this.status !== 'connected') return false;
     const cleaned = rawText
       .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     if (!cleaned) return false;
-    this.room.send('chat', { text: cleaned.slice(0, MAX_CHAT_LENGTH) });
-    return true;
+    return this.safeSend('chat', { text: cleaned.slice(0, MAX_CHAT_LENGTH) });
   }
 
   public hasPendingPlayerState(): boolean {
@@ -2052,8 +2064,7 @@ export class MultiplayerClient {
     const sig = `${pending.health ?? ''}|${pending.hunger ?? ''}|${pending.oxygen ?? ''}|${pending.armor ?? ''}|${pending.level ?? ''}|${pending.experience ?? ''}|${pending.clientInvSeq ?? ''}|${pending.inventoryJson ?? ''}|${pending.waypointsJson ?? ''}|${pending.advancementsJson ?? ''}`;
     this.lastPlayerStateSentAt = performance.now();
     this.lastSentPlayerStateSig = sig;
-    this.room.send('save_player_state', pending);
-    return true;
+    return this.safeSend('save_player_state', pending);
   }
 
   public sendPlayerState(
@@ -2160,7 +2171,7 @@ export class MultiplayerClient {
     this.pendingPlayerStatePayload = null;
     this.lastPlayerStateSentAt = now;
     this.lastSentPlayerStateSig = sig;
-    this.room.send('save_player_state', cleanPayload);
+    this.safeSend('save_player_state', cleanPayload);
   }
 
   public async disconnect(): Promise<void> {

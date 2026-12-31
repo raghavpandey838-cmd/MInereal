@@ -37,6 +37,7 @@ import {
   RespawnPointData,
   SleepVoteState,
   RemoteVehicleState,
+  AdminWardenEntry,
 } from './game/types';
 import { MultiplayerClient } from './game/network';
 import {
@@ -82,6 +83,7 @@ import {
   computeCropDrops,
   getItemDisplayName,
 } from './game/constants';
+import { WaterParticleSystem } from './game/waterParticles';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHUD, ActiveBossHUD } from './components/GameHUD';
 import { InventoryModal } from './components/InventoryModal';
@@ -94,6 +96,7 @@ import { PauseMenu } from './components/PauseMenu';
 import { AdvancementsModal } from './components/AdvancementsModal';
 import { F3DebugScreen } from './components/F3DebugScreen';
 import { TouchControls } from './components/TouchControls';
+import { WardenTrackerPanel } from './components/WardenTrackerPanel';
 
 type ModalType =
   | 'none'
@@ -217,6 +220,7 @@ export default function App() {
   const [playerHeading, setPlayerHeading] = useState<string>('N');
   const [fpsDisplay, setFpsDisplay] = useState<number>(60);
   const [activeBoss, setActiveBoss] = useState<ActiveBossHUD | null>(null);
+  const [adminWardens, setAdminWardens] = useState<AdminWardenEntry[]>([]);
   const [veinMiner, setVeinMiner] = useState<boolean>(false);
   const [dashReady, setDashReady] = useState<boolean>(true);
   const [overdriveActive, setOverdriveActive] = useState<boolean>(false);
@@ -399,6 +403,7 @@ export default function App() {
     world: VoxelWorld;
     sky: SkyManager;
     weather: WeatherSystem;
+    waterParticles: WaterParticleSystem;
     entities: EntityManager;
     vehicles: VehicleManager;
     hand: HandRenderer;
@@ -956,6 +961,7 @@ export default function App() {
       setRespawnPoint(data.respawnPoint ?? null);
       standUpRef.current();
       engine.world.setUnderwaterCulling(false);
+      engine.waterParticles.clear();
 
       const px = data.playerPos?.x ?? 0;
       const py = data.playerPos?.y ?? 36;
@@ -1083,10 +1089,24 @@ export default function App() {
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     const world = new VoxelWorld(scene, 7391542);
+    const isMobileDevice =
+      'ontouchstart' in window ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+      Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+    const waterParticles = new WaterParticleSystem(
+      scene,
+      initPreset,
+      isMobileDevice,
+      isSoftwareGl,
+      initPixelRatio
+    );
     world.onChunksGenerated = (chunks) => {
       if (stateRefs.current.sessionMode === 'multiplayer') {
         networkClientRef.current?.requestChunkMods(chunks);
       }
+    };
+    world.onChunkUnloaded = (cx, cz) => {
+      waterParticles.removeChunk(cx, cz);
     };
     const maxAniso = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
     world.atlasTexture.anisotropy = maxAniso;
@@ -1113,17 +1133,25 @@ export default function App() {
     };
     entities.onDragonDefeated = () => unlockAdvancement('free_end');
     entities.onBossDefeated = (bossType) => {
+      // In multiplayer, boss drops are spawned authoritatively by the server as shared ItemDrops
+      const isSp = stateRefs.current.sessionMode !== 'multiplayer';
       if (bossType === 'wither') {
         unlockAdvancement('wither_slayer');
-        updateInventorySync((inv) => addItemToInventoryList(inv, 'nether_star', 1));
-        showToast('☠️ Wither Defeated! Obtained Nether Star!');
+        if (isSp) {
+          updateInventorySync((inv) => addItemToInventoryList(inv, 'nether_star', 1));
+          showToast('☠️ Wither Defeated! Obtained Nether Star!');
+        }
       } else if (bossType === 'warden') {
         unlockAdvancement('deep_dark_conqueror');
-        updateInventorySync((inv) => addItemToInventoryList(inv, 'totem_of_undying', 1));
-        showToast('🔱 Warden Defeated! Obtained Totem of Undying!');
+        if (isSp) {
+          updateInventorySync((inv) => addItemToInventoryList(inv, 'totem_of_undying', 1));
+          showToast('🔱 Warden Defeated! Obtained Totem of Undying!');
+        }
       } else if (bossType === 'ender_dragon') {
-        updateInventorySync((inv) => addItemToInventoryList(inv, 'dragon_egg', 1));
-        showToast('🐉 Ender Dragon Slain! Obtained Dragon Egg!');
+        if (isSp) {
+          updateInventorySync((inv) => addItemToInventoryList(inv, 'dragon_egg', 1));
+          showToast('🐉 Ender Dragon Slain! Obtained Dragon Egg!');
+        }
       }
       soundsRef.current.playLevelUp();
     };
@@ -1131,7 +1159,10 @@ export default function App() {
       soundsRef.current.playExplosion();
       scratchRef.current.cameraShake = 0.6;
     };
-    entities.onSplash = (_x, _y, _z, inten) => soundsRef.current.playSplash(inten);
+    entities.onSplash = (x, y, z, inten, isExit) => {
+      soundsRef.current.playSplash(inten);
+      waterParticles.spawnSplash(world, x, y, z, inten, Boolean(isExit), camera.position);
+    };
     entities.onMobSound = (t) => soundsRef.current.playMobSound(t);
     entities.onSonicBoom = () => soundsRef.current.playSonicBoom();
     entities.onFireballShoot = () => soundsRef.current.playFireballCast();
@@ -1180,6 +1211,7 @@ export default function App() {
       world,
       sky,
       weather,
+      waterParticles,
       entities,
       vehicles,
       hand,
@@ -1521,6 +1553,7 @@ export default function App() {
       void networkClientRef.current?.disconnect();
       clearRemotePlayers();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      waterParticles.dispose();
       bloomPass?.dispose();
       composer?.dispose();
       envTarget.dispose();
@@ -1673,6 +1706,7 @@ export default function App() {
     if (engine.bloomPass) {
       engine.bloomPass.strength = preset === 'cinematic' ? 0.26 : 0.18;
     }
+    engine.waterParticles.setQuality(preset, targetPixelRatio, touchControlsEnabled);
 
     const prevShadow = shadowConfigRef.current;
     if (prevShadow.enabled !== nextShadows || prevShadow.type !== nextShadowType) {
@@ -1800,6 +1834,7 @@ export default function App() {
         engine.camera.rotation.z = 0;
         engine.sky.update(dt, sc.titleTarget);
         engine.world.updateShaders(time * 0.001, engine.sky.sunDir, engine.sky.horizonColor, false);
+        engine.waterParticles.update(dt, engine.world, engine.camera.position, false, engine.sky.sunDir, 'clear');
         if (engine.useComposer && engine.composer) engine.composer.render();
         else engine.renderer.render(engine.scene, engine.camera);
         scheduleNext();
@@ -1824,6 +1859,7 @@ export default function App() {
         world,
         sky,
         weather,
+        waterParticles,
         entities,
         vehicles,
         hand,
@@ -1842,7 +1878,7 @@ export default function App() {
           dt,
           playerPos,
           (rx, ry, rz) => {
-            entities.spawnParticleBurst(rx + 0.5, ry + 0.85, rz + 0.5, '#e2e8f0', 7);
+            waterParticles.spawnBlockInteraction(world, rx, ry, rz, 'lava_react');
             soundsRef.current.playFizz();
           },
           (fluidChanges) => {
@@ -1952,7 +1988,7 @@ export default function App() {
         dt,
         vk,
         (sx, sy, sz) => {
-          entities.spawnParticleBurst(sx, sy, sz, '#7dd3fc', 3);
+          waterParticles.spawnWake(world, sx, sy, sz, Math.abs(vehicles.mountedVehicle?.speed || 1.6));
           soundsRef.current.playSplash(0.35);
         },
         s.sessionMode === 'multiplayer'
@@ -2130,10 +2166,12 @@ export default function App() {
         if (!s.isFlying) {
           if (!sc.wasInWater && moveRes.inWater) {
             const impactSpd = Math.abs(playerVel.y);
-            soundsRef.current.playSplash(Math.max(0.45, Math.min(1.6, impactSpd / 10 + 0.35)));
-            entities.spawnParticleBurst(playerPos.x, playerPos.y + 0.7, playerPos.z, '#7dd3fc', 12);
+            const splashInten = Math.max(0.45, Math.min(1.6, impactSpd / 10 + 0.35));
+            soundsRef.current.playSplash(splashInten);
+            waterParticles.spawnSplash(world, playerPos.x, playerPos.y + 0.7, playerPos.z, splashInten, false);
           } else if (sc.wasInWater && !moveRes.inWater && playerVel.y > 1.5) {
             soundsRef.current.playSplash(0.42);
+            waterParticles.spawnSplash(world, playerPos.x, playerPos.y + 0.4, playerPos.z, 0.52, true);
           }
 
           if (moveRes.inWater) {
@@ -2176,12 +2214,14 @@ export default function App() {
               if (sc.bubbleTimer >= 0.72) {
                 sc.bubbleTimer = 0;
                 soundsRef.current.playUnderwaterBubble();
-                entities.spawnParticleBurst(
-                  playerPos.x + (Math.random() - 0.5) * 0.4,
+                waterParticles.spawnBubbles(
+                  world,
+                  playerPos.x,
                   playerPos.y + 1.35,
-                  playerPos.z + (Math.random() - 0.5) * 0.4,
-                  '#93c5fd',
-                  2
+                  playerPos.z,
+                  3,
+                  moveRes.waterFlowX,
+                  moveRes.waterFlowZ
                 );
               }
             } else {
@@ -2335,6 +2375,9 @@ export default function App() {
           if (sc.stepDistAccum >= stepLen) {
             sc.stepDistAccum = 0;
             soundsRef.current.playFootstep(moveRes.groundMaterial, isSprinting, isSneaking);
+            if (moveRes.inWater) {
+              waterParticles.spawnWake(world, playerPos.x, playerPos.y + 0.08, playerPos.z, horizSpdNow);
+            }
           }
           if (isSprinting && moveRes.isGrounded && !moveRes.inWater) {
             sc.sprintDustTimer += dt;
@@ -2514,10 +2557,27 @@ export default function App() {
             hasHelmet: s.playerStats.armor >= 10,
           });
         }
-        remotePlayersRef.current.forEach((remoteModel) => {
+        remotePlayersRef.current.forEach((remoteModel, sid) => {
           remoteModel.interpolateRemote(dt, time);
+          waterParticles.trackRemotePlayer(
+            world,
+            sid,
+            remoteModel.currentPos.x,
+            remoteModel.currentPos.y,
+            remoteModel.currentPos.z,
+            camera.position
+          );
         });
       }
+
+      waterParticles.update(
+        dt,
+        world,
+        playerPos,
+        sc.wasHeadInWater,
+        sky.sunDir,
+        s.gameSettings.weather
+      );
 
       // Throttled HUD updates (6Hz) + change-checks so standing still causes zero React re-renders
       if (time - engine.lastUiUpdate > 160) {
@@ -3058,6 +3118,9 @@ export default function App() {
     }
     soundsRef.current.playDig(def?.soundType || 'stone');
     engine.entities.spawnParticleBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, '#a8a29e', 6);
+    if (engine.waterParticles.isAdjacentToWater(engine.world, hit.x, hit.y, hit.z)) {
+      engine.waterParticles.spawnBlockInteraction(engine.world, hit.x, hit.y, hit.z, 'break');
+    }
 
     // Trigger gravity fall on Sand/Gravel column directly above mined block
     for (let fy = hit.y + 1; fy < hit.y + 16; fy++) {
@@ -3746,6 +3809,9 @@ export default function App() {
         }
         engine.hand.swing();
         soundsRef.current.playBucketFill(isLava);
+        if (!isLava) {
+          engine.waterParticles.spawnBlockInteraction(engine.world, liqHit.x, liqHit.y, liqHit.z, 'scoop');
+        }
         const filledId: ItemId = isLava ? 'lava_bucket' : 'water_bucket';
         updateInventorySync((prev) => {
           const next = [...prev];
@@ -3782,6 +3848,9 @@ export default function App() {
         }
         engine.hand.swing();
         soundsRef.current.playBucketEmpty(isLava);
+        if (!isLava) {
+          engine.waterParticles.spawnBlockInteraction(engine.world, placeX, placeY, placeZ, 'pour');
+        }
         if (gameMode !== 'creative') {
           updateInventorySync((prev) => {
             const next = [...prev];
@@ -4057,6 +4126,9 @@ export default function App() {
         engine.hand.swing();
         const placedDef = BLOCK_DEFS[blockType];
         soundsRef.current.playBlockPlace(placedDef?.soundType || 'wood');
+        if (engine.waterParticles.isAdjacentToWater(engine.world, placeX, placeY, placeZ)) {
+          engine.waterParticles.spawnBlockInteraction(engine.world, placeX, placeY, placeZ, 'place');
+        }
         if (blockType === BlockType.SAND || blockType === BlockType.GRAVEL) {
           engine.entities.spawnFallingBlock(engine.world, placeX, placeY, placeZ, blockType);
         }
@@ -4109,7 +4181,7 @@ export default function App() {
 
   // Multi-touch screen swipe for smooth camera look on phones/tablets
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (gameState !== 'playing' || activeModal !== 'none') return;
+    if (gameState !== 'playing' || activeModal !== 'none' || isChatOpen || isPlayersOpen || isSleeping) return;
     const canvas = mountRef.current?.querySelector('canvas');
     if (e.target !== canvas && e.target !== mountRef.current) return;
     if (lookTouchRef.current.id !== null) return;
@@ -4273,15 +4345,46 @@ export default function App() {
             model.dispose();
             remotePlayersRef.current.delete(sessionId);
           }
+          engineRef.current?.waterParticles.pruneRemotePlayer(sessionId);
         },
         onRoleUpdate: (role, mode, fly) => {
           setPlayerRole(role);
           setGameMode(mode);
           setIsFlying(fly);
+          if (role === 'admin') {
+            networkClientRef.current?.sendAdminListWardens();
+          } else {
+            setAdminWardens([]);
+          }
+        },
+        onAdminWardensSync: (wardens) => {
+          setAdminWardens(wardens);
         },
         onNotice: (msg) => showToast(msg),
         onBlockBatch: (changes) => {
-          engineRef.current?.world.applyNetworkBlocks(changes, true);
+          const eng = engineRef.current;
+          if (!eng) return;
+          eng.world.applyNetworkBlocks(changes, true);
+          let waterFxCount = 0;
+          for (let i = 0; i < changes.length && waterFxCount < 3; i++) {
+            const c = changes[i];
+            if (c.type === BlockType.WATER || eng.waterParticles.isAdjacentToWater(eng.world, c.x, c.y, c.z)) {
+              const dSq =
+                (c.x - eng.playerPos.x) ** 2 +
+                (c.y - eng.playerPos.y) ** 2 +
+                (c.z - eng.playerPos.z) ** 2;
+              if (dSq <= 256) {
+                eng.waterParticles.spawnBlockInteraction(
+                  eng.world,
+                  c.x,
+                  c.y,
+                  c.z,
+                  c.type === BlockType.WATER ? 'pour' : c.type === BlockType.AIR ? 'break' : 'place'
+                );
+                waterFxCount++;
+              }
+            }
+          }
         },
         onBlockRollback: (rollbacks, reason) => {
           if (rollbacks.length > 0) {
@@ -4788,6 +4891,11 @@ export default function App() {
           setPlayerRole(welcome.role);
           setGameMode(welcome.gameMode);
           setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+          if (welcome.role === 'admin') {
+            client.sendAdminListWardens();
+          } else {
+            setAdminWardens([]);
+          }
           setPvpKills(welcome.kills ?? 0);
           setPvpDeaths(welcome.deaths ?? 0);
           if (welcome.weather) {
@@ -4922,7 +5030,10 @@ export default function App() {
       setPlayerRole(welcome.role);
       setGameMode(welcome.gameMode);
       setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
-      if (welcome.role !== 'admin') {
+      if (welcome.role === 'admin') {
+        client.sendAdminListWardens();
+      } else {
+        setAdminWardens([]);
         setBuildConfig((prev) => ({
           ...prev,
           brushMode: 'single',
@@ -5236,6 +5347,7 @@ export default function App() {
     engine.world.setSeed(seed);
     engine.world.resetFluidSimulation();
     engine.world.clearWorldData();
+    engine.waterParticles.clear();
     engine.world.setUnderwaterCulling(false);
     engine.world.generateInitialWorld(0, 0, gameSettings.renderDistance);
 
@@ -5373,7 +5485,7 @@ export default function App() {
 
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-black select-none font-mono touch-none"
+      className="relative w-full h-screen h-dvh overflow-hidden bg-black select-none font-mono touch-none"
       onMouseDown={handleMouseDown}
       onWheel={handleWheel}
       onMouseMove={handleMouseMove}
@@ -5555,6 +5667,21 @@ export default function App() {
             onSetVirtualKey={handleTouchVirtualKey}
             onMineAction={() => handleMineRef.current()}
             onPlaceAction={() => handleInteractRef.current()}
+          />
+
+          <WardenTrackerPanel
+            visible={
+              sessionMode === 'multiplayer' &&
+              playerRole === 'admin' &&
+              activeModal === 'none' &&
+              !isChatOpen &&
+              !isPlayersOpen
+            }
+            wardens={adminWardens}
+            playerCoords={playerCoords}
+            onRefresh={() => networkClientRef.current?.sendAdminListWardens()}
+            onRemoveWarden={(mobId) => networkClientRef.current?.sendAdminRemoveMob(mobId)}
+            onCopyNotice={(msg) => showToast(msg)}
           />
 
           {showF3 && (
@@ -5994,9 +6121,9 @@ export default function App() {
 
       {/* Sleeping Bed Overlay */}
       {gameState === 'playing' && isSleeping && (
-        <div className="fixed inset-0 z-40 bg-indigo-950/55 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-white pointer-events-auto">
-          <div className="bg-stone-950/90 border border-indigo-400/50 rounded-lg px-6 py-5 max-w-sm w-full text-center shadow-2xl space-y-3">
-            <h2 className="text-lg font-bold tracking-wider uppercase text-indigo-200">
+        <div className="fixed inset-0 z-40 bg-indigo-950/55 backdrop-blur-[2px] flex flex-col items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] text-white pointer-events-auto overflow-y-auto">
+          <div className="bg-stone-950/90 border border-indigo-400/50 rounded-lg px-4 py-4 sm:px-6 sm:py-5 max-w-sm w-full max-h-[92dvh] overflow-y-auto text-center shadow-2xl space-y-2.5 sm:space-y-3 my-auto">
+            <h2 className="text-base sm:text-lg font-bold tracking-wider uppercase text-indigo-200">
               Sleeping in Bed
             </h2>
             {sessionMode === 'multiplayer' && sleepVoteState ? (
@@ -6029,9 +6156,9 @@ export default function App() {
 
       {/* Death Screen */}
       {gameState === 'dead' && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-md p-4 text-white text-center">
-          <div className="max-w-md w-full bg-stone-900 border-4 border-red-600 rounded-lg p-6 shadow-2xl">
-            <h1 className="text-4xl font-extrabold text-red-500 mb-2 tracking-widest">YOU DIED!</h1>
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-md p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] text-white text-center overflow-y-auto">
+          <div className="max-w-md w-full max-h-[92dvh] overflow-y-auto bg-stone-900 border-4 border-red-600 rounded-lg p-4 sm:p-6 shadow-2xl my-auto">
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-red-500 mb-2 tracking-widest">YOU DIED!</h1>
             {sessionMode === 'multiplayer' && pvpDeathInfo ? (
               <div className="mb-5 space-y-1">
                 <p className="text-sm text-rose-200 font-semibold">

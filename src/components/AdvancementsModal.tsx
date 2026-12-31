@@ -26,19 +26,19 @@ export const AdvancementsModal: React.FC<AdvancementsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto select-none p-4"
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center pointer-events-auto select-none pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-[580px] max-w-full bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col max-h-[85vh] overflow-hidden"
+        className="w-[580px] max-w-full bg-stone-900 border-2 border-stone-700 rounded-lg shadow-2xl text-stone-100 flex flex-col max-h-[88dvh] sm:max-h-[85vh] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center px-4 py-3 bg-stone-950 border-b border-stone-800">
-          <div className="flex items-center gap-2.5">
-            <Trophy className="w-5 h-5 text-amber-400" />
-            <div>
-              <h2 className="font-bold text-sm uppercase tracking-wider text-white">Advancements</h2>
-              <p className="text-[11px] text-stone-400 font-mono">
+        <div className="flex justify-between items-center gap-2 px-3 py-2.5 sm:px-4 sm:py-3 bg-stone-950 border-b border-stone-800 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-bold text-xs sm:text-sm uppercase tracking-wider text-white">Advancements</h2>
+              <p className="text-[10px] sm:text-[11px] text-stone-400 font-mono">
                 Unlocked: {unlockedCount} / {advancements.length} ({progressPercent}%)
               </p>
             </div>
@@ -48,13 +48,14 @@ export const AdvancementsModal: React.FC<AdvancementsModalProps> = ({
               sounds.playPop();
               onClose();
             }}
-            className="p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer"
+            className="p-2 sm:p-1 hover:bg-stone-800 rounded text-stone-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Close advancements"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-4 flex-1 overflow-y-auto space-y-3">
+        <div className="p-3 sm:p-4 flex-1 overflow-y-auto space-y-2.5 sm:space-y-3 min-h-0">
           <div className="w-full bg-stone-950 h-2.5 rounded overflow-hidden border border-stone-800">
             <div
               className="h-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-all duration-300"
@@ -80,7 +81,7 @@ export const AdvancementsModal: React.FC<AdvancementsModalProps> = ({
                   {adv.icon}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                     <h3 className="font-bold text-xs text-white flex items-center gap-1.5">
                       {adv.title}
                       {adv.unlocked && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}

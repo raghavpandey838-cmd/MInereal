@@ -164,7 +164,7 @@ export class EntityManager {
   public onDragonDefeated?: () => void;
   public onBossDefeated?: (type: MobType, x: number, y: number, z: number) => void;
   public onExplosion?: (x: number, y: number, z: number) => void;
-  public onSplash?: (x: number, y: number, z: number, intensity: number) => void;
+  public onSplash?: (x: number, y: number, z: number, intensity: number, isExit?: boolean) => void;
   public onMobSound?: (type: MobEntity['type']) => void;
   public onSonicBoom?: () => void;
   public onFireballShoot?: () => void;
@@ -1401,14 +1401,15 @@ export class EntityManager {
 
       if (res.inWater) {
         if (!entry.wasInWater) {
-          this.spawnParticleBurst(this.scratchPos.x, this.scratchPos.y + 0.6, this.scratchPos.z, '#7dd3fc', 8);
-          if (dist < 18 && this.onSplash) this.onSplash(this.scratchPos.x, this.scratchPos.y, this.scratchPos.z, 0.65);
+          if (dist < 28 && this.onSplash) this.onSplash(this.scratchPos.x, this.scratchPos.y + 0.5, this.scratchPos.z, 0.72, false);
         }
         this.scratchVel.x = this.scratchVel.x * Math.exp(-2.8 * dt) + res.waterFlowX * 2.0 * dt;
         this.scratchVel.z = this.scratchVel.z * Math.exp(-2.8 * dt) + res.waterFlowZ * 2.0 * dt;
         const buoy = PhysicsEngine.GRAVITY * 1.25 * res.waterSubmersion;
         this.scratchVel.y = (this.scratchVel.y + buoy * dt) * Math.exp(-3.5 * dt);
         if (res.hitWall) this.scratchVel.y = Math.max(this.scratchVel.y, 4.5);
+      } else if (entry.wasInWater && this.scratchVel.y > 0.8) {
+        if (dist < 28 && this.onSplash) this.onSplash(this.scratchPos.x, this.scratchPos.y + 0.4, this.scratchPos.z, 0.48, true);
       }
       entry.wasInWater = res.inWater;
 
