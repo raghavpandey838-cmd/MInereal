@@ -192,7 +192,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* LEFT CLUSTER: Navigation Joystick + Sprint / Sneak */}
-      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+6.85rem)] left-[calc(env(safe-area-inset-left)+0.5rem)] sm:bottom-24 sm:left-5 [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+3.75rem)] flex flex-col items-start gap-1 sm:gap-2 pointer-events-none">
+      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+10.5rem)] [@media(max-width:639px)_and_(min-height:740px)]:bottom-[calc(env(safe-area-inset-bottom)+12.5rem)] left-[calc(env(safe-area-inset-left)+0.5rem)] sm:bottom-24 sm:left-5 [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+7.75rem)] [@media(max-height:480px)]:left-[max(1.25rem,calc(env(safe-area-inset-left)+0.5rem))] flex flex-col items-start gap-1 sm:gap-2 pointer-events-none">
         {/* Sprint & Sneak/Dive Row */}
         <div className="flex gap-1 sm:gap-2 pointer-events-auto">
           <button
@@ -284,7 +284,7 @@ export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
       </div>
 
       {/* RIGHT CLUSTER: Dash, Mine, Place, Jump (Walking) / Fly Up & Fly Down (Flying) */}
-      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+6.85rem)] right-[calc(env(safe-area-inset-right)+0.5rem)] sm:bottom-24 sm:right-5 [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+3.75rem)] flex flex-col items-end gap-1 sm:gap-2 pointer-events-none">
+      <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+10.5rem)] [@media(max-width:639px)_and_(min-height:740px)]:bottom-[calc(env(safe-area-inset-bottom)+12.5rem)] right-[calc(env(safe-area-inset-right)+0.5rem)] sm:bottom-24 sm:right-5 [@media(max-height:480px)]:bottom-[calc(env(safe-area-inset-bottom)+7.75rem)] [@media(max-height:480px)]:right-[max(1.25rem,calc(env(safe-area-inset-right)+0.5rem))] flex flex-col items-end gap-1 sm:gap-2 pointer-events-none">
         {onDashAction && (
           <button
             type="button"
