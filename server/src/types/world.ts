@@ -401,11 +401,45 @@ export interface MovePayload {
   hasHelmet?: boolean;
 }
 
+export type WaterKind = 'natural' | 'static' | 'bucket';
+
+export const WATER_BUCKET_MAX_BLOCKS = 49;
+
+export interface WaterCellMeta {
+  kind: WaterKind;
+  sourceId?: string;
+  ox?: number;
+  oy?: number;
+  oz?: number;
+  remaining?: number;
+}
+
+export interface GlobalSpawnPoint {
+  x: number;
+  y: number;
+  z: number;
+  version: number;
+}
+
+export const DEFAULT_GLOBAL_SPAWN: GlobalSpawnPoint = {
+  x: 1168,
+  y: 33,
+  z: 304,
+  version: 2,
+};
+
+export interface WardenPresencePayload {
+  count: number;
+  active: boolean;
+}
+
 export interface BlockUpdatePayload {
   x: number;
   y: number;
   z: number;
   type: BlockType;
+  waterSource?: 'bucket' | 'static';
+  slotIndex?: number;
 }
 
 export interface BlockBatchPayload {

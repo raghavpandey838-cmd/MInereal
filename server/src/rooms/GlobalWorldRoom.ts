@@ -436,19 +436,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         ? this.antiGrief.sanitizeRoleMode(role, existing.gameMode)
         : SERVER_CONFIG.defaultGameMode;
 
-    const wasSavedDead = existing ? existing.health <= 0 : false;
-    let rawSpawnX = existing && !wasSavedDead ? existing.x : SERVER_CONFIG.spawnPoint.x;
-    let rawSpawnY = existing && !wasSavedDead ? existing.y : SERVER_CONFIG.spawnPoint.y;
-    let rawSpawnZ = existing && !wasSavedDead ? existing.z : SERVER_CONFIG.spawnPoint.z;
-    if (wasSavedDead) {
-      const resolvedSpawn = this.resolveSafeRespawnPoint(resolvedAuth.playerKey, client);
-      rawSpawnX = resolvedSpawn.x;
-      rawSpawnY = resolvedSpawn.y;
-      rawSpawnZ = resolvedSpawn.z;
-    }
+    // Initial global-world join ALWAYS spawns both new and returning players at the single authoritative global spawn point.
+    const globalSpawn = this.worldStore.getGlobalSpawn();
+    const rawSpawnX = globalSpawn.x;
+    const rawSpawnY = globalSpawn.y;
+    const rawSpawnZ = globalSpawn.z;
     const safeSpawnY = this.terrain.findSafeSurfaceY(rawSpawnX, rawSpawnZ, rawSpawnY, (bx, by, bz) =>
       this.worldStore.getModifiedBlock(bx, by, bz)
     );
+    const wasSavedDead = existing ? existing.health <= 0 : false;
 
     const player = new PlayerSchema();
     player.sessionId = client.sessionId;
@@ -460,8 +456,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     player.x = rawSpawnX;
     player.y = safeSpawnY;
     player.z = rawSpawnZ;
-    player.yaw = existing && !wasSavedDead ? existing.yaw : 0;
-    player.pitch = existing && !wasSavedDead ? existing.pitch : 0;
+    player.yaw = 0;
+    player.pitch = 0;
     player.health = existing && !wasSavedDead ? existing.health : SERVER_CONFIG.pvp.maxHealth;
     player.hunger = existing && !wasSavedDead ? existing.hunger : 20;
     player.oxygen = existing && !wasSavedDead ? (existing.oxygen ?? 20) : 20;
@@ -508,6 +504,11 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.persistSinglePlayer(player, now);
 
     client.send('welcome', this.buildWelcomePayload(client, player, existing?.inventoryJson ?? null));
+    const currentWardens = this.simulation.getAllWardensForAdmin();
+    client.send('warden_presence', { count: currentWardens.length, active: currentWardens.length > 0 });
+    if (role === 'admin') {
+      client.send('admin_wardens', { wardens: currentWardens });
+    }
     this.broadcastSystemNotice(`${player.nickname} joined the global world.`, client);
   }
 
@@ -555,6 +556,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       respawnPoint: this.respawnPointsCache.get(player.playerKey) ?? null,
       sleepVote: this.computeSleepVoteState(),
       modifiedBlockCount: this.worldStore.getModifiedBlockCount(),
+      wardenCount: this.simulation.getAllWardensForAdmin().length,
       rules: {
         defaultGameMode: SERVER_CONFIG.defaultGameMode,
         creativeAndWorldEditAdminOnly: true,
@@ -615,14 +617,17 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
 
   private broadcastAdminWardens(): void {
     const wardens = this.simulation.getAllWardensForAdmin();
+    const presence = { count: wardens.length, active: wardens.length > 0 };
     for (const c of this.clients) {
       const p = this.state.players.get(c.sessionId);
-      if (p?.role === 'admin') {
-        try {
+      if (!p) continue;
+      try {
+        c.send('warden_presence', presence);
+        if (p.role === 'admin') {
           c.send('admin_wardens', { wardens });
-        } catch {
-          // Ignore closing client socket
         }
+      } catch {
+        // Ignore closing client socket
       }
     }
   }
@@ -654,6 +659,11 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (!player) return;
       const inventoryJson = this.inventoryCache.get(client.sessionId) ?? null;
       client.send('welcome', this.buildWelcomePayload(client, player, inventoryJson));
+      const currentWardens = this.simulation.getAllWardensForAdmin();
+      client.send('warden_presence', { count: currentWardens.length, active: currentWardens.length > 0 });
+      if (player.role === 'admin') {
+        client.send('admin_wardens', { wardens: currentWardens });
+      }
     });
 
     // Player movement & animation sync
@@ -750,7 +760,50 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
         }
       }
 
-      const rejected = this.commitAndBroadcastBlocks(client, player, result.accepted, 'build');
+      const isBucketPour = payload.type === BlockType.WATER && payload.waterSource === 'bucket';
+      let bucketExistingType: BlockType = BlockType.AIR;
+      if (isBucketPour) {
+        if (player.role !== 'admin' && payload.y <= 4 && this.isProtectedBedrock(payload.x, payload.y, payload.z)) {
+          client.send('block_reject', {
+            reason: 'Protected bedrock cannot be replaced.',
+            changes: [{ x: payload.x, y: payload.y, z: payload.z }],
+          });
+          return;
+        }
+        bucketExistingType = this.simulation.getBlock(payload.x, payload.y, payload.z);
+        if (player.gameMode !== 'creative') {
+          const bucketSlotIdx = this.resolveOwnedItemSlot(client.sessionId, 'water_bucket', payload.slotIndex, false);
+          if (bucketSlotIdx < 0) {
+            client.send('block_reject', {
+              reason: 'Water bucket not found in inventory.',
+              changes: [{ x: payload.x, y: payload.y, z: payload.z }],
+            });
+            return;
+          }
+          const inv = this.getOrInitInventoryArray(client.sessionId);
+          const slot = inv[bucketSlotIdx];
+          if (!slot || slot.id !== 'water_bucket' || slot.count <= 0) {
+            client.send('block_reject', {
+              reason: 'Water bucket not found in inventory.',
+              changes: [{ x: payload.x, y: payload.y, z: payload.z }],
+            });
+            return;
+          }
+          inv[bucketSlotIdx] = { id: 'bucket', count: 1 };
+          const invJson = JSON.stringify(inv);
+          this.inventoryCache.set(client.sessionId, invJson);
+          this.persistSinglePlayer(player, Date.now());
+          this.sendInventorySync(client, client.sessionId, invJson, 'water_bucket');
+        }
+      }
+
+      const rejected = this.commitAndBroadcastBlocks(
+        client,
+        player,
+        result.accepted,
+        'build',
+        isBucketPour ? { bucketAt: { x: payload.x, y: payload.y, z: payload.z, existingType: bucketExistingType } } : undefined
+      );
       if (rejected.length > 0) {
         client.send('block_reject', {
           reason: 'Protected bedrock cannot be broken.',
@@ -1413,9 +1466,6 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (!res.hit) return;
 
       this.emitMobHitAndBossDefeat(payload.mobId, damage, res, client.sessionId, player);
-      if (res.mobType === 'warden') {
-        this.broadcastAdminWardens();
-      }
     });
 
     // Server-authoritative Projectiles (Bow, Fire Staff, Ender Pearl)
@@ -3179,9 +3229,10 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       client?.send('error_notice', { message: 'Your home bed was missing or obstructed; respawning at world spawn.' });
     }
 
-    const sx = SERVER_CONFIG.spawnPoint.x;
-    const sz = SERVER_CONFIG.spawnPoint.z;
-    const sy = this.terrain.findSafeSurfaceY(sx, sz, SERVER_CONFIG.spawnPoint.y, (bx, by, bz) =>
+    const globalSpawn = this.worldStore.getGlobalSpawn();
+    const sx = globalSpawn.x;
+    const sz = globalSpawn.z;
+    const sy = this.terrain.findSafeSurfaceY(sx, sz, globalSpawn.y, (bx, by, bz) =>
       this.worldStore.getModifiedBlock(bx, by, bz)
     );
     return { x: sx, y: sy, z: sz };
@@ -3537,7 +3588,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     actor: Client,
     player: PlayerSchema,
     changes: BlockDelta[],
-    source: string
+    source: string,
+    waterOptions?: { bucketAt?: { x: number; y: number; z: number; existingType: BlockType } }
   ): { x: number; y: number; z: number }[] {
     const filtered: BlockDelta[] = [];
     const rejected: { x: number; y: number; z: number }[] = [];
@@ -3555,6 +3607,31 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const replacedCrops = this.collectReplacedCrops(filtered, source);
     const prepared = this.prepareDecorChangesAndCascades(filtered, player.playerKey, source, player);
     const finalChanges = prepared.finalChanges;
+
+    // Classify water edits before queuing fluid flow:
+    // - water_bucket pour => finite 49-block bucket source
+    // - normal BlockType.WATER placement => static single-block water (no spread)
+    // - non-water replacement/scoop => remove any stale water metadata at that coord
+    const waterUpserts: { x: number; y: number; z: number; meta: { kind: 'static' } }[] = [];
+    const waterDeletes: { x: number; y: number; z: number }[] = [];
+    for (const c of finalChanges) {
+      const isBucketTarget =
+        waterOptions?.bucketAt &&
+        c.x === waterOptions.bucketAt.x &&
+        c.y === waterOptions.bucketAt.y &&
+        c.z === waterOptions.bucketAt.z &&
+        c.type === BlockType.WATER;
+      if (isBucketTarget && waterOptions?.bucketAt) {
+        this.simulation.registerWaterBucketPlacement(c.x, c.y, c.z, waterOptions.bucketAt.existingType, 49);
+      } else if (c.type === BlockType.WATER && source !== 'fluid') {
+        waterUpserts.push({ x: c.x, y: c.y, z: c.z, meta: { kind: 'static' } });
+      } else if (c.type !== BlockType.WATER) {
+        waterDeletes.push({ x: c.x, y: c.y, z: c.z });
+      }
+    }
+    if (waterUpserts.length > 0 || waterDeletes.length > 0) {
+      this.worldStore.saveWaterMetaBatch(waterUpserts, waterDeletes);
+    }
 
     // Handle chest/furnace/cabinet/shelf destruction -> drop contents & notify viewers
     this.destroyContainersForAirChanges(finalChanges);
@@ -3590,6 +3667,17 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const replacedCrops = this.collectReplacedCrops(changes, source);
     const prepared = this.prepareDecorChangesAndCascades(changes, actorKey, source);
     const finalChanges = prepared.finalChanges;
+    if (source !== 'fluid') {
+      const staleDeletes: { x: number; y: number; z: number }[] = [];
+      for (const c of finalChanges) {
+        if (c.type !== BlockType.WATER && this.worldStore.getWaterMeta(c.x, c.y, c.z)) {
+          staleDeletes.push({ x: c.x, y: c.y, z: c.z });
+        }
+      }
+      if (staleDeletes.length > 0) {
+        this.worldStore.saveWaterMetaBatch([], staleDeletes);
+      }
+    }
     this.destroyContainersForAirChanges(finalChanges);
     const seq = ++this.nextBlockSeq;
     this.worldStore.saveBlockBatch(finalChanges, actorKey);
@@ -3618,7 +3706,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   ): void {
     const r = overrideRadius ?? SERVER_CONFIG.limits.tntBlastRadius;
     const changes: BlockDelta[] = [];
-    const distFromSpawn = Math.hypot(cx, cz);
+    const globalSpawn = this.worldStore.getGlobalSpawn();
+    const distFromSpawn = Math.hypot(cx - globalSpawn.x, cz - globalSpawn.z);
     const skipTerrainDestroy = respectSpawnSafeZone && distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius;
 
     if (!skipTerrainDestroy) {
@@ -3909,6 +3998,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       this.broadcastSystemNotice(
         `${killerName} defeated the ${String(res.mobType).replace('_', ' ').toUpperCase()}!`
       );
+    }
+    if (res.mobType === 'warden') {
+      this.broadcastAdminWardens();
     }
   }
 

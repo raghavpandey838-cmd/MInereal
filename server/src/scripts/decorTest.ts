@@ -15,6 +15,7 @@ import {
   type ContainerStateData,
   type DecorRecord,
   type DecorStateData,
+  DEFAULT_GLOBAL_SPAWN,
   type RespawnPointData,
   type SleepVoteState,
 } from '../types/world.js';
@@ -701,14 +702,17 @@ async function runMultiplayerAndPersistenceTests(): Promise<void> {
     // Break bed #2 foot -> clears bed #2 head too
     adminRoom.send('block_update', { x: bx + 4, y: by + 1, z: bz + 3, type: BlockType.AIR });
     await waitForCondition(() => bobBlocks.get(`${bx + 4},${by + 1},${bz + 2}`) === BlockType.AIR, 2000, 'Breaking bed foot clears bed head too');
-    // Wait out respawn spawn protection (5s) then kill Alice again -> safe fallback to world spawn (around 0, y, 0), NOT invalid bed #2
+    // Wait out respawn spawn protection (5s) then kill Alice again -> safe fallback to global world spawn, NOT invalid bed #2
     await delay(5150);
     roomA.send('pve_health', { kind: 'damage', amount: 20, cause: 'Void' });
     await waitForCondition(() => roomA.state.players.get(roomA.sessionId)?.isDead === true, 2000, 'Alice dies again');
     roomA.send('pvp_respawn');
     await waitForCondition(() => roomA.state.players.get(roomA.sessionId)?.isDead === false, 2000, 'Alice respawns safely');
     assert.ok(
-      Math.hypot(roomA.state.players.get(roomA.sessionId)?.x ?? 999, roomA.state.players.get(roomA.sessionId)?.z ?? 999) < 16,
+      Math.hypot(
+        (roomA.state.players.get(roomA.sessionId)?.x ?? 99999) - DEFAULT_GLOBAL_SPAWN.x,
+        (roomA.state.players.get(roomA.sessionId)?.z ?? 99999) - DEFAULT_GLOBAL_SPAWN.z
+      ) < 16,
       'Missing bed must fall back safely to world spawn'
     );
     // Point Alice respawn back to intact bed #1 for server-restart persistence check

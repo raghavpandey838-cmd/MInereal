@@ -4,7 +4,7 @@
  */
 
 import * as THREE from 'three';
-import { BlockType, DecorRecord, DecorStateData } from './types';
+import { BlockType, DecorRecord, DecorStateData, WATER_BUCKET_MAX_BLOCKS, WaterKind } from './types';
 import { Chunk } from './chunk';
 import { SimplexNoise } from './noise';
 import { DEFAULT_WORLD_SEED, WorldGenerator } from './worldGen';
@@ -76,6 +76,8 @@ export class VoxelWorld {
   private fluidQueuedKeys: Set<number> = new Set();
   private fluidAccum = 0;
   private fluidTickCount = 0;
+  private waterMeta = new Map<string, { kind: WaterKind; sourceId?: string; ox?: number; oy?: number; oz?: number; remaining?: number }>();
+  private waterSourceCounter = 1;
   private activeFarmland: Map<string, { x: number; y: number; z: number; drySeconds: number }> = new Map();
   private activeCrops: Map<string, { x: number; y: number; z: number; growthAccum: number }> = new Map();
   private farmAccum = 0;
@@ -483,12 +485,53 @@ export class VoxelWorld {
     }
   }
 
-  public setBlock(x: number, y: number, z: number, type: BlockType) {
+  private canWaterCellSpread(x: number, y: number, z: number): boolean {
+    const meta = this.waterMeta.get(`${x},${y},${z}`);
+    if (!meta || meta.kind === 'natural') return true;
+    if (meta.kind === 'static') return false;
+    const ox = meta.ox ?? x;
+    const oy = meta.oy ?? y;
+    const oz = meta.oz ?? z;
+    const origin = this.waterMeta.get(`${ox},${oy},${oz}`);
+    if (!origin || origin.kind !== 'bucket' || origin.sourceId !== meta.sourceId) return false;
+    return (origin.remaining ?? 0) > 0;
+  }
+
+  public setBlock(
+    x: number,
+    y: number,
+    z: number,
+    type: BlockType,
+    options?: { waterKind?: WaterKind }
+  ) {
     if (y < 0 || y >= CHUNK_HEIGHT) return;
+    const existing = this.getBlock(x, y, z);
     this.writeBlockOnly(x, y, z, type);
 
-    if (type === BlockType.WATER || type === BlockType.LAVA) {
-      this.enqueueFluidCell(x, y, z, type, 0);
+    const k = `${x},${y},${z}`;
+    if (type === BlockType.WATER) {
+      // Normal water block placement defaults to 'static' (1 block, no spread).
+      // Water bucket passes waterKind: 'bucket' (49-block finite spread).
+      // Natural terrain water is untagged (infinite spread).
+      const waterKind: WaterKind = options?.waterKind ?? 'static';
+      if (waterKind === 'static') {
+        this.waterMeta.set(k, { kind: 'static' });
+      } else if (waterKind === 'bucket') {
+        const sourceId = `wb_local_${this.waterSourceCounter++}`;
+        const remaining = Math.max(0, existing === BlockType.WATER ? WATER_BUCKET_MAX_BLOCKS : WATER_BUCKET_MAX_BLOCKS - 1);
+        this.waterMeta.set(k, { kind: 'bucket', sourceId, ox: x, oy: y, oz: z, remaining });
+        if (remaining > 0) {
+          this.enqueueFluidCell(x, y, z, type, 0);
+        }
+      } else {
+        this.waterMeta.delete(k);
+        this.enqueueFluidCell(x, y, z, type, 0);
+      }
+    } else {
+      this.waterMeta.delete(k);
+      if (type === BlockType.LAVA) {
+        this.enqueueFluidCell(x, y, z, type, 0);
+      }
     }
 
     const dirs: readonly [number, number, number][] = [
@@ -504,7 +547,7 @@ export class VoxelWorld {
       const ny = y + dirs[i][1];
       const nz = z + dirs[i][2];
       const nb = this.getBlock(nx, ny, nz);
-      if (nb === BlockType.WATER || nb === BlockType.LAVA) {
+      if (nb === BlockType.LAVA || (nb === BlockType.WATER && this.canWaterCellSpread(nx, ny, nz))) {
         this.enqueueFluidCell(nx, ny, nz, nb, 0);
       }
     }
@@ -585,13 +628,54 @@ export class VoxelWorld {
         continue;
       }
 
+      const waterMeta = cell.type === BlockType.WATER ? this.waterMeta.get(`${cell.x},${cell.y},${cell.z}`) : undefined;
+      if (cell.type === BlockType.WATER) {
+        if (waterMeta?.kind === 'static') continue;
+        if (waterMeta?.kind === 'bucket') {
+          const origin = this.waterMeta.get(`${waterMeta.ox ?? cell.x},${waterMeta.oy ?? cell.y},${waterMeta.oz ?? cell.z}`);
+          if (!origin || origin.kind !== 'bucket' || origin.sourceId !== waterMeta.sourceId || (origin.remaining ?? 0) <= 0) {
+            continue;
+          }
+        }
+      }
+
+      const spreadWaterCell = (nx: number, ny: number, nz: number, oldBlock: BlockType, nextSpread: number): boolean => {
+        if (waterMeta?.kind === 'bucket') {
+          const ox = waterMeta.ox ?? cell.x;
+          const oy = waterMeta.oy ?? cell.y;
+          const oz = waterMeta.oz ?? cell.z;
+          const origin = this.waterMeta.get(`${ox},${oy},${oz}`);
+          if (!origin || origin.kind !== 'bucket' || origin.sourceId !== waterMeta.sourceId || (origin.remaining ?? 0) <= 0) {
+            return false;
+          }
+          origin.remaining = Math.max(0, (origin.remaining ?? 0) - 1);
+          this.writeBlockOnly(nx, ny, nz, BlockType.WATER);
+          this.waterMeta.set(`${nx},${ny},${nz}`, { kind: 'bucket', sourceId: origin.sourceId, ox, oy, oz });
+          fluidChanges.push({ x: nx, y: ny, z: nz, type: BlockType.WATER, oldType: oldBlock });
+          if (origin.remaining > 0) {
+            this.enqueueFluidCell(nx, ny, nz, BlockType.WATER, nextSpread);
+          }
+          return true;
+        }
+        this.writeBlockOnly(nx, ny, nz, BlockType.WATER);
+        fluidChanges.push({ x: nx, y: ny, z: nz, type: BlockType.WATER, oldType: oldBlock });
+        this.enqueueFluidCell(nx, ny, nz, BlockType.WATER, nextSpread);
+        return true;
+      };
+
       if (cell.y > 1) {
         const belowBlock = this.getBlock(cell.x, cell.y - 1, cell.z);
         if (belowBlock === BlockType.AIR || (cell.type === BlockType.WATER && isCropBlock(belowBlock))) {
-          this.writeBlockOnly(cell.x, cell.y - 1, cell.z, cell.type);
-          fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: cell.type, oldType: belowBlock });
-          this.enqueueFluidCell(cell.x, cell.y - 1, cell.z, cell.type, 0);
-          anyChanged = true;
+          if (cell.type === BlockType.WATER) {
+            if (spreadWaterCell(cell.x, cell.y - 1, cell.z, belowBlock, 0)) {
+              anyChanged = true;
+            }
+          } else {
+            this.writeBlockOnly(cell.x, cell.y - 1, cell.z, cell.type);
+            fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: cell.type, oldType: belowBlock });
+            this.enqueueFluidCell(cell.x, cell.y - 1, cell.z, cell.type, 0);
+            anyChanged = true;
+          }
           continue;
         } else if (cell.type === BlockType.WATER && belowBlock === BlockType.LAVA) {
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
@@ -599,6 +683,7 @@ export class VoxelWorld {
           onLiquidReaction?.(cell.x, cell.y - 1, cell.z, BlockType.OBSIDIAN);
           anyChanged = true;
         } else if (cell.type === BlockType.LAVA && belowBlock === BlockType.WATER) {
+          this.waterMeta.delete(`${cell.x},${cell.y - 1},${cell.z}`);
           this.writeBlockOnly(cell.x, cell.y - 1, cell.z, BlockType.STONE);
           fluidChanges.push({ x: cell.x, y: cell.y - 1, z: cell.z, type: BlockType.STONE, oldType: belowBlock });
           onLiquidReaction?.(cell.x, cell.y - 1, cell.z, BlockType.STONE);
@@ -606,21 +691,37 @@ export class VoxelWorld {
         }
       }
 
-      const maxSpread = cell.type === BlockType.LAVA ? 3 : cell.y <= SEA_LEVEL ? 12 : 7;
+      const maxSpread =
+        cell.type === BlockType.LAVA
+          ? 3
+          : waterMeta?.kind === 'bucket'
+          ? WATER_BUCKET_MAX_BLOCKS
+          : cell.y <= SEA_LEVEL
+          ? 12
+          : 7;
       if (cell.spread < maxSpread) {
         for (let d = 0; d < 4; d++) {
           const nx = cell.x + horizDirs[d][0];
           const nz = cell.z + horizDirs[d][1];
           const nb = this.getBlock(nx, cell.y, nz);
           if (nb === BlockType.AIR || (cell.type === BlockType.WATER && isCropBlock(nb))) {
-            this.writeBlockOnly(nx, cell.y, nz, cell.type);
-            fluidChanges.push({ x: nx, y: cell.y, z: nz, type: cell.type, oldType: nb });
-            this.enqueueFluidCell(nx, cell.y, nz, cell.type, cell.spread + 1);
-            anyChanged = true;
+            if (cell.type === BlockType.WATER) {
+              if (spreadWaterCell(nx, cell.y, nz, nb, cell.spread + 1)) {
+                anyChanged = true;
+              }
+            } else {
+              this.writeBlockOnly(nx, cell.y, nz, cell.type);
+              fluidChanges.push({ x: nx, y: cell.y, z: nz, type: cell.type, oldType: nb });
+              this.enqueueFluidCell(nx, cell.y, nz, cell.type, cell.spread + 1);
+              anyChanged = true;
+            }
           } else if (
             (cell.type === BlockType.WATER && nb === BlockType.LAVA) ||
             (cell.type === BlockType.LAVA && nb === BlockType.WATER)
           ) {
+            if (nb === BlockType.WATER) {
+              this.waterMeta.delete(`${nx},${cell.y},${nz}`);
+            }
             this.writeBlockOnly(nx, cell.y, nz, BlockType.COBBLESTONE);
             fluidChanges.push({ x: nx, y: cell.y, z: nz, type: BlockType.COBBLESTONE, oldType: nb });
             onLiquidReaction?.(nx, cell.y, nz, BlockType.COBBLESTONE);

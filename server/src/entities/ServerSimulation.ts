@@ -13,6 +13,7 @@ import {
   type MobType,
   type PersistedMobRecord,
   type ProjectileKind,
+  type WaterCellMeta,
 } from '../types/world.js';
 import { SERVER_CONFIG } from '../config.js';
 import { GlobalWorldState, ItemDropSchema, MobSchema, PlayerSchema, ProjectileSchema } from '../schema/WorldState.js';
@@ -1074,15 +1075,63 @@ export class ServerSimulation {
     return { removed: true, mob: snapshot };
   }
 
+  public registerWaterBucketPlacement(x: number, y: number, z: number, existingType: BlockType, maxBlocks = 49): string {
+    const sourceId = this.nextId('wb');
+    const originAlreadyWater = existingType === BlockType.WATER;
+    const remaining = Math.max(0, originAlreadyWater ? maxBlocks : maxBlocks - 1);
+    this.worldStore.saveWaterMetaBatch([
+      {
+        x,
+        y,
+        z,
+        meta: {
+          kind: 'bucket',
+          sourceId,
+          ox: x,
+          oy: y,
+          oz: z,
+          remaining,
+        },
+      },
+    ]);
+    return sourceId;
+  }
+
+  public getWaterKind(x: number, y: number, z: number): 'natural' | 'static' | 'bucket' {
+    const meta = this.worldStore.getWaterMeta(x, y, z);
+    if (!meta) return 'natural';
+    return meta.kind;
+  }
+
+  public getBucketRemaining(x: number, y: number, z: number): number {
+    const meta = this.worldStore.getWaterMeta(x, y, z);
+    if (!meta || meta.kind !== 'bucket') return 0;
+    const ox = meta.ox ?? x;
+    const oy = meta.oy ?? y;
+    const oz = meta.oz ?? z;
+    const origin = this.worldStore.getWaterMeta(ox, oy, oz);
+    if (!origin || origin.kind !== 'bucket' || origin.sourceId !== meta.sourceId) return 0;
+    return Math.max(0, origin.remaining ?? 0);
+  }
+
+  private canWaterCellSpread(x: number, y: number, z: number): boolean {
+    const meta = this.worldStore.getWaterMeta(x, y, z);
+    if (!meta || meta.kind === 'natural') return true;
+    if (meta.kind === 'static') return false;
+    return this.getBucketRemaining(x, y, z) > 0;
+  }
+
   public queueFluidAndGravityAround(changes: BlockDelta[]): BlockDelta[] {
     const gravityDeltas: BlockDelta[] = [];
     const seenCols = new Set<string>();
 
     for (const c of changes) {
       if (c.type === BlockType.WATER || c.type === BlockType.LAVA) {
-        this.enqueueFluid(c.x, c.y, c.z, c.type, 0);
+        if (c.type === BlockType.LAVA || this.canWaterCellSpread(c.x, c.y, c.z)) {
+          this.enqueueFluid(c.x, c.y, c.z, c.type, 0);
+        }
       } else {
-        // Wake neighbor fluids when a block changes
+        // Wake neighbor fluids when a block changes (skip static water & exhausted bucket water)
         const neighbors = [
           [c.x + 1, c.y, c.z],
           [c.x - 1, c.y, c.z],
@@ -1093,7 +1142,7 @@ export class ServerSimulation {
         ];
         for (const [nx, ny, nz] of neighbors) {
           const nb = this.getBlock(nx, ny, nz);
-          if (nb === BlockType.WATER || nb === BlockType.LAVA) {
+          if (nb === BlockType.LAVA || (nb === BlockType.WATER && this.canWaterCellSpread(nx, ny, nz))) {
             this.enqueueFluid(nx, ny, nz, nb, 0);
           }
         }
@@ -1132,7 +1181,7 @@ export class ServerSimulation {
   private enqueueFluid(x: number, y: number, z: number, type: BlockType.WATER | BlockType.LAVA, spread: number): void {
     if (y <= 1 || y >= CHUNK_HEIGHT - 1) return;
     const key = `${x},${y},${z},${type}`;
-    if (this.fluidQueuedKeys.has(key) || this.fluidQueue.length > 600) return;
+    if (this.fluidQueuedKeys.has(key) || this.fluidQueue.length > 1200) return;
     this.fluidQueuedKeys.add(key);
     this.fluidQueue.push({ x, y, z, type, spread });
   }
@@ -1141,6 +1190,8 @@ export class ServerSimulation {
     if (this.fluidQueue.length === 0) return [];
     this.fluidTick++;
     const batch: BlockDelta[] = [];
+    const waterMetaUpserts: { x: number; y: number; z: number; meta: WaterCellMeta }[] = [];
+    const dirtyOrigins = new Map<string, { x: number; y: number; z: number; meta: WaterCellMeta }>();
     const deferredLava: { x: number; y: number; z: number; type: BlockType.WATER | BlockType.LAVA; spread: number }[] = [];
     const touchedCoords = new Set<string>();
     const maxOps = 18;
@@ -1150,9 +1201,75 @@ export class ServerSimulation {
 
     const pushFluidDelta = (x: number, y: number, z: number, type: BlockType) => {
       const ck = `${x},${y},${z}`;
-      if (touchedCoords.has(ck)) return;
+      if (touchedCoords.has(ck)) return false;
       touchedCoords.add(ck);
       batch.push({ x, y, z, type });
+      return true;
+    };
+
+    const resolveBucketOrigin = (
+      x: number,
+      y: number,
+      z: number,
+      cellMeta: WaterCellMeta
+    ): { ox: number; oy: number; oz: number; origin: WaterCellMeta } | null => {
+      if (cellMeta.kind !== 'bucket' || !cellMeta.sourceId) return null;
+      const ox = cellMeta.ox ?? x;
+      const oy = cellMeta.oy ?? y;
+      const oz = cellMeta.oz ?? z;
+      const originKey = `${ox},${oy},${oz}`;
+      const origin = dirtyOrigins.get(originKey)?.meta ?? this.worldStore.getWaterMeta(ox, oy, oz);
+      if (!origin || origin.kind !== 'bucket' || origin.sourceId !== cellMeta.sourceId) return null;
+      return { ox, oy, oz, origin };
+    };
+
+    const trySpreadWaterCell = (
+      nx: number,
+      ny: number,
+      nz: number,
+      sourceMeta: WaterCellMeta | undefined,
+      sourceX: number,
+      sourceY: number,
+      sourceZ: number,
+      nextSpread: number
+    ): boolean => {
+      const ck = `${nx},${ny},${nz}`;
+      if (touchedCoords.has(ck)) return false;
+
+      if (sourceMeta?.kind === 'bucket') {
+        const resolved = resolveBucketOrigin(sourceX, sourceY, sourceZ, sourceMeta);
+        if (!resolved || (resolved.origin.remaining ?? 0) <= 0) return false;
+        if (!pushFluidDelta(nx, ny, nz, BlockType.WATER)) return false;
+        const nextRemaining = Math.max(0, (resolved.origin.remaining ?? 0) - 1);
+        const updatedOrigin: WaterCellMeta = { ...resolved.origin, remaining: nextRemaining };
+        dirtyOrigins.set(`${resolved.ox},${resolved.oy},${resolved.oz}`, {
+          x: resolved.ox,
+          y: resolved.oy,
+          z: resolved.oz,
+          meta: updatedOrigin,
+        });
+        waterMetaUpserts.push({
+          x: nx,
+          y: ny,
+          z: nz,
+          meta: {
+            kind: 'bucket',
+            sourceId: resolved.origin.sourceId,
+            ox: resolved.ox,
+            oy: resolved.oy,
+            oz: resolved.oz,
+          },
+        });
+        if (nextRemaining > 0) {
+          this.enqueueFluid(nx, ny, nz, BlockType.WATER, nextSpread);
+        }
+        return true;
+      }
+
+      // Natural water retains infinite spreading/replenishing with no budget cap
+      if (!pushFluidDelta(nx, ny, nz, BlockType.WATER)) return false;
+      this.enqueueFluid(nx, ny, nz, BlockType.WATER, nextSpread);
+      return true;
     };
 
     while (this.fluidQueue.length > 0 && ops < maxOps && inspected < initialLen) {
@@ -1168,10 +1285,24 @@ export class ServerSimulation {
       const cur = this.getBlock(head.x, head.y, head.z);
       if (cur !== head.type) continue;
 
+      const waterMeta =
+        head.type === BlockType.WATER ? this.worldStore.getWaterMeta(head.x, head.y, head.z) : undefined;
+      if (head.type === BlockType.WATER) {
+        if (waterMeta?.kind === 'static') continue;
+        if (waterMeta?.kind === 'bucket') {
+          const resolved = resolveBucketOrigin(head.x, head.y, head.z, waterMeta);
+          if (!resolved || (resolved.origin.remaining ?? 0) <= 0) continue;
+        }
+      }
+
       const below = this.getBlock(head.x, head.y - 1, head.z);
       if (head.y > 2 && (below === BlockType.AIR || (head.type === BlockType.WATER && isCropBlock(below)))) {
-        pushFluidDelta(head.x, head.y - 1, head.z, head.type);
-        this.enqueueFluid(head.x, head.y - 1, head.z, head.type, 0);
+        if (head.type === BlockType.WATER) {
+          trySpreadWaterCell(head.x, head.y - 1, head.z, waterMeta, head.x, head.y, head.z, 0);
+        } else {
+          pushFluidDelta(head.x, head.y - 1, head.z, head.type);
+          this.enqueueFluid(head.x, head.y - 1, head.z, head.type, 0);
+        }
         continue;
       }
       if (head.type === BlockType.WATER && below === BlockType.LAVA) {
@@ -1183,7 +1314,10 @@ export class ServerSimulation {
         continue;
       }
 
-      const maxSpread = head.type === BlockType.WATER ? 5 : 3;
+      // Bucket water can flow up to its full 49-block budget (including narrow channels);
+      // natural water keeps its normal spread radius with infinite replenishing.
+      const maxSpread =
+        head.type === BlockType.LAVA ? 3 : waterMeta?.kind === 'bucket' ? 49 : 5;
       if (head.spread >= maxSpread) continue;
 
       const dirs = [
@@ -1193,12 +1327,20 @@ export class ServerSimulation {
         [0, -1],
       ];
       for (const [dx, dz] of dirs) {
+        if (waterMeta?.kind === 'bucket') {
+          const resolved = resolveBucketOrigin(head.x, head.y, head.z, waterMeta);
+          if (!resolved || (resolved.origin.remaining ?? 0) <= 0) break;
+        }
         const nx = head.x + dx;
         const nz = head.z + dz;
         const nb = this.getBlock(nx, head.y, nz);
         if (nb === BlockType.AIR || (head.type === BlockType.WATER && isCropBlock(nb))) {
-          pushFluidDelta(nx, head.y, nz, head.type);
-          this.enqueueFluid(nx, head.y, nz, head.type, head.spread + 1);
+          if (head.type === BlockType.WATER) {
+            trySpreadWaterCell(nx, head.y, nz, waterMeta, head.x, head.y, head.z, head.spread + 1);
+          } else {
+            pushFluidDelta(nx, head.y, nz, head.type);
+            this.enqueueFluid(nx, head.y, nz, head.type, head.spread + 1);
+          }
         } else if (head.type === BlockType.WATER && nb === BlockType.LAVA) {
           pushFluidDelta(nx, head.y, nz, BlockType.COBBLESTONE);
         } else if (head.type === BlockType.LAVA && nb === BlockType.WATER) {
@@ -1209,6 +1351,10 @@ export class ServerSimulation {
 
     if (deferredLava.length > 0) {
       this.fluidQueue.unshift(...deferredLava);
+    }
+
+    if (waterMetaUpserts.length > 0 || dirtyOrigins.size > 0) {
+      this.worldStore.saveWaterMetaBatch([...waterMetaUpserts, ...dirtyOrigins.values()]);
     }
 
     return batch;

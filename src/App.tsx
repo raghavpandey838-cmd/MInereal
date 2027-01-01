@@ -221,6 +221,7 @@ export default function App() {
   const [fpsDisplay, setFpsDisplay] = useState<number>(60);
   const [activeBoss, setActiveBoss] = useState<ActiveBossHUD | null>(null);
   const [adminWardens, setAdminWardens] = useState<AdminWardenEntry[]>([]);
+  const [wardenPresenceCount, setWardenPresenceCount] = useState<number>(0);
   const [veinMiner, setVeinMiner] = useState<boolean>(false);
   const [dashReady, setDashReady] = useState<boolean>(true);
   const [overdriveActive, setOverdriveActive] = useState<boolean>(false);
@@ -3840,18 +3841,32 @@ export default function App() {
       const placeZ = hit.z + hit.normal[2];
       const existing = engine.world.getBlock(placeX, placeY, placeZ);
       if (placeY > 0 && (existing === BlockType.AIR || existing === BlockType.WATER || existing === BlockType.LAVA)) {
-        engine.world.setBlock(placeX, placeY, placeZ, liquidBlock);
+        engine.world.setBlock(
+          placeX,
+          placeY,
+          placeZ,
+          liquidBlock,
+          !isLava ? { waterKind: 'bucket' } : undefined
+        );
         engine.world.rebuildDirtyChunks(2);
         pushUndo([{ x: placeX, y: placeY, z: placeZ, oldType: existing, newType: liquidBlock }]);
         if (sessionMode === 'multiplayer') {
-          networkClientRef.current?.sendBlockUpdate(placeX, placeY, placeZ, liquidBlock, existing);
+          networkClientRef.current?.sendBlockUpdate(
+            placeX,
+            placeY,
+            placeZ,
+            liquidBlock,
+            existing,
+            !isLava ? { waterSource: 'bucket', slotIndex: selectedHotbarIndex } : undefined
+          );
         }
         engine.hand.swing();
         soundsRef.current.playBucketEmpty(isLava);
         if (!isLava) {
           engine.waterParticles.spawnBlockInteraction(engine.world, placeX, placeY, placeZ, 'pour');
         }
-        if (gameMode !== 'creative') {
+        // In multiplayer non-creative water_bucket pour, server authoritatively validates and swaps to empty bucket.
+        if (gameMode !== 'creative' && !(sessionMode === 'multiplayer' && !isLava)) {
           updateInventorySync((prev) => {
             const next = [...prev];
             next[selectedHotbarIndex] = { id: 'bucket', count: 1 };
@@ -4359,6 +4374,13 @@ export default function App() {
         },
         onAdminWardensSync: (wardens) => {
           setAdminWardens(wardens);
+          setWardenPresenceCount(wardens.length);
+        },
+        onWardenPresenceSync: (presence) => {
+          setWardenPresenceCount(presence.active ? presence.count : 0);
+          if (!presence.active || presence.count === 0) {
+            setAdminWardens([]);
+          }
         },
         onNotice: (msg) => showToast(msg),
         onBlockBatch: (changes) => {
@@ -4891,6 +4913,7 @@ export default function App() {
           setPlayerRole(welcome.role);
           setGameMode(welcome.gameMode);
           setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+          setWardenPresenceCount(welcome.wardenCount ?? 0);
           if (welcome.role === 'admin') {
             client.sendAdminListWardens();
           } else {
@@ -5030,6 +5053,7 @@ export default function App() {
       setPlayerRole(welcome.role);
       setGameMode(welcome.gameMode);
       setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
+      setWardenPresenceCount(welcome.wardenCount ?? 0);
       if (welcome.role === 'admin') {
         client.sendAdminListWardens();
       } else {
@@ -5672,11 +5696,12 @@ export default function App() {
           <WardenTrackerPanel
             visible={
               sessionMode === 'multiplayer' &&
-              playerRole === 'admin' &&
               activeModal === 'none' &&
               !isChatOpen &&
               !isPlayersOpen
             }
+            isAdmin={playerRole === 'admin'}
+            wardenCount={wardenPresenceCount}
             wardens={adminWardens}
             playerCoords={playerCoords}
             onRefresh={() => networkClientRef.current?.sendAdminListWardens()}

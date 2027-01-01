@@ -16,7 +16,9 @@ import {
   type ContainerStateData,
   type DecorRecord,
   type DecorStateData,
+  DEFAULT_GLOBAL_SPAWN,
   GameMode,
+  type GlobalSpawnPoint,
   type MobType,
   PersistedChatMessage,
   type PersistedMobRecord,
@@ -24,6 +26,7 @@ import {
   type PersistedVehicleRecord,
   PlayerRole,
   type VehicleType,
+  type WaterCellMeta,
   type WeatherType,
 } from '../types/world.js';
 
@@ -260,11 +263,13 @@ export class WorldStore {
 
   // In-memory read-through caches so real-time chunk streaming and gameplay never stall on remote DB I/O
   private worldSeed: number;
+  private globalSpawn: GlobalSpawnPoint = { ...DEFAULT_GLOBAL_SPAWN };
   private timeOfDay = 0.28;
   private lastPersistedTimeOfDay = 0.28;
   private weather: WeatherType = 'clear';
   private blockMap = new Map<string, BlockType>();
   private chunkBlocksMap = new Map<string, Map<string, BlockDelta>>();
+  private waterMetaCache = new Map<string, WaterCellMeta>();
   private playersCache = new Map<string, PersistedPlayerRecord>();
   private containersCache = new Map<string, ContainerStateData>();
   private decorCache = new Map<string, DecorRecord>();
@@ -429,6 +434,41 @@ export class WorldStore {
       this.weather = (weatherRow.value as WeatherType) || 'clear';
     }
 
+    const spawnRow = db.prepare('SELECT value FROM world_meta WHERE key = ?').get('global_spawn') as
+      | { value: string }
+      | undefined;
+    const defaultSpawn: GlobalSpawnPoint = { ...DEFAULT_GLOBAL_SPAWN };
+    if (!spawnRow) {
+      this.stmtSetMeta.run('global_spawn', JSON.stringify(defaultSpawn), now);
+      this.globalSpawn = defaultSpawn;
+    } else {
+      try {
+        const parsed = JSON.parse(spawnRow.value) as Partial<GlobalSpawnPoint>;
+        if (
+          typeof parsed.x === 'number' &&
+          typeof parsed.y === 'number' &&
+          typeof parsed.z === 'number' &&
+          Number.isFinite(parsed.x) &&
+          Number.isFinite(parsed.y) &&
+          Number.isFinite(parsed.z) &&
+          (parsed.version ?? 0) >= DEFAULT_GLOBAL_SPAWN.version
+        ) {
+          this.globalSpawn = {
+            x: parsed.x,
+            y: parsed.y,
+            z: parsed.z,
+            version: parsed.version ?? DEFAULT_GLOBAL_SPAWN.version,
+          };
+        } else {
+          this.stmtSetMeta.run('global_spawn', JSON.stringify(defaultSpawn), now);
+          this.globalSpawn = defaultSpawn;
+        }
+      } catch {
+        this.stmtSetMeta.run('global_spawn', JSON.stringify(defaultSpawn), now);
+        this.globalSpawn = defaultSpawn;
+      }
+    }
+
     const blockRows = db
       .prepare('SELECT x, y, z, cx, cz, block_type AS type FROM block_mods')
       .all() as { x: number; y: number; z: number; cx: number; cz: number; type: number }[];
@@ -531,7 +571,7 @@ export class WorldStore {
 
     const now = Date.now();
     const metaRes = await this.libsql.execute(
-      "SELECT key, value FROM world_meta WHERE key IN ('seed', 'time_of_day', 'weather')"
+      "SELECT key, value FROM world_meta WHERE key IN ('seed', 'time_of_day', 'weather', 'global_spawn')"
     );
     const metaMap = new Map<string, string>();
     for (const row of metaRes.rows) {
@@ -564,6 +604,39 @@ export class WorldStore {
       metaInserts.push({ sql: SQL_UPSERT_META, args: ['weather', 'clear', now] });
     } else {
       this.weather = (existingWeather as WeatherType) || 'clear';
+    }
+
+    const defaultSpawn: GlobalSpawnPoint = { ...DEFAULT_GLOBAL_SPAWN };
+    const existingSpawn = metaMap.get('global_spawn');
+    if (existingSpawn === undefined) {
+      this.globalSpawn = defaultSpawn;
+      metaInserts.push({ sql: SQL_UPSERT_META, args: ['global_spawn', JSON.stringify(defaultSpawn), now] });
+    } else {
+      try {
+        const parsed = JSON.parse(existingSpawn) as Partial<GlobalSpawnPoint>;
+        if (
+          typeof parsed.x === 'number' &&
+          typeof parsed.y === 'number' &&
+          typeof parsed.z === 'number' &&
+          Number.isFinite(parsed.x) &&
+          Number.isFinite(parsed.y) &&
+          Number.isFinite(parsed.z) &&
+          (parsed.version ?? 0) >= DEFAULT_GLOBAL_SPAWN.version
+        ) {
+          this.globalSpawn = {
+            x: parsed.x,
+            y: parsed.y,
+            z: parsed.z,
+            version: parsed.version ?? DEFAULT_GLOBAL_SPAWN.version,
+          };
+        } else {
+          this.globalSpawn = defaultSpawn;
+          metaInserts.push({ sql: SQL_UPSERT_META, args: ['global_spawn', JSON.stringify(defaultSpawn), now] });
+        }
+      } catch {
+        this.globalSpawn = defaultSpawn;
+        metaInserts.push({ sql: SQL_UPSERT_META, args: ['global_spawn', JSON.stringify(defaultSpawn), now] });
+      }
     }
 
     if (metaInserts.length > 0) {
@@ -749,8 +822,32 @@ export class WorldStore {
     this.containersCache.clear();
     this.decorCache.clear();
     this.decorChunkCache.clear();
+    this.waterMetaCache.clear();
     for (const r of rows) {
       try {
+        if (r.kind === 'water_cell') {
+          const parsed = JSON.parse(r.stateJson) as Partial<{
+            k: string;
+            s: string;
+            ox: number;
+            oy: number;
+            oz: number;
+            r: number;
+          }>;
+          if (parsed.k === 'static') {
+            this.waterMetaCache.set(`${r.x},${r.y},${r.z}`, { kind: 'static' });
+          } else if (parsed.k === 'bucket' && typeof parsed.s === 'string') {
+            this.waterMetaCache.set(`${r.x},${r.y},${r.z}`, {
+              kind: 'bucket',
+              sourceId: parsed.s,
+              ...(typeof parsed.ox === 'number' ? { ox: parsed.ox } : {}),
+              ...(typeof parsed.oy === 'number' ? { oy: parsed.oy } : {}),
+              ...(typeof parsed.oz === 'number' ? { oz: parsed.oz } : {}),
+              ...(typeof parsed.r === 'number' ? { remaining: Math.max(0, Math.floor(parsed.r)) } : {}),
+            });
+          }
+          continue;
+        }
         if (r.kind === 'decor') {
           const parsed = JSON.parse(r.stateJson) as DecorStateData;
           const rec: DecorRecord = { x: r.x, y: r.y, z: r.z, ...parsed };
@@ -850,6 +947,26 @@ export class WorldStore {
 
   public getWorldSeed(): number {
     return this.worldSeed;
+  }
+
+  public getGlobalSpawn(): GlobalSpawnPoint {
+    return { ...this.globalSpawn };
+  }
+
+  public saveGlobalSpawn(spawn: GlobalSpawnPoint): void {
+    this.globalSpawn = { ...spawn };
+    const valueStr = JSON.stringify(this.globalSpawn);
+    const now = Date.now();
+    if (this.db && this.stmtSetMeta) {
+      this.stmtSetMeta.run('global_spawn', valueStr, now);
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        await this.libsql?.execute({
+          sql: SQL_UPSERT_META,
+          args: ['global_spawn', valueStr, now],
+        });
+      }, 'saveGlobalSpawn');
+    }
   }
 
   public getTimeOfDay(): number {
@@ -1206,6 +1323,91 @@ export class WorldStore {
       ...rec,
       ...(rec.armor ? { armor: [...rec.armor] } : {}),
     }));
+  }
+
+  public getWaterMeta(x: number, y: number, z: number): WaterCellMeta | undefined {
+    return this.waterMetaCache.get(`${x},${y},${z}`);
+  }
+
+  public saveWaterMetaBatch(
+    upserts: { x: number; y: number; z: number; meta: WaterCellMeta }[],
+    deletes: { x: number; y: number; z: number }[] = []
+  ): void {
+    if (upserts.length === 0 && deletes.length === 0) return;
+    const now = Date.now();
+
+    const dedupUpserts = new Map<string, { x: number; y: number; z: number; meta: WaterCellMeta }>();
+    for (const u of upserts) {
+      const key = `${u.x},${u.y},${u.z}`;
+      const copy: WaterCellMeta = { ...u.meta };
+      this.waterMetaCache.set(key, copy);
+      dedupUpserts.set(key, { x: u.x, y: u.y, z: u.z, meta: copy });
+    }
+
+    const actualDeletes: { x: number; y: number; z: number }[] = [];
+    for (const d of deletes) {
+      const key = `${d.x},${d.y},${d.z}`;
+      if (dedupUpserts.has(key)) continue;
+      if (this.waterMetaCache.delete(key)) {
+        if (!this.containersCache.has(key) && !this.decorCache.has(key)) {
+          actualDeletes.push(d);
+        }
+      }
+    }
+
+    const serializeWaterMeta = (meta: WaterCellMeta): string => {
+      if (meta.kind === 'static') return JSON.stringify({ k: 'static' });
+      return JSON.stringify({
+        k: 'bucket',
+        s: meta.sourceId,
+        ...(meta.ox !== undefined ? { ox: meta.ox } : {}),
+        ...(meta.oy !== undefined ? { oy: meta.oy } : {}),
+        ...(meta.oz !== undefined ? { oz: meta.oz } : {}),
+        ...(meta.remaining !== undefined ? { r: Math.max(0, Math.floor(meta.remaining)) } : {}),
+      });
+    };
+
+    const items = Array.from(dedupUpserts.values());
+    if (items.length === 0 && actualDeletes.length === 0) return;
+
+    if (this.db && this.stmtUpsertContainer && this.stmtDeleteContainer) {
+      const upsertStmt = this.stmtUpsertContainer;
+      const deleteStmt = this.stmtDeleteContainer;
+      const tx = this.db.transaction(() => {
+        for (const u of items) {
+          if (u.meta.kind === 'natural') {
+            deleteStmt.run(u.x, u.y, u.z);
+          } else {
+            upsertStmt.run(u.x, u.y, u.z, 'water_cell', serializeWaterMeta(u.meta), now);
+          }
+        }
+        for (const d of actualDeletes) {
+          deleteStmt.run(d.x, d.y, d.z);
+        }
+      });
+      tx();
+    } else if (this.libsql) {
+      this.enqueueWrite(async () => {
+        if (!this.libsql) return;
+        const stmts: InStatement[] = [];
+        for (const u of items) {
+          if (u.meta.kind === 'natural') {
+            stmts.push({ sql: SQL_DELETE_CONTAINER, args: [u.x, u.y, u.z] });
+          } else {
+            stmts.push({
+              sql: SQL_UPSERT_CONTAINER,
+              args: [u.x, u.y, u.z, 'water_cell', serializeWaterMeta(u.meta), now],
+            });
+          }
+        }
+        for (const d of actualDeletes) {
+          stmts.push({ sql: SQL_DELETE_CONTAINER, args: [d.x, d.y, d.z] });
+        }
+        for (let offset = 0; offset < stmts.length; offset += TURSO_BATCH_CHUNK_SIZE) {
+          await this.libsql.batch(stmts.slice(offset, offset + TURSO_BATCH_CHUNK_SIZE), 'write');
+        }
+      }, `saveWaterMetaBatch(${items.length}/${actualDeletes.length})`);
+    }
   }
 
   public getAllMobs(): PersistedMobRecord[] {

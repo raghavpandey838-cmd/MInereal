@@ -6,6 +6,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { DEFAULT_GLOBAL_SPAWN } from './types/world.js';
 
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -59,7 +60,8 @@ export const SERVER_CONFIG = {
   globalRoomName: 'global_world',
   globalRoomId: 'main_public_world',
   defaultGameMode: 'survival' as const,
-  spawnPoint: { x: 0, y: 42, z: 0 },
+  spawnPoint: { x: DEFAULT_GLOBAL_SPAWN.x, y: DEFAULT_GLOBAL_SPAWN.y, z: DEFAULT_GLOBAL_SPAWN.z },
+  spawnVersion: DEFAULT_GLOBAL_SPAWN.version,
 
   // Anti-grief & validation limits
   limits: {

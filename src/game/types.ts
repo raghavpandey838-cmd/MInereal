@@ -730,6 +730,7 @@ export interface WelcomeSnapshot {
   respawnPoint?: RespawnPointData | null;
   sleepVote?: SleepVoteState;
   modifiedBlockCount?: number;
+  wardenCount?: number;
 }
 
 export type BlockNetworkSource = 'build' | 'vein' | 'gravity' | 'fluid' | 'worldedit' | 'tnt' | 'farming' | 'decor';
@@ -907,6 +908,15 @@ export interface OnlinePlayerEntry {
   isDead: boolean;
   isSpawnProtected: boolean;
 }
+
+export interface WardenPresencePayload {
+  count: number;
+  active: boolean;
+}
+
+export type WaterKind = 'natural' | 'static' | 'bucket';
+
+export const WATER_BUCKET_MAX_BLOCKS = 49;
 
 export interface AdminWardenEntry {
   id: string;

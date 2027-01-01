@@ -46,6 +46,7 @@ import {
   TntExplodeInboundPayload,
   TntPrimedInboundPayload,
   VehicleType,
+  WardenPresencePayload,
   WeatherType,
   WelcomeSnapshot,
 } from './types';
@@ -200,6 +201,7 @@ export interface MultiplayerHandlers {
   onMobUpdate?: (mob: RemoteMobState) => void;
   onMobRemove?: (id: string) => void;
   onAdminWardensSync?: (wardens: AdminWardenEntry[]) => void;
+  onWardenPresenceSync?: (payload: WardenPresencePayload) => void;
   onProjectileAdd?: (proj: RemoteProjectileState) => void;
   onProjectileUpdate?: (proj: RemoteProjectileState) => void;
   onProjectileRemove?: (id: string) => void;
@@ -1446,6 +1448,16 @@ export class MultiplayerClient {
       }
     });
 
+    room.onMessage('warden_presence', (payload: WardenPresencePayload) => {
+      if (this.room !== room) return;
+      if (payload && typeof payload.count === 'number') {
+        this.handlers.onWardenPresenceSync?.({
+          count: Math.max(0, Math.floor(payload.count)),
+          active: Boolean(payload.active && payload.count > 0),
+        });
+      }
+    });
+
     room.onMessage('container_state', (payload: ContainerStateInbound) => {
       if (this.room !== room) return;
       if (payload) this.handlers.onContainerState?.(payload);
@@ -1744,12 +1756,26 @@ export class MultiplayerClient {
     }
   }
 
-  public sendBlockUpdate(x: number, y: number, z: number, type: BlockType, oldType?: BlockType): void {
+  public sendBlockUpdate(
+    x: number,
+    y: number,
+    z: number,
+    type: BlockType,
+    oldType?: BlockType,
+    options?: { waterSource?: 'bucket' | 'static'; slotIndex?: number }
+  ): void {
     if (!this.room || this.status !== 'connected') return;
     if (oldType !== undefined) {
       this.pendingEdits.set(this.coordKey(x, y, z), { oldType, newType: type, ts: Date.now() });
     }
-    this.safeSend('block_update', { x, y, z, type });
+    this.safeSend('block_update', {
+      x,
+      y,
+      z,
+      type,
+      ...(options?.waterSource ? { waterSource: options.waterSource } : {}),
+      ...(options?.slotIndex !== undefined ? { slotIndex: options.slotIndex } : {}),
+    });
   }
 
   public sendBlockBatch(

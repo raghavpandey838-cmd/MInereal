@@ -310,7 +310,10 @@ export class AntiGriefGuard {
       }
 
       if (!isAdmin && item.type === BlockType.TNT) {
-        const distFromSpawn = Math.hypot(item.x, item.z);
+        const distFromSpawn = Math.hypot(
+          item.x - SERVER_CONFIG.spawnPoint.x,
+          item.z - SERVER_CONFIG.spawnPoint.z
+        );
         if (distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius) {
           recordReject(
             item.x,
@@ -367,7 +370,10 @@ export class AntiGriefGuard {
     }
 
     if (role !== 'admin') {
-      const distFromSpawn = Math.hypot(x, z);
+      const distFromSpawn = Math.hypot(
+        x - SERVER_CONFIG.spawnPoint.x,
+        z - SERVER_CONFIG.spawnPoint.z
+      );
       if (distFromSpawn < SERVER_CONFIG.limits.tntSpawnProtectionRadius) {
         return {
           ok: false,

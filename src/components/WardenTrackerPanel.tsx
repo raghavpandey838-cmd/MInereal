@@ -9,6 +9,8 @@ import { AdminWardenEntry } from '../game/types';
 
 interface WardenTrackerPanelProps {
   visible: boolean;
+  isAdmin?: boolean;
+  wardenCount?: number;
   wardens: AdminWardenEntry[];
   playerCoords: { x: number; y: number; z: number };
   onRefresh: () => void;
@@ -18,6 +20,8 @@ interface WardenTrackerPanelProps {
 
 export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(({
   visible,
+  isAdmin = true,
+  wardenCount,
   wardens,
   playerCoords,
   onRefresh,
@@ -28,16 +32,20 @@ export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
+  const activeCount = isAdmin ? wardens.length : Math.max(0, wardenCount ?? wardens.length);
+
   useEffect(() => {
-    if (visible && expanded) {
+    if (!visible || activeCount === 0) {
+      setPendingDeleteId(null);
+      setExpanded(false);
+      return;
+    }
+    if (visible && expanded && isAdmin) {
       onRefresh();
     }
-    if (!visible) {
-      setPendingDeleteId(null);
-    }
-  }, [visible, expanded, onRefresh]);
+  }, [visible, activeCount, expanded, isAdmin, onRefresh]);
 
-  if (!visible) return null;
+  if (!visible || activeCount === 0) return null;
 
   const handleCopyCoords = async (w: AdminWardenEntry) => {
     const text = `${w.x.toFixed(1)} ${w.y.toFixed(1)} ${w.z.toFixed(1)}`;
@@ -72,17 +80,13 @@ export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded border text-[9px] sm:text-xs font-bold shadow-lg cursor-pointer transition-colors ${
-            wardens.length > 0
-              ? 'bg-cyan-950/90 border-cyan-400/70 text-cyan-100 hover:bg-cyan-900/90'
-              : 'bg-black/65 border-white/20 text-stone-200 hover:bg-black/80'
-          }`}
-          title="Open Admin Warden Tracker"
+          className="flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded border text-[9px] sm:text-xs font-bold shadow-lg cursor-pointer transition-colors bg-cyan-950/90 border-cyan-400/70 text-cyan-100 hover:bg-cyan-900/90"
+          title={isAdmin ? 'Open Admin Warden Tracker' : 'View Active Warden Alert'}
         >
           <Skull className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-cyan-300" />
           <span>WARDENS</span>
           <span className="px-1 rounded bg-black/50 border border-white/15 tabular-nums text-[9px] sm:text-[10px]">
-            {wardens.length}
+            {activeCount}
           </span>
         </button>
       </div>
@@ -103,18 +107,20 @@ export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(
             WARDEN TRACKER
           </span>
           <span className="text-[9px] sm:text-[10px] font-mono px-1.5 py-0.2 rounded bg-black/50 border border-cyan-400/40 text-cyan-200 tabular-nums shrink-0">
-            {wardens.length}
+            {activeCount}
           </span>
         </div>
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="p-1.5 sm:p-1 rounded hover:bg-white/10 text-cyan-200 cursor-pointer"
-            title="Refresh live & persisted Wardens"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="p-1.5 sm:p-1 rounded hover:bg-white/10 text-cyan-200 cursor-pointer"
+              title="Refresh live & persisted Wardens"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -131,9 +137,14 @@ export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(
 
       {/* Body */}
       <div className="overflow-y-auto p-1.5 sm:p-2 space-y-1.5 sm:space-y-2 text-[10px] sm:text-[11px]">
-        {wardens.length === 0 ? (
-          <div className="text-center py-4 text-stone-400 font-mono text-[11px]">
-            No Wardens found in live state or world_mobs.
+        {!isAdmin ? (
+          <div className="p-2 rounded border border-cyan-500/30 bg-black/60 text-center space-y-1">
+            <div className="font-bold text-cyan-200">
+              {activeCount === 1 ? '1 Warden is active in the world.' : `${activeCount} Wardens are active in the world.`}
+            </div>
+            <div className="text-[9px] sm:text-[10px] text-stone-400">
+              Coordinates &amp; removal controls are Admin-only.
+            </div>
           </div>
         ) : (
           wardens.map((w) => {
@@ -259,7 +270,7 @@ export const WardenTrackerPanel: React.FC<WardenTrackerPanelProps> = React.memo(
       </div>
 
       <div className="px-2.5 py-1.5 border-t border-white/10 text-[9px] text-stone-400 font-mono text-center">
-        Admin only · Removes 1 exact ID at a time
+        {isAdmin ? 'Admin only · Removes 1 exact ID at a time' : 'Global Warden alert · Admin controls hidden'}
       </div>
     </div>
   );

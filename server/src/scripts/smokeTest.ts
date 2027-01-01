@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { Client } from '@colyseus/sdk';
-import { type BlockDelta, BlockType, type GameMode, type PlayerRole } from '../types/world.js';
+import { type BlockDelta, BlockType, DEFAULT_GLOBAL_SPAWN, type GameMode, type PlayerRole } from '../types/world.js';
 
 interface WelcomePayload {
   sessionId: string;
@@ -489,9 +489,21 @@ async function run(): Promise<void> {
 
     // 5) TNT restriction inside spawn protection (< 24 blocks)
     aliceErrors = [];
-    roomA.send('move', { x: 5, y: 42, z: 6, yaw: 0, pitch: 0, isMoving: false, isFlying: false });
+    roomA.send('move', {
+      x: DEFAULT_GLOBAL_SPAWN.x + 5,
+      y: DEFAULT_GLOBAL_SPAWN.y,
+      z: DEFAULT_GLOBAL_SPAWN.z + 6,
+      yaw: 0,
+      pitch: 0,
+      isMoving: false,
+      isFlying: false,
+    });
     await delay(60);
-    roomA.send('tnt_ignite', { x: 6, y: 42, z: 7 });
+    roomA.send('tnt_ignite', {
+      x: DEFAULT_GLOBAL_SPAWN.x + 6,
+      y: DEFAULT_GLOBAL_SPAWN.y,
+      z: DEFAULT_GLOBAL_SPAWN.z + 7,
+    });
     await delay(100);
     assert.ok(aliceErrors.some((e: string) => e.toLowerCase().includes('tnt')));
     console.log('   ✓ TNT blocked inside spawn protection radius.');
@@ -1521,7 +1533,7 @@ async function run(): Promise<void> {
     assert.equal(directCowHits.length, 1, 'Direct fireball hit on mob must apply exactly 1 hit (no direct+splash double damage)');
     assert.ok(splashChickenHits.length >= 1, 'Nearby mob within fireball explosion radius must take splash damage');
 
-    // Fluid queue non-blocking check: LAVA + WATER placed together -> WATER still spreads promptly across ticks
+    // Fluid queue non-blocking check: LAVA + water_bucket placed together -> WATER still spreads promptly across ticks
     const fluidBatches: BlockDelta[] = [];
     roomAdminZero.onMessage('block_batch', (b: BlockBatchBroadcast) => {
       if (b.source === 'fluid') fluidBatches.push(...b.changes);
@@ -1536,8 +1548,14 @@ async function run(): Promise<void> {
         { x: 162, y: 44, z: 160, type: BlockType.STONE },
         { x: 163, y: 44, z: 160, type: BlockType.STONE },
         { x: 160, y: 45, z: 160, type: BlockType.LAVA },
-        { x: 162, y: 45, z: 160, type: BlockType.WATER },
       ],
+    });
+    roomAdminZero.send('block_update', {
+      x: 162,
+      y: 45,
+      z: 160,
+      type: BlockType.WATER,
+      waterSource: 'bucket',
     });
     await delay(950);
     assert.ok(
@@ -1687,8 +1705,8 @@ async function run(): Promise<void> {
     await delay(150);
     const restartedWelcome = welcomeAfterRestart as WelcomePayload | null;
     assert.ok(restartedWelcome);
-    assert.equal(Math.round(restartedWelcome.spawn.x), 10);
-    assert.equal(Math.round(restartedWelcome.spawn.z), 10);
+    assert.equal(Math.round(restartedWelcome.spawn.x), 1168, 'Returning player must spawn at authoritative global spawn X');
+    assert.equal(Math.round(restartedWelcome.spawn.z), 304, 'Returning player must spawn at authoritative global spawn Z');
     assert.equal(restartedWelcome.health, 14, 'Persisted health must survive server restart');
     assert.equal(restartedWelcome.hunger, 17, 'Persisted hunger must survive server restart');
     assert.equal(restartedWelcome.armor, 12, 'Persisted armor must survive server restart');
@@ -1723,6 +1741,8 @@ async function run(): Promise<void> {
     roomA2.onMessage('container_state', (c: SmokeContainerState) => {
       restartedContainer = c;
     });
+    roomA2.send('move', { x: 12, y: 42, z: 12, yaw: 0, pitch: 0, isMoving: false });
+    await delay(60);
     roomA2.send('container_open', { x: 12, y: 42, z: 10, kind: 'furnace' });
     await delay(120);
     assert.ok(restartedContainer && (restartedContainer as SmokeContainerState).kind === 'furnace', 'Persisted container metadata must survive server restart');
