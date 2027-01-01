@@ -13,6 +13,7 @@ import { SERVER_CONFIG } from './config.js';
 import { WorldStore } from './persistence/WorldStore.js';
 import { GlobalWorldRoom } from './rooms/GlobalWorldRoom.js';
 import { AntiGriefGuard } from './security/AntiGrief.js';
+import { getCatalogSummary } from './customization/catalog.js';
 
 export interface StartedServer {
   gameServer: Server;
@@ -99,6 +100,29 @@ export async function startMultiplayerServer(portOverride?: number): Promise<Sta
           maxPlayers: SERVER_CONFIG.maxPlayers,
           defaultGameMode: SERVER_CONFIG.defaultGameMode,
           modifiedBlockCount: worldStore.getModifiedBlockCount(),
+        });
+      });
+
+      app.get('/api/customization/catalog', (_req: Request, res: Response): void => {
+        res.json(getCatalogSummary());
+      });
+
+      app.get('/api/profile/status', (req: Request, res: Response): void => {
+        const rawKey = typeof req.query.playerKey === 'string' ? req.query.playerKey.trim() : '';
+        if (!rawKey || rawKey.length < 8 || rawKey.length > 64) {
+          res.status(400).json({ error: 'Invalid playerKey' });
+          return;
+        }
+        const cleanKey = rawKey.replace(/[^a-zA-Z0-9_-]/g, '');
+        const existing = worldStore.getPlayer(cleanKey);
+        if (!existing) {
+          res.json({ exists: false, profileCompleted: false, displayName: null });
+          return;
+        }
+        res.json({
+          exists: true,
+          profileCompleted: Boolean(existing.profileCompleted),
+          displayName: existing.nickname,
         });
       });
     },

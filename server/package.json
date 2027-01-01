@@ -16,6 +16,7 @@
     "test:decor": "tsx src/scripts/decorTest.ts",
     "test:upgrade": "tsx src/scripts/worldUpgradeTest.ts",
     "test:master": "tsx src/scripts/masterFeatureTest.ts",
+    "test:customization": "tsx src/scripts/customizationTest.ts",
     "reset:world": "tsx src/scripts/resetWorld.ts"
   },
   "dependencies": {

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { Client } from '@colyseus/sdk';
+import { completeTestProfile } from './testProfileHelper.js';
 import { type BlockDelta, BlockType, DEFAULT_GLOBAL_SPAWN, type GameMode, type PlayerRole } from '../types/world.js';
 
 interface WelcomePayload {
@@ -244,6 +245,8 @@ async function run(): Promise<void> {
       playerKey: 'smoke_admin_001',
       adminPasscode: TEST_ADMIN_PASSCODE,
     });
+    await completeTestProfile(roomA, 'Alice');
+    await completeTestProfile(roomB, 'AdminBob', true);
 
     assert.equal(roomA.roomId, 'main_public_world');
     assert.equal(roomB.roomId, 'main_public_world');
@@ -674,6 +677,7 @@ async function run(): Promise<void> {
       nickname: 'Charlie',
       playerKey: 'smoke_charlie_003',
     });
+    await completeTestProfile(roomC, 'Charlie');
     const pvpHits: SmokePvpHit[] = [];
     const pvpDeaths: SmokePvpDeath[] = [];
     const pvpRespawns: SmokePvpRespawn[] = [];
@@ -784,6 +788,7 @@ async function run(): Promise<void> {
       playerKey: 'smoke_admin_zero_004',
       adminPasscode: TEST_ADMIN_PASSCODE,
     });
+    await completeTestProfile(roomAdminZero, 'ZeroHero');
     let adminZeroWelcome: WelcomePayload | null = null;
     const adminZeroRespawns: SmokePvpRespawn[] = [];
     const adminZeroInvs: string[] = [];
@@ -1154,6 +1159,8 @@ async function run(): Promise<void> {
       nickname: 'RegTwo',
       playerKey: 'smoke_reg_002',
     });
+    await completeTestProfile(regRoom1, 'RegOne');
+    await completeTestProfile(regRoom2, 'RegTwo');
 
     const reg1Containers: SmokeContainerState[] = [];
     const reg2Containers: SmokeContainerState[] = [];
@@ -1849,6 +1856,7 @@ async function run(): Promise<void> {
         playerKey: 'turso_player_1',
         adminPasscode: TEST_ADMIN_PASSCODE,
       });
+      await completeTestProfile(tursoRoom, 'TursoHero');
 
       let tursoWelcome: WelcomePayload | null = null;
       let tursoMods: BlockDelta[] = [];

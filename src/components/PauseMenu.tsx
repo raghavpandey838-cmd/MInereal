@@ -4,8 +4,9 @@
  */
 
 import React, { useState } from 'react';
-import { Play, Trophy, Settings, Volume2, VolumeX, Save, FolderOpen, LogOut, ChevronDown } from 'lucide-react';
+import { Play, Trophy, Settings, Volume2, VolumeX, Save, FolderOpen, LogOut, ChevronDown, Sparkles } from 'lucide-react';
 import { GameMode, PlayerRole, SessionMode } from '../game/types';
+import { EMOTE_CATALOG, type EmoteId } from '../game/customization';
 import { sounds } from '../game/audio';
 
 interface PauseMenuProps {
@@ -18,6 +19,8 @@ interface PauseMenuProps {
   hasSavedWorld?: boolean;
   onOpenAdvancements: () => void;
   onOpenSettings?: () => void;
+  onOpenCustomization?: () => void;
+  onTriggerEmote?: (emote: EmoteId) => void;
   onQuitToTitle: () => void;
   gameMode?: GameMode;
   onChangeGameMode?: (mode: GameMode) => void;
@@ -43,6 +46,8 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
   hasSavedWorld = false,
   onOpenAdvancements,
   onOpenSettings,
+  onOpenCustomization,
+  onTriggerEmote,
   onQuitToTitle,
   gameMode = 'survival',
   onChangeGameMode,
@@ -135,6 +140,41 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
         >
           <Trophy className="w-4 h-4" /> Advancements
         </button>
+
+        {onOpenCustomization && (
+          <button
+            onClick={() => {
+              sounds.playPop();
+              onOpenCustomization();
+            }}
+            className="w-full py-2 px-3 bg-stone-800 hover:bg-stone-700 border border-emerald-600/60 rounded text-xs font-bold flex items-center justify-center gap-2 text-emerald-300 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" /> Customize Character
+          </button>
+        )}
+
+        {onTriggerEmote && (
+          <div className="bg-stone-950/70 border border-stone-800 rounded p-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1 text-center">
+              Quick Emotes [K]
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {EMOTE_CATALOG.map((em) => (
+                <button
+                  key={em.id}
+                  onClick={() => {
+                    sounds.playPop();
+                    onTriggerEmote(em.id);
+                    onResume();
+                  }}
+                  className="py-1 px-1 rounded bg-stone-800 hover:bg-emerald-800/70 text-[10px] font-semibold text-stone-200 cursor-pointer truncate"
+                >
+                  {em.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <button
           onClick={onToggleMute}

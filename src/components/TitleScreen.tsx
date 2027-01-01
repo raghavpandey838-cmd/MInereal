@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Play, FolderOpen, Globe, Loader2, Shield } from 'lucide-react';
+import { Play, FolderOpen, Globe, Loader2, Shield, Sparkles } from 'lucide-react';
 import { GameMode } from '../game/types';
 
 interface TitleScreenProps {
@@ -12,6 +12,7 @@ interface TitleScreenProps {
   hasSavedWorld?: boolean;
   onLoadSavedWorld?: () => void;
   onJoinGlobalWorld?: (nickname: string, adminPasscode?: string) => Promise<void> | void;
+  onOpenCustomization?: () => void;
   isConnectingMp?: boolean;
   mpError?: string | null;
 }
@@ -23,6 +24,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSavedWorld = false,
   onLoadSavedWorld,
   onJoinGlobalWorld,
+  onOpenCustomization,
   isConnectingMp = false,
   mpError = null,
 }) => {
@@ -152,6 +154,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </p>
             )}
           </div>
+        )}
+
+        {onOpenCustomization && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenCustomization();
+            }}
+            className="w-full mb-4 py-2 px-3 bg-stone-800/90 hover:bg-stone-700 border border-emerald-500/50 rounded text-emerald-300 font-bold tracking-wider text-xs uppercase flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Customize Character
+          </button>
         )}
 
         {/* Singleplayer Offline Mode */}

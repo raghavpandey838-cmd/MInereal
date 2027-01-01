@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@colyseus/sdk';
+import { completeTestProfile } from './testProfileHelper.js';
 import {
   BlockType,
   WATER_BUCKET_MAX_BLOCKS,
@@ -249,6 +250,8 @@ async function runMultiplayerTests(): Promise<void> {
       nickname: 'MasterPlayer',
       playerKey: 'master_player_01',
     });
+    await completeTestProfile(roomAdmin, 'MasterHero');
+    await completeTestProfile(roomPlayer, 'MasterPlayer');
 
     let adminWelcome: WelcomeMsg | null = null;
     let playerWelcome: WelcomeMsg | null = null;

@@ -79,6 +79,8 @@ const SCHEMA_STATEMENTS: string[] = [
     waypoints_json TEXT,
     advancements_json TEXT,
     respawn_json TEXT,
+    appearance_json TEXT,
+    profile_completed INTEGER NOT NULL DEFAULT 0,
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL
   )`,
@@ -151,9 +153,10 @@ const SQL_UPSERT_PLAYER = `
     x, y, z, yaw, pitch,
     health, hunger, oxygen, kills, deaths, armor, xp, level,
     is_flying, inventory_json, waypoints_json, advancements_json, respawn_json,
+    appearance_json, profile_completed,
     first_seen, last_seen
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(player_key) DO UPDATE SET
     nickname = excluded.nickname,
     role = excluded.role,
@@ -176,6 +179,8 @@ const SQL_UPSERT_PLAYER = `
     waypoints_json = COALESCE(excluded.waypoints_json, players.waypoints_json),
     advancements_json = COALESCE(excluded.advancements_json, players.advancements_json),
     respawn_json = COALESCE(excluded.respawn_json, players.respawn_json),
+    appearance_json = COALESCE(excluded.appearance_json, players.appearance_json),
+    profile_completed = MAX(players.profile_completed, excluded.profile_completed),
     last_seen = excluded.last_seen
 `;
 
@@ -386,6 +391,12 @@ export class WorldStore {
     if (!playerCols.has('waypoints_json')) db.exec('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
     if (!playerCols.has('advancements_json')) db.exec('ALTER TABLE players ADD COLUMN advancements_json TEXT');
     if (!playerCols.has('respawn_json')) db.exec('ALTER TABLE players ADD COLUMN respawn_json TEXT');
+    if (!playerCols.has('appearance_json')) db.exec('ALTER TABLE players ADD COLUMN appearance_json TEXT');
+    if (!playerCols.has('profile_completed')) {
+      db.exec('ALTER TABLE players ADD COLUMN profile_completed INTEGER NOT NULL DEFAULT 0');
+      // Preserve returning pre-migration players so they are never forced to repeat onboarding
+      db.exec('UPDATE players SET profile_completed = 1 WHERE profile_completed = 0');
+    }
 
     this.db = db;
     this.stmtSetMeta = db.prepare(SQL_UPSERT_META);
@@ -494,11 +505,13 @@ export class WorldStore {
           waypoints_json AS waypointsJson,
           advancements_json AS advancementsJson,
           respawn_json AS respawnJson,
+          appearance_json AS appearanceJson,
+          COALESCE(profile_completed, 0) AS profileCompleted,
           first_seen AS firstSeen,
           last_seen AS lastSeen
         FROM players`
       )
-      .all() as (Omit<PersistedPlayerRecord, 'isFlying'> & { isFlying: number })[];
+      .all() as (Omit<PersistedPlayerRecord, 'isFlying' | 'profileCompleted'> & { isFlying: number; profileCompleted: number })[];
     this.hydratePlayerCache(playerRows);
 
     const containerRows = db
@@ -565,6 +578,11 @@ export class WorldStore {
     if (!existingCols.has('waypoints_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN waypoints_json TEXT');
     if (!existingCols.has('advancements_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN advancements_json TEXT');
     if (!existingCols.has('respawn_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN respawn_json TEXT');
+    if (!existingCols.has('appearance_json')) migrationStmts.push('ALTER TABLE players ADD COLUMN appearance_json TEXT');
+    if (!existingCols.has('profile_completed')) {
+      migrationStmts.push('ALTER TABLE players ADD COLUMN profile_completed INTEGER NOT NULL DEFAULT 0');
+      migrationStmts.push('UPDATE players SET profile_completed = 1 WHERE profile_completed = 0');
+    }
     if (migrationStmts.length > 0) {
       await this.libsql.batch(migrationStmts, 'write');
     }
@@ -673,6 +691,8 @@ export class WorldStore {
         waypoints_json AS waypointsJson,
         advancements_json AS advancementsJson,
         respawn_json AS respawnJson,
+        appearance_json AS appearanceJson,
+        COALESCE(profile_completed, 0) AS profileCompleted,
         first_seen AS firstSeen,
         last_seen AS lastSeen
       FROM players`
@@ -701,6 +721,8 @@ export class WorldStore {
       advancementsJson:
         r.advancementsJson === null || r.advancementsJson === undefined ? null : String(r.advancementsJson),
       respawnJson: r.respawnJson === null || r.respawnJson === undefined ? null : String(r.respawnJson),
+      appearanceJson: r.appearanceJson === null || r.appearanceJson === undefined ? null : String(r.appearanceJson),
+      profileCompleted: Number(r.profileCompleted ?? 0),
       firstSeen: Number(r.firstSeen),
       lastSeen: Number(r.lastSeen),
     }));
@@ -798,7 +820,10 @@ export class WorldStore {
   }
 
   private hydratePlayerCache(
-    rows: (Omit<PersistedPlayerRecord, 'isFlying'> & { isFlying: number })[]
+    rows: (Omit<PersistedPlayerRecord, 'isFlying' | 'profileCompleted'> & {
+      isFlying: number;
+      profileCompleted?: number;
+    })[]
   ): void {
     this.playersCache.clear();
     for (let i = 0; i < rows.length; i++) {
@@ -812,6 +837,8 @@ export class WorldStore {
         experience: Number.isFinite(r.experience ?? 0) ? Math.max(0, Math.floor(r.experience ?? 0)) : 0,
         level: Number.isFinite(r.level ?? 1) ? Math.max(1, Math.floor(r.level ?? 1)) : 1,
         isFlying: Boolean(r.isFlying),
+        appearanceJson: r.appearanceJson ?? null,
+        profileCompleted: Boolean(r.profileCompleted),
       });
     }
   }
@@ -1118,6 +1145,11 @@ export class WorldStore {
       record.respawnJson !== undefined && record.respawnJson !== null
         ? record.respawnJson
         : prev?.respawnJson ?? null;
+    const mergedAppearance =
+      record.appearanceJson !== undefined && record.appearanceJson !== null
+        ? record.appearanceJson
+        : prev?.appearanceJson ?? null;
+    const mergedProfileCompleted = Boolean(record.profileCompleted || prev?.profileCompleted);
 
     const cached: PersistedPlayerRecord = {
       ...record,
@@ -1131,6 +1163,8 @@ export class WorldStore {
       waypointsJson: mergedWaypoints,
       advancementsJson: mergedAdvancements,
       respawnJson: mergedRespawn,
+      appearanceJson: mergedAppearance,
+      profileCompleted: mergedProfileCompleted,
     };
     this.playersCache.set(record.playerKey, cached);
 
@@ -1158,6 +1192,8 @@ export class WorldStore {
         record.waypointsJson ?? null,
         record.advancementsJson ?? null,
         record.respawnJson ?? null,
+        record.appearanceJson ?? null,
+        mergedProfileCompleted ? 1 : 0,
         cached.firstSeen,
         cached.lastSeen
       );
@@ -1188,12 +1224,43 @@ export class WorldStore {
             record.waypointsJson ?? null,
             record.advancementsJson ?? null,
             record.respawnJson ?? null,
+            record.appearanceJson ?? null,
+            mergedProfileCompleted ? 1 : 0,
             cached.firstSeen,
             cached.lastSeen,
           ],
         });
       });
     }
+  }
+
+  public findPlayerByDisplayName(displayName: string, excludePlayerKey?: string): PersistedPlayerRecord | null {
+    const target = displayName.trim().toLowerCase();
+    if (!target) return null;
+    for (const p of this.playersCache.values()) {
+      if (excludePlayerKey && p.playerKey === excludePlayerKey) continue;
+      if (p.nickname.trim().toLowerCase() === target) {
+        return { ...p };
+      }
+    }
+    return null;
+  }
+
+  public savePlayerCustomization(
+    playerKey: string,
+    displayName: string,
+    appearanceJson: string,
+    profileCompleted: boolean
+  ): void {
+    const prev = this.playersCache.get(playerKey);
+    if (!prev) return;
+    this.savePlayer({
+      ...prev,
+      nickname: displayName,
+      appearanceJson,
+      profileCompleted: profileCompleted || prev.profileCompleted,
+      lastSeen: Date.now(),
+    });
   }
 
   public getContainer(x: number, y: number, z: number): ContainerStateData | null {

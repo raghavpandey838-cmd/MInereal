@@ -99,6 +99,16 @@ import {
   type WorldEditPayload,
 } from '../types/world.js';
 import { TerrainHelper } from '../world/TerrainHelper.js';
+import {
+  isWinterSeasonActive,
+  sanitizeStoredCustomizationJson,
+  VALID_EMOTE_IDS,
+  validateCustomizationSubmission,
+} from '../customization/catalog.js';
+import {
+  type EmotePlayPayload,
+  type SaveCustomizationPayload,
+} from '../types/world.js';
 
 export interface GlobalWorldRoomOptions {
   worldStore: WorldStore;
@@ -143,6 +153,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
   private nextBlockSeq = 0;
   private vehicleCounter = 1;
   private readonly vehicleLastSavedAtMap = new Map<string, number>();
+  private lastCustomizationSaveAt = new Map<string, number>();
+  private lastEmoteAt = new Map<string, number>();
+  private emoteTimers = new Map<string, { clear: () => void }>();
 
   public async onCreate(options: GlobalWorldRoomOptions): Promise<void> {
     if (!options?.worldStore || !options?.antiGrief) {
@@ -430,6 +443,15 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.respawnPointsCache.set(resolvedAuth.playerKey, parsedRespawn);
 
     const role: PlayerRole = resolvedAuth.isAdmin ? 'admin' : 'player';
+    const isReturningCompleted = Boolean(existing?.profileCompleted);
+    const resolvedDisplayName = isReturningCompleted && existing?.nickname
+      ? existing.nickname
+      : resolvedAuth.nickname;
+    const sanitizedAppearance = sanitizeStoredCustomizationJson(
+      existing?.appearanceJson,
+      resolvedDisplayName,
+      role
+    );
 
     const gameMode =
       role === 'admin' && existing
@@ -449,9 +471,14 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const player = new PlayerSchema();
     player.sessionId = client.sessionId;
     player.playerKey = resolvedAuth.playerKey;
-    player.nickname = resolvedAuth.nickname;
+    player.nickname = resolvedDisplayName;
     player.role = role;
     player.gameMode = gameMode;
+    player.appearanceJson = sanitizedAppearance.json;
+    player.profileCompleted = isReturningCompleted;
+    player.appearanceSeq = 1;
+    player.activeEmote = '';
+    player.emoteSeq = 0;
 
     player.x = rawSpawnX;
     player.y = safeSpawnY;
@@ -519,12 +546,19 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     return {
       sessionId: client.sessionId,
       roomId: this.roomId,
+      playerKey: player.playerKey,
+      nickname: player.nickname,
       worldSeed: this.state.worldSeed,
       timeOfDay: this.state.timeOfDay,
       weather: this.state.weather,
       role: player.role,
       gameMode: player.gameMode,
       isFlying: player.isFlying,
+      profileCompleted: Boolean(player.profileCompleted),
+      requiresCustomization: !player.profileCompleted,
+      appearanceJson: player.appearanceJson,
+      appearanceSeq: player.appearanceSeq,
+      seasonActive: isWinterSeasonActive(),
       spawn: {
         x: player.x,
         y: player.y,
@@ -653,6 +687,30 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     });
   }
 
+  private requireCompletedProfile(client: Client, player: PlayerSchema): boolean {
+    if (player.profileCompleted) return true;
+    try {
+      client.send('error_notice', {
+        message: 'Complete Character Creation before entering the global world.',
+      });
+    } catch {
+      // Ignore closed socket
+    }
+    return false;
+  }
+
+  private clearEmoteTimer(sessionId: string): void {
+    const t = this.emoteTimers.get(sessionId);
+    if (t) {
+      try {
+        t.clear();
+      } catch {
+        // Ignore expired timer
+      }
+      this.emoteTimers.delete(sessionId);
+    }
+  }
+
   private registerMessageHandlers(): void {
     this.onSafeMessage('request_welcome', (client) => {
       const player = this.state.players.get(client.sessionId);
@@ -666,10 +724,154 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       }
     });
 
+    // Authoritative player customization save (ownership strictly bound to session -> playerKey)
+    this.onSafeMessage('save_customization', (client, payload: SaveCustomizationPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+
+      const now = Date.now();
+      const lastSave = this.lastCustomizationSaveAt.get(client.sessionId) ?? 0;
+      if (now - lastSave < 800) {
+        client.send('customization_error', {
+          ok: false,
+          reason: 'Please wait a moment before saving appearance again.',
+          field: 'rate',
+        });
+        return;
+      }
+      this.lastCustomizationSaveAt.set(client.sessionId, now);
+
+      const result = validateCustomizationSubmission(
+        payload?.profile,
+        {
+          level: player.level,
+          kills: player.kills,
+          role: player.role as PlayerRole,
+          seasonActive: isWinterSeasonActive(),
+        },
+        player.nickname
+      );
+      if (!result.ok) {
+        client.send('customization_error', {
+          ok: false,
+          reason: result.reason,
+          field: result.field,
+        });
+        return;
+      }
+
+      const duplicate = this.worldStore.findPlayerByDisplayName(
+        result.profile.displayName,
+        player.playerKey
+      );
+      if (duplicate) {
+        client.send('customization_error', {
+          ok: false,
+          reason: 'That display name is already taken by another player.',
+          field: 'displayName',
+        });
+        return;
+      }
+
+      const wasFirstCompletion = !player.profileCompleted;
+      player.nickname = result.profile.displayName;
+      player.appearanceJson = result.json;
+      player.profileCompleted = true;
+      player.appearanceSeq = ((player.appearanceSeq || 0) + 1) >>> 0;
+      if (player.appearanceSeq === 0) player.appearanceSeq = 1;
+
+      this.worldStore.savePlayerCustomization(
+        player.playerKey,
+        player.nickname,
+        player.appearanceJson,
+        true
+      );
+      this.persistSinglePlayer(player, now, true);
+
+      client.send('customization_saved', {
+        ok: true,
+        displayName: player.nickname,
+        appearanceJson: player.appearanceJson,
+        appearanceSeq: player.appearanceSeq,
+        profileCompleted: true,
+        requiresCustomization: false,
+      });
+
+      this.broadcast('customization_updated', {
+        sessionId: client.sessionId,
+        nickname: player.nickname,
+        appearanceJson: player.appearanceJson,
+        appearanceSeq: player.appearanceSeq,
+        profileCompleted: true,
+      });
+
+      if (wasFirstCompletion) {
+        this.broadcastSystemNotice(`${player.nickname} has arrived in the global world.`, client);
+      }
+    });
+
+    // Server-validated non-combat emote broadcast
+    this.onSafeMessage('emote_play', (client, payload: EmotePlayPayload) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
+
+      const emote = typeof payload.emote === 'string' ? payload.emote.trim().toLowerCase() : '';
+      if (emote === 'stop' || emote === '') {
+        this.clearEmoteTimer(client.sessionId);
+        player.activeEmote = '';
+        player.emoteSeq = (player.emoteSeq + 1) >>> 0;
+        this.broadcast('player_emote', {
+          sessionId: client.sessionId,
+          emote: '',
+          emoteSeq: player.emoteSeq,
+          durationMs: 0,
+        });
+        return;
+      }
+
+      if (!VALID_EMOTE_IDS.has(emote)) return;
+
+      const now = Date.now();
+      const last = this.lastEmoteAt.get(client.sessionId) ?? 0;
+      if (now - last < 850) return;
+      this.lastEmoteAt.set(client.sessionId, now);
+
+      const durationMs =
+        emote === 'sit'
+          ? 0
+          : emote === 'celebrate' || emote === 'dance'
+          ? 4500
+          : 3000;
+
+      this.clearEmoteTimer(client.sessionId);
+      player.activeEmote = emote;
+      player.emoteSeq = (player.emoteSeq + 1) >>> 0;
+
+      this.broadcast('player_emote', {
+        sessionId: client.sessionId,
+        emote,
+        emoteSeq: player.emoteSeq,
+        durationMs,
+      });
+
+      if (durationMs > 0) {
+        const expectedSeq = player.emoteSeq;
+        const timer = this.clock.setTimeout(() => {
+          this.emoteTimers.delete(client.sessionId);
+          const current = this.state.players.get(client.sessionId);
+          if (current && current.emoteSeq === expectedSeq) {
+            current.activeEmote = '';
+          }
+        }, durationMs);
+        this.emoteTimers.set(client.sessionId, timer);
+      }
+    });
+
     // Player movement & animation sync
     this.onSafeMessage('move', (client, payload: MovePayload) => {
       const player = this.state.players.get(client.sessionId);
-      if (!player || player.isDead) return;
+      if (!player || player.isDead || !player.profileCompleted) return;
       if (!this.antiGrief.checkMoveRate(client.sessionId)) return;
       if (
         !payload ||
@@ -687,7 +889,12 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       player.z = payload.z;
       player.yaw = payload.yaw;
       player.pitch = payload.pitch;
-      player.isMoving = Boolean(payload.isMoving);
+      const movingNow = Boolean(payload.isMoving);
+      player.isMoving = movingNow;
+      if (movingNow && player.activeEmote) {
+        this.clearEmoteTimer(client.sessionId);
+        player.activeEmote = '';
+      }
       player.isSneaking = Boolean(payload.isSneaking);
       player.isMining = Boolean(payload.isMining);
       player.isSprinting = Boolean(payload.isSprinting);
@@ -735,6 +942,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('block_update', (client, payload: BlockUpdatePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const role = player.role as PlayerRole;
       const result = this.antiGrief.validateBlockChanges(
@@ -816,6 +1024,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('block_batch', (client, payload: BlockBatchPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !Array.isArray(payload.changes)) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const role = player.role as PlayerRole;
       const source = payload.source || 'build';
@@ -858,6 +1067,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('worldedit', (client, payload: WorldEditPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       if (player.role !== 'admin') {
         client.send('error_notice', { message: 'WorldEdit is restricted to administrators.' });
@@ -944,6 +1154,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('tnt_ignite', (client, payload: TntIgnitePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const role = player.role as PlayerRole;
       const check = this.antiGrief.checkTntIgnition(
@@ -1076,6 +1287,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('container_open', (client, payload: ContainerOpenPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1), payload.z + 0.5 - player.z);
       if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.5) {
@@ -1129,6 +1341,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('container_action', (client, payload: ContainerActionPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1), payload.z + 0.5 - player.z);
       if (player.role !== 'admin' && dist > SERVER_CONFIG.limits.maxReachDistance + 1.5) {
@@ -1378,6 +1591,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('item_drop', (client, payload: ItemDropPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (typeof payload.slotIndex !== 'number' || payload.slotIndex < 0 || payload.slotIndex >= 36) return;
 
       const inv = this.getOrInitInventoryArray(client.sessionId);
@@ -1418,6 +1632,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('spawn_mob', (client, payload: MobSpawnPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (player.role !== 'admin') {
         client.send('error_notice', { message: 'Spawning entities/bosses is admin-only in Global World.' });
         return;
@@ -1443,6 +1658,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('mob_attack', (client, payload: MobAttackPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload || typeof payload.mobId !== 'string') return;
+      if (!this.requireCompletedProfile(client, player)) return;
       const mob = this.state.mobs.get(payload.mobId);
       if (!mob) return;
 
@@ -1472,6 +1688,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('projectile_fire', (client, payload: ProjectileFirePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.checkProjectileRate(client.sessionId)) return;
 
       const { kind, ox, oy, oz, dx, dy, dz } = payload;
@@ -1545,6 +1762,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('trident_strike', (client, payload: TridentStrikePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (player.heldItem !== 'lightning_trident') return;
 
       const isCreative = player.gameMode === 'creative';
@@ -1594,6 +1812,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('ability_use', (client, payload: AbilityUsePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const isCreative = player.gameMode === 'creative';
       let grappleSlotIdx = -1;
@@ -1684,6 +1903,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('equip_mythic_kit', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       const now = Date.now();
       const last = this.lastMythicKitAt.get(client.sessionId) ?? 0;
       if (now - last < 1500) return;
@@ -1711,6 +1931,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('vehicle_spawn', (client, payload: VehicleSpawnPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !payload || !VALID_VEHICLES.has(payload.type)) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (player.role !== 'admin') {
         client.send('error_notice', { message: 'Spawning vehicles is admin-only in Global World.' });
         return;
@@ -1752,6 +1973,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('vehicle_mount', (client, payload: VehicleMountPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       // Check if player already driving any vehicle -> dismount
       let alreadyDriving: VehicleSchema | null = null;
@@ -1797,6 +2019,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (!payload || typeof payload.vehicleId !== 'string') return;
       const v = this.state.vehicles.get(payload.vehicleId);
       if (!v || v.driverSessionId !== client.sessionId) return;
+      const driver = this.state.players.get(client.sessionId);
+      if (!driver || !this.requireCompletedProfile(client, driver)) return;
       if (![payload.x, payload.y, payload.z, payload.yaw, payload.speed].every((n) => typeof n === 'number' && Number.isFinite(n))) {
         return;
       }
@@ -1838,6 +2062,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('chat', (client, payload: ChatPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
+      if (!this.requireCompletedProfile(client, player)) return;
 
       const sanitized = this.antiGrief.sanitizeChatMessage(payload?.text);
       if (!sanitized) {
@@ -1885,6 +2110,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       if (!SERVER_CONFIG.pvp.enabled) return;
       const attacker = this.state.players.get(client.sessionId);
       if (!attacker || attacker.isDead) return;
+      if (!this.requireCompletedProfile(client, attacker)) return;
       if (attacker.gameMode === 'spectator') return;
 
       const targetId = typeof payload?.targetSessionId === 'string' ? payload.targetSessionId.trim() : '';
@@ -2017,7 +2243,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     // Synchronize legitimate PvE environmental damage/healing
     this.onSafeMessage('pve_health', (client, payload: PveHealthDeltaPayload) => {
       const player = this.state.players.get(client.sessionId);
-      if (!player || player.isDead || !payload) return;
+      if (!player || player.isDead || !payload || !player.profileCompleted) return;
       if (player.gameMode === 'creative' || player.gameMode === 'spectator') return;
       if (typeof payload.amount !== 'number' || !Number.isFinite(payload.amount) || payload.amount <= 0) return;
 
@@ -2060,7 +2286,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     // Persist survival inventory, vitals, armor, xp/level, waypoints & advancements
     this.onSafeMessage('save_player_state', (client, payload: PlayerStateSavePayload) => {
       const player = this.state.players.get(client.sessionId);
-      if (!player || !payload) return;
+      if (!player || !payload || !player.profileCompleted) return;
 
       const now = Date.now();
       if (!player.isDead && typeof payload.health === 'number' && Number.isFinite(payload.health)) {
@@ -2143,6 +2369,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('farm_till', (client, payload: FarmTillPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
       if (payload.y <= 1 || payload.y >= CHUNK_HEIGHT - 1) return;
       if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
@@ -2224,6 +2451,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('farm_plant', (client, payload: FarmPlantPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
       if (payload.y <= 1 || payload.y >= CHUNK_HEIGHT - 1) return;
       if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
@@ -2312,6 +2540,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('farm_harvest', (client, payload: FarmHarvestPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
       if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
 
@@ -2331,6 +2560,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('farm_trample', (client, payload: FarmTramplePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || player.isSneaking || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
       if (!this.antiGrief.checkFarmRate(client.sessionId)) return;
 
@@ -2347,6 +2577,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('decor_place', (client, payload: DecorPlacePayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) {
         client.send('error_notice', { message: 'Invalid placement coordinates.' });
         return;
@@ -2663,6 +2894,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('decor_interact', (client, payload: DecorInteractPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
       if (!this.antiGrief.checkDecorRate(client.sessionId)) return;
 
@@ -2838,6 +3070,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('bed_sleep', (client, payload: BedSleepPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
 
       const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1.2), payload.z + 0.5 - player.z);
@@ -2928,6 +3161,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     this.onSafeMessage('seat_sit', (client, payload: SeatSitPayload) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || player.isDead || !payload) return;
+      if (!this.requireCompletedProfile(client, player)) return;
       if (!this.antiGrief.validateCoordinates(payload.x, payload.y, payload.z)) return;
 
       const dist = Math.hypot(payload.x + 0.5 - player.x, payload.y + 0.5 - (player.y + 1.0), payload.z + 0.5 - player.z);
@@ -4165,6 +4399,9 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const wasSleeping = this.sleepingPlayers.delete(sessionId);
     this.sittingPlayers.delete(sessionId);
     this.lastPersistedSignature.delete(sessionId);
+    this.lastCustomizationSaveAt.delete(sessionId);
+    this.lastEmoteAt.delete(sessionId);
+    this.clearEmoteTimer(sessionId);
     if (wasSleeping && this.state?.players) {
       this.broadcastSleepVoteState();
     }
@@ -4178,7 +4415,7 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
     const rp = this.respawnPointsCache.get(player.playerKey);
     const respawnJson = rp !== undefined ? JSON.stringify(rp) : null;
 
-    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.oxygen}|${player.armor}|${player.level}|${player.experience}|${player.kills}|${player.deaths}|${player.isFlying ? 1 : 0}|${inventoryJson || ''}|${waypointsJson || ''}|${advancementsJson || ''}|${respawnJson || ''}`;
+    const sig = `${player.nickname}|${player.role}|${player.gameMode}|${player.x.toFixed(2)}|${player.y.toFixed(2)}|${player.z.toFixed(2)}|${player.yaw.toFixed(2)}|${player.pitch.toFixed(2)}|${player.health}|${player.hunger}|${player.oxygen}|${player.armor}|${player.level}|${player.experience}|${player.kills}|${player.deaths}|${player.isFlying ? 1 : 0}|${player.profileCompleted ? 1 : 0}|${player.appearanceJson || ''}|${inventoryJson || ''}|${waypointsJson || ''}|${advancementsJson || ''}|${respawnJson || ''}`;
     if (!force && this.lastPersistedSignature.get(player.sessionId) === sig) {
       return;
     }
@@ -4207,6 +4444,8 @@ export class GlobalWorldRoom extends Room<{ state: GlobalWorldState }> {
       waypointsJson,
       advancementsJson,
       respawnJson,
+      appearanceJson: player.appearanceJson || null,
+      profileCompleted: Boolean(player.profileCompleted),
       firstSeen,
       lastSeen: now,
     });

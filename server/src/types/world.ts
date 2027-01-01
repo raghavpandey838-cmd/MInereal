@@ -517,6 +517,8 @@ export interface PersistedPlayerRecord {
   waypointsJson?: string | null;
   advancementsJson?: string | null;
   respawnJson?: string | null;
+  appearanceJson?: string | null;
+  profileCompleted?: boolean;
   firstSeen: number;
   lastSeen: number;
 }
@@ -770,4 +772,12 @@ export interface AdminWardenEntry {
 
 export interface AdminWardensPayload {
   wardens: AdminWardenEntry[];
+}
+
+export interface SaveCustomizationPayload {
+  profile: Record<string, unknown>;
+}
+
+export interface EmotePlayPayload {
+  emote: string;
 }

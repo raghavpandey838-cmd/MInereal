@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@colyseus/sdk';
+import { completeTestProfile } from './testProfileHelper.js';
 import { type BlockDelta, BlockType, type ContainerStateData } from '../types/world.js';
 import { GlobalWorldState } from '../schema/WorldState.js';
 import { WorldStore } from '../persistence/WorldStore.js';
@@ -279,6 +280,8 @@ async function runMultiplayerAndPersistenceTests(): Promise<void> {
       nickname: 'FarmerBob',
       playerKey: 'farm_bob_02',
     });
+    await completeTestProfile(roomA, 'FarmerAlice');
+    await completeTestProfile(roomB, 'FarmerBob');
 
     assert.equal(roomA.roomId, 'main_public_world');
     assert.equal(roomB.roomId, 'main_public_world');

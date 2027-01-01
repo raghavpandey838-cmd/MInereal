@@ -97,6 +97,15 @@ import { AdvancementsModal } from './components/AdvancementsModal';
 import { F3DebugScreen } from './components/F3DebugScreen';
 import { TouchControls } from './components/TouchControls';
 import { WardenTrackerPanel } from './components/WardenTrackerPanel';
+import { CharacterCreatorModal } from './components/CharacterCreatorModal';
+import {
+  type EmoteId,
+  isWinterSeasonActive,
+  loadLocalCustomization,
+  parseCustomizationJson,
+  type PlayerCustomizationProfile,
+  saveLocalCustomization,
+} from './game/customization';
 
 type ModalType =
   | 'none'
@@ -303,6 +312,42 @@ export default function App() {
   const [spawnProtectionSec, setSpawnProtectionSec] = useState<number>(0);
   const [pvpDeathInfo, setPvpDeathInfo] = useState<{ killerName: string; weaponName: string } | null>(null);
   const [isRespawningMp, setIsRespawningMp] = useState<boolean>(false);
+  const [playerCustomization, setPlayerCustomization] = useState<PlayerCustomizationProfile>(() =>
+    loadLocalCustomization('Explorer')
+  );
+  const [customizationModalOpen, setCustomizationModalOpen] = useState<boolean>(false);
+  const [requiresCustomization, setRequiresCustomization] = useState<boolean>(false);
+  const [customizationSaving, setCustomizationSaving] = useState<boolean>(false);
+  const [customizationError, setCustomizationError] = useState<string | null>(null);
+  const [playerAccountKey, setPlayerAccountKey] = useState<string | null>(null);
+  const [mpSeasonActive, setMpSeasonActive] = useState<boolean>(() => isWinterSeasonActive());
+  const triggerEmoteRef = useRef<(emote?: EmoteId) => void>(() => {});
+  const requiresCustomizationRef = useRef<boolean>(false);
+  requiresCustomizationRef.current = requiresCustomization;
+  const customizationModalOpenRef = useRef<boolean>(false);
+  customizationModalOpenRef.current = customizationModalOpen;
+  const localAppearanceSeqRef = useRef<number>(-1);
+  const pendingAppearanceBySessionRef = useRef<
+    Map<
+      string,
+      {
+        nickname: string;
+        appearanceJson: string;
+        appearanceSeq: number;
+        profileCompleted: boolean;
+      }
+    >
+  >(new Map());
+  const remoteEmoteSeqRef = useRef<Map<string, number>>(new Map());
+  triggerEmoteRef.current = (overrideEmote?: EmoteId) => {
+    const emote = overrideEmote || playerCustomization.defaultEmote;
+    if (sessionMode === 'multiplayer' && requiresCustomizationRef.current) return;
+    engineRef.current?.playerModel.triggerEmote(emote);
+    if (sessionMode === 'multiplayer' && networkClientRef.current) {
+      networkClientRef.current.sendEmote(emote);
+    }
+    showToast(`Emote: ${emote}`);
+  };
   const networkClientRef = useRef<MultiplayerClient | null>(null);
   const remotePlayersRef = useRef<Map<string, PlayerModel>>(new Map());
   const remotePlayerStatesRef = useRef<Map<string, RemotePlayerState>>(new Map());
@@ -570,6 +615,8 @@ export default function App() {
     remotePlayersRef.current.forEach((model) => model.dispose());
     remotePlayersRef.current.clear();
     remotePlayerStatesRef.current.clear();
+    pendingAppearanceBySessionRef.current.clear();
+    remoteEmoteSeqRef.current.clear();
   }, []);
 
   const toggleFlightSafe = useCallback(() => {
@@ -1171,7 +1218,9 @@ export default function App() {
     const vehicles = new VehicleManager(scene);
     const hand = new HandRenderer(camera);
     const highlighter = new BlockHighlightManager(scene);
-    const playerModel = new PlayerModel(scene);
+    const playerModel = new PlayerModel(scene, {
+      customization: loadLocalCustomization('Explorer'),
+    });
     const playerLight = new THREE.PointLight(0xffb454, 0, 14, 1.75);
     scene.add(playerLight);
 
@@ -1257,6 +1306,16 @@ export default function App() {
 
       const targetTag = (e.target as HTMLElement | null)?.tagName;
       const isTextInputFocused = targetTag === 'INPUT' || targetTag === 'TEXTAREA';
+
+      if (customizationModalOpenRef.current) {
+        if (e.code === 'Escape' && !requiresCustomizationRef.current) {
+          e.preventDefault();
+          setCustomizationError(null);
+          setCustomizationModalOpen(false);
+          if (curState === 'playing') tryLockPointer();
+        }
+        return;
+      }
 
       if (curState === 'playing' && (chatOpen || isTextInputFocused)) {
         if (e.code === 'Escape' && chatOpen) {
@@ -1488,6 +1547,9 @@ export default function App() {
 
       // G: Pick Block
       if (e.code === 'KeyG' && !e.repeat) handlePickBlock();
+
+      // K: Trigger default Emote
+      if (e.code === 'KeyK' && !e.repeat) triggerEmoteRef.current();
 
       // V: Toggle Vein Miner
       if (e.code === 'KeyV' && !e.repeat) {
@@ -4265,6 +4327,7 @@ export default function App() {
     try {
       await networkClientRef.current?.disconnect();
       clearRemotePlayers();
+      localAppearanceSeqRef.current = -1;
       engine.vehicles.clearAll();
       engine.entities.clearAll();
       engine.entities.isMultiplayer = true;
@@ -4323,38 +4386,80 @@ export default function App() {
         },
         onPlayerJoin: (remote: RemotePlayerState) => {
           if (remote.sessionId === client.getSessionId()) return;
-          remotePlayerStatesRef.current.set(remote.sessionId, remote);
+          const pendingApp = pendingAppearanceBySessionRef.current.get(remote.sessionId);
+          const incomingSeq = typeof remote.appearanceSeq === 'number' ? remote.appearanceSeq : 0;
+          const mergedRemote: RemotePlayerState =
+            pendingApp && pendingApp.appearanceSeq >= incomingSeq
+              ? {
+                  ...remote,
+                  nickname: pendingApp.nickname,
+                  appearanceJson: pendingApp.appearanceJson,
+                  appearanceSeq: pendingApp.appearanceSeq,
+                  profileCompleted: pendingApp.profileCompleted,
+                }
+              : remote;
+          if (!pendingApp || incomingSeq >= pendingApp.appearanceSeq) {
+            pendingAppearanceBySessionRef.current.set(remote.sessionId, {
+              nickname: mergedRemote.nickname,
+              appearanceJson: mergedRemote.appearanceJson || '',
+              appearanceSeq: typeof mergedRemote.appearanceSeq === 'number' ? mergedRemote.appearanceSeq : 0,
+              profileCompleted: Boolean(mergedRemote.profileCompleted),
+            });
+          }
+          remotePlayerStatesRef.current.set(remote.sessionId, mergedRemote);
           const eng = engineRef.current;
           if (!eng) return;
           let model = remotePlayersRef.current.get(remote.sessionId);
           if (!model) {
             model = new PlayerModel(eng.scene, {
-              nickname: remote.nickname,
-              role: remote.role,
+              nickname: mergedRemote.nickname,
+              role: mergedRemote.role,
               isRemote: true,
             });
             remotePlayersRef.current.set(remote.sessionId, model);
           }
-          model.setRemoteTarget(remote);
+          model.setRemoteTarget(mergedRemote);
         },
         onPlayerUpdate: (remote: RemotePlayerState) => {
           if (remote.sessionId === client.getSessionId()) return;
-          remotePlayerStatesRef.current.set(remote.sessionId, remote);
+          const pendingApp = pendingAppearanceBySessionRef.current.get(remote.sessionId);
+          const incomingSeq = typeof remote.appearanceSeq === 'number' ? remote.appearanceSeq : 0;
+          const mergedRemote: RemotePlayerState =
+            pendingApp && pendingApp.appearanceSeq > incomingSeq
+              ? {
+                  ...remote,
+                  nickname: pendingApp.nickname,
+                  appearanceJson: pendingApp.appearanceJson,
+                  appearanceSeq: pendingApp.appearanceSeq,
+                  profileCompleted: pendingApp.profileCompleted,
+                }
+              : remote;
+          if (!pendingApp || incomingSeq >= pendingApp.appearanceSeq) {
+            pendingAppearanceBySessionRef.current.set(remote.sessionId, {
+              nickname: mergedRemote.nickname,
+              appearanceJson: mergedRemote.appearanceJson || '',
+              appearanceSeq: typeof mergedRemote.appearanceSeq === 'number' ? mergedRemote.appearanceSeq : 0,
+              profileCompleted: Boolean(mergedRemote.profileCompleted),
+            });
+          }
+          remotePlayerStatesRef.current.set(remote.sessionId, mergedRemote);
           const eng = engineRef.current;
           if (!eng) return;
           let model = remotePlayersRef.current.get(remote.sessionId);
           if (!model) {
             model = new PlayerModel(eng.scene, {
-              nickname: remote.nickname,
-              role: remote.role,
+              nickname: mergedRemote.nickname,
+              role: mergedRemote.role,
               isRemote: true,
             });
             remotePlayersRef.current.set(remote.sessionId, model);
           }
-          model.setRemoteTarget(remote);
+          model.setRemoteTarget(mergedRemote);
         },
         onPlayerLeave: (sessionId: string) => {
           remotePlayerStatesRef.current.delete(sessionId);
+          pendingAppearanceBySessionRef.current.delete(sessionId);
+          remoteEmoteSeqRef.current.delete(sessionId);
           const model = remotePlayersRef.current.get(sessionId);
           if (model) {
             model.dispose();
@@ -4383,6 +4488,83 @@ export default function App() {
           }
         },
         onNotice: (msg) => showToast(msg),
+        onCustomizationSaved: (saved) => {
+          setCustomizationSaving(false);
+          setCustomizationError(null);
+          const savedSeq =
+            typeof saved.appearanceSeq === 'number' && Number.isFinite(saved.appearanceSeq)
+              ? saved.appearanceSeq
+              : localAppearanceSeqRef.current + 1;
+          if (savedSeq < localAppearanceSeqRef.current) {
+            return;
+          }
+          localAppearanceSeqRef.current = savedSeq;
+          const nextProfile = parseCustomizationJson(saved.appearanceJson, saved.displayName || 'Explorer', stateRefs.current.playerRole);
+          if (saved.displayName) nextProfile.displayName = saved.displayName;
+          setPlayerCustomization(nextProfile);
+          saveLocalCustomization(nextProfile);
+          engineRef.current?.playerModel.applyCustomization(nextProfile);
+          const wasMandatory = requiresCustomizationRef.current;
+          setRequiresCustomization(false);
+          setCustomizationModalOpen(false);
+          showToast(`Saved appearance as ${saved.displayName}`);
+          if (wasMandatory && stateRefs.current.gameState === 'playing') {
+            tryLockPointer();
+          }
+        },
+        onCustomizationError: (reason) => {
+          setCustomizationSaving(false);
+          setCustomizationError(reason);
+        },
+        onCustomizationUpdated: (payload) => {
+          if (payload.sessionId === client.getSessionId()) return;
+          const existing = pendingAppearanceBySessionRef.current.get(payload.sessionId);
+          const incomingSeq =
+            typeof payload.appearanceSeq === 'number' && Number.isFinite(payload.appearanceSeq)
+              ? payload.appearanceSeq
+              : (existing?.appearanceSeq ?? 0) + 1;
+          if (existing && incomingSeq < existing.appearanceSeq) {
+            return;
+          }
+          pendingAppearanceBySessionRef.current.set(payload.sessionId, {
+            nickname: payload.nickname,
+            appearanceJson: payload.appearanceJson,
+            appearanceSeq: incomingSeq,
+            profileCompleted: payload.profileCompleted,
+          });
+          const prev = remotePlayerStatesRef.current.get(payload.sessionId);
+          if (prev) {
+            const updated: RemotePlayerState = {
+              ...prev,
+              nickname: payload.nickname,
+              appearanceJson: payload.appearanceJson,
+              appearanceSeq: incomingSeq,
+              profileCompleted: payload.profileCompleted,
+            };
+            remotePlayerStatesRef.current.set(payload.sessionId, updated);
+            remotePlayersRef.current.get(payload.sessionId)?.setRemoteTarget(updated);
+          }
+        },
+        onPlayerEmote: (payload) => {
+          const prevSeq = remoteEmoteSeqRef.current.get(payload.sessionId) ?? 0;
+          if (typeof payload.emoteSeq === 'number' && payload.emoteSeq < prevSeq) {
+            return;
+          }
+          if (typeof payload.emoteSeq === 'number') {
+            remoteEmoteSeqRef.current.set(payload.sessionId, payload.emoteSeq);
+          }
+          if (payload.sessionId === client.getSessionId()) {
+            engineRef.current?.playerModel.triggerEmote(
+              payload.emote as EmoteId | '',
+              payload.durationMs
+            );
+            return;
+          }
+          remotePlayersRef.current.get(payload.sessionId)?.triggerEmote(
+            payload.emote as EmoteId | '',
+            payload.durationMs
+          );
+        },
         onBlockBatch: (changes) => {
           const eng = engineRef.current;
           if (!eng) return;
@@ -4919,6 +5101,30 @@ export default function App() {
           } else {
             setAdminWardens([]);
           }
+          if (welcome.playerKey) setPlayerAccountKey(welcome.playerKey);
+          if (typeof welcome.seasonActive === 'boolean') setMpSeasonActive(welcome.seasonActive);
+          if (welcome.appearanceJson) {
+            localAppearanceSeqRef.current =
+              typeof welcome.appearanceSeq === 'number' && Number.isFinite(welcome.appearanceSeq)
+                ? welcome.appearanceSeq
+                : 1;
+            const parsedLook = parseCustomizationJson(
+              welcome.appearanceJson,
+              welcome.nickname || 'Explorer',
+              welcome.role
+            );
+            if (welcome.nickname) parsedLook.displayName = welcome.nickname;
+            setPlayerCustomization(parsedLook);
+            engineRef.current?.playerModel.applyCustomization(parsedLook);
+          }
+          if (welcome.requiresCustomization) {
+            setRequiresCustomization(true);
+            setCustomizationModalOpen(true);
+            setCustomizationError(null);
+            if (document.pointerLockElement) document.exitPointerLock();
+          } else {
+            setRequiresCustomization(false);
+          }
           setPvpKills(welcome.kills ?? 0);
           setPvpDeaths(welcome.deaths ?? 0);
           if (welcome.weather) {
@@ -5054,6 +5260,23 @@ export default function App() {
       setGameMode(welcome.gameMode);
       setIsFlying(welcome.role === 'admin' ? welcome.isFlying : false);
       setWardenPresenceCount(welcome.wardenCount ?? 0);
+      setPlayerAccountKey(welcome.playerKey || null);
+      if (typeof welcome.seasonActive === 'boolean') setMpSeasonActive(welcome.seasonActive);
+      localAppearanceSeqRef.current =
+        typeof welcome.appearanceSeq === 'number' && Number.isFinite(welcome.appearanceSeq)
+          ? welcome.appearanceSeq
+          : 1;
+      const serverLook = parseCustomizationJson(
+        welcome.appearanceJson,
+        welcome.nickname || nickname || 'Explorer',
+        welcome.role
+      );
+      if (welcome.nickname) serverLook.displayName = welcome.nickname;
+      setPlayerCustomization(serverLook);
+      engine.playerModel.applyCustomization(serverLook);
+      const mustCreate = Boolean(welcome.requiresCustomization);
+      setRequiresCustomization(mustCreate);
+      setCustomizationError(null);
       if (welcome.role === 'admin') {
         client.sendAdminListWardens();
       } else {
@@ -5250,12 +5473,18 @@ export default function App() {
       lookTouchRef.current.id = null;
       mpStateReadyRef.current = true;
       setGameState('playing');
-      showToast(
-        welcome.role === 'admin'
-          ? 'Connected to Global World as ADMIN'
-          : 'Joined Global Public World (Survival)'
-      );
-      tryLockPointer();
+      if (mustCreate) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        setCustomizationModalOpen(true);
+        showToast('Create your character to enter the Global World!');
+      } else {
+        showToast(
+          welcome.role === 'admin'
+            ? 'Connected to Global World as ADMIN'
+            : 'Joined Global Public World (Survival)'
+        );
+        tryLockPointer();
+      }
     } catch (err: any) {
       mpStateReadyRef.current = false;
       setMpError(err?.message || 'Failed to connect to Global World server.');
@@ -5535,6 +5764,10 @@ export default function App() {
           hasSavedWorld={hasSavedWorld}
           onLoadSavedWorld={handleLoadWorld}
           onJoinGlobalWorld={handleJoinGlobalWorld}
+          onOpenCustomization={() => {
+            setCustomizationError(null);
+            setCustomizationModalOpen(true);
+          }}
           isConnectingMp={isConnectingMp}
           mpError={mpError}
         />
@@ -6041,6 +6274,12 @@ export default function App() {
           hasSavedWorld={hasSavedWorld}
           onOpenAdvancements={() => setActiveModal('advancements')}
           onOpenSettings={() => setActiveModal('settings')}
+          onOpenCustomization={() => {
+            setActiveModal('none');
+            setCustomizationError(null);
+            setCustomizationModalOpen(true);
+          }}
+          onTriggerEmote={(em) => triggerEmoteRef.current(em)}
           onQuitToTitle={() => {
             setActiveContainerCoord(null);
             setServerFurnaceContainer(null);
@@ -6072,6 +6311,11 @@ export default function App() {
               setIsChatOpen(false);
               setIsPlayersOpen(false);
               setUnreadChatCount(0);
+              setRequiresCustomization(false);
+              setCustomizationModalOpen(false);
+              setCustomizationError(null);
+              setCustomizationSaving(false);
+              setPlayerAccountKey(null);
             } else {
               handleSaveWorld();
             }
@@ -6274,6 +6518,51 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Character Creator / Customization Studio */}
+      <CharacterCreatorModal
+        open={customizationModalOpen}
+        mandatory={sessionMode === 'multiplayer' && requiresCustomization}
+        initialProfile={playerCustomization}
+        unlockContext={{
+          level: playerStats.level,
+          kills: pvpKills,
+          role: playerRole,
+          seasonActive: mpSeasonActive,
+        }}
+        accountKey={playerAccountKey}
+        saving={customizationSaving}
+        serverError={customizationError}
+        onSave={(profile) => {
+          if (sessionMode === 'multiplayer' && networkClientRef.current) {
+            setCustomizationSaving(true);
+            setCustomizationError(null);
+            const sent = networkClientRef.current.sendSaveCustomization(profile);
+            if (!sent) {
+              setCustomizationSaving(false);
+              setCustomizationError('Not connected to server. Please try again.');
+            }
+          } else {
+            setPlayerCustomization(profile);
+            saveLocalCustomization(profile);
+            engineRef.current?.playerModel.applyCustomization(profile);
+            setCustomizationError(null);
+            setCustomizationModalOpen(false);
+            showToast(`Saved look for ${profile.displayName}`);
+            if (gameState === 'playing') {
+              tryLockPointer();
+            }
+          }
+        }}
+        onClose={
+          sessionMode === 'multiplayer' && requiresCustomization
+            ? undefined
+            : () => {
+                setCustomizationError(null);
+                setCustomizationModalOpen(false);
+              }
+        }
+      />
     </div>
   );
 }

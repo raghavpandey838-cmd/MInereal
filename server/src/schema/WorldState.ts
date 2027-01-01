@@ -43,6 +43,11 @@ export class PlayerSchema extends Schema {
   @type('uint32') deaths: number = 0;
   @type('boolean') isDead: boolean = false;
   @type('boolean') isSpawnProtected: boolean = false;
+  @type('string') appearanceJson: string = '';
+  @type('boolean') profileCompleted: boolean = false;
+  @type('uint32') appearanceSeq: number = 0;
+  @type('string') activeEmote: string = '';
+  @type('uint32') emoteSeq: number = 0;
 }
 
 export class MobSchema extends Schema {

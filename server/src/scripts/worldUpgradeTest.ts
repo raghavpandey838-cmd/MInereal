@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@colyseus/sdk';
+import { completeTestProfile } from './testProfileHelper.js';
 import { DEFAULT_WORLD_SEED as SERVER_DEFAULT_SEED, TerrainHelper, type BiomeId } from '../world/TerrainHelper.js';
 import { WorldStore } from '../persistence/WorldStore.js';
 import { GlobalWorldState, PlayerSchema } from '../schema/WorldState.js';
@@ -304,6 +305,7 @@ async function testMythicKitAndDurabilitySync(): Promise<void> {
       nickname: 'MythicTester',
       gameMode: 'survival',
     });
+    await completeTestProfile(room, 'MythicTester');
 
     let lastInvSync: { inventoryJson: string; reason?: string } | null = null;
     room.onMessage('welcome', () => {});
@@ -467,6 +469,7 @@ async function testMythicKitAndDurabilitySync(): Promise<void> {
       nickname: 'SpoofTester',
       gameMode: 'survival',
     });
+    await completeTestProfile(spoofClient, 'SpoofTester');
     let spoofLightningCount = 0;
     spoofClient.onMessage('lightning_fx', () => {
       spoofLightningCount++;
@@ -617,6 +620,8 @@ async function testMythicKitAndDurabilitySync(): Promise<void> {
       nickname: 'TotemVictim',
       gameMode: 'survival',
     });
+    await completeTestProfile(adminRoom, 'AuditHero');
+    await completeTestProfile(victimRoom, 'TotemVictim');
     const pvpHitsSeenByAdmin: { targetSessionId: string; newHealth: number; totemSaved?: boolean }[] = [];
     const pvpDeathsSeenByAdmin: { victimSessionId: string }[] = [];
     const totemFxSeenByAdmin: { sessionId: string; kind: string; health?: number; isDead?: boolean }[] = [];

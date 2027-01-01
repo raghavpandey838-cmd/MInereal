@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@colyseus/sdk';
+import { completeTestProfile } from './testProfileHelper.js';
 import {
   type BlockDelta,
   BlockType,
@@ -352,6 +353,8 @@ async function runMultiplayerAndPersistenceTests(): Promise<void> {
       nickname: 'BuilderBob',
       playerKey: 'decor_bob_02',
     });
+    await completeTestProfile(roomA, 'BuilderAlice');
+    await completeTestProfile(roomB, 'BuilderBob');
 
     assert.equal(roomA.roomId, 'main_public_world');
     assert.equal(roomB.roomId, 'main_public_world');
@@ -435,6 +438,7 @@ async function runMultiplayerAndPersistenceTests(): Promise<void> {
       playerKey: 'decor_admin_00',
       adminPasscode: TEST_ADMIN_PASSCODE,
     });
+    await completeTestProfile(adminRoom, 'TimeKeeper');
     await delay(100);
 
     // Base site at (120, 40, 120)

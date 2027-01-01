@@ -4,6 +4,16 @@
  */
 
 import assert from 'node:assert/strict';
+import { createServerDefaultCustomization } from '../customization/catalog.js';
+
+async function completeClientProfile(client: any, name: string): Promise<void> {
+  const safeName = name.replace(/[^a-zA-Z0-9_\- ]/g, '').trim().slice(0, 18) || 'NetTester';
+  client.sendSaveCustomization({
+    ...createServerDefaultCustomization(safeName, 'player'),
+    displayName: safeName,
+  });
+  await new Promise((r) => setTimeout(r, 120));
+}
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -216,6 +226,7 @@ async function run(): Promise<void> {
       `http://127.0.0.1:${TEST_PORT}`
     );
     await clientAlice.connect('AliceNet');
+    await completeClientProfile(clientAlice, 'AliceNet');
 
     (globalThis as any).localStorage = createMemoryStorage('nettest_bob_key_02');
     const clientBob = new MultiplayerClient(
@@ -228,6 +239,7 @@ async function run(): Promise<void> {
       `http://127.0.0.1:${TEST_PORT}`
     );
     await clientBob.connect('BobNet');
+    await completeClientProfile(clientBob, 'BobNet');
 
     // Move Alice near (10, 42, 10) and execute 4 edits so Bob's lastAppliedSeq('10,42,10') >= 4
     clientAlice.sendMove({
@@ -447,6 +459,7 @@ async function run(): Promise<void> {
       `http://127.0.0.1:${TEST_PORT}`
     );
     const attackerWelcome = await pvpAttacker.connect('PvpAttacker');
+    await completeClientProfile(pvpAttacker, 'PvpAttacker');
 
     (globalThis as any).localStorage = createMemoryStorage('nettest_pvp_defender_02');
     const pvpDefender = new MultiplayerClient(
@@ -456,6 +469,7 @@ async function run(): Promise<void> {
       `http://127.0.0.1:${TEST_PORT}`
     );
     const defenderWelcome = await pvpDefender.connect('PvpDefender');
+    await completeClientProfile(pvpDefender, 'PvpDefender');
 
     pvpAttacker.sendMove({
       x: 120,
@@ -531,6 +545,7 @@ async function run(): Promise<void> {
     (globalThis as any).localStorage = createMemoryStorage('nettest_flush_key_01');
     const flushClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
     await flushClient.connect('FlushTester');
+    await completeClientProfile(flushClient, 'FlushTester');
     flushClient.sendPlayerState({ health: 19, hunger: 18, clientInvSeq: 1, inventoryJson: invJsonA }, true);
     await delay(40);
     // Throttled update within 1500ms window must queue and flush cleanly on immediate disconnect()
@@ -554,6 +569,7 @@ async function run(): Promise<void> {
     (globalThis as any).localStorage = createMemoryStorage('nettest_breaker_02');
     const breakerClient = new MultiplayerClient({}, `http://127.0.0.1:${TEST_PORT}`);
     await breakerClient.connect('ChestBreaker');
+    await completeClientProfile(breakerClient, 'ChestBreaker');
 
     flushVerifyClient.sendMove({
       x: 44,
@@ -637,6 +653,7 @@ async function run(): Promise<void> {
     );
     reconnQueueClientRef = reconnQueueClient;
     await reconnQueueClient.connect('QueuePersistUser');
+    await completeClientProfile(reconnQueueClient, 'QueuePersistUser');
 
     // Drop server cleanly, buffer a local state mutation while reconnecting, then restart server and recover
     await server.shutdown();

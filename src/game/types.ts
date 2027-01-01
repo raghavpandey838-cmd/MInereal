@@ -607,6 +607,11 @@ export interface RemotePlayerState {
   deaths: number;
   isDead: boolean;
   isSpawnProtected: boolean;
+  appearanceJson?: string;
+  appearanceSeq?: number;
+  profileCompleted?: boolean;
+  activeEmote?: string;
+  emoteSeq?: number;
 }
 
 export interface RemoteMobState {
@@ -731,6 +736,13 @@ export interface WelcomeSnapshot {
   sleepVote?: SleepVoteState;
   modifiedBlockCount?: number;
   wardenCount?: number;
+  playerKey?: string;
+  nickname?: string;
+  requiresCustomization?: boolean;
+  profileCompleted?: boolean;
+  appearanceJson?: string | null;
+  appearanceSeq?: number;
+  seasonActive?: boolean;
 }
 
 export type BlockNetworkSource = 'build' | 'vein' | 'gravity' | 'fluid' | 'worldedit' | 'tnt' | 'farming' | 'decor';
@@ -907,6 +919,27 @@ export interface OnlinePlayerEntry {
   deaths: number;
   isDead: boolean;
   isSpawnProtected: boolean;
+  appearanceJson?: string;
+  appearanceSeq?: number;
+  profileCompleted?: boolean;
+}
+
+export interface CustomizationSavedPayload {
+  ok: boolean;
+  displayName?: string;
+  appearanceJson?: string;
+  appearanceSeq?: number;
+  profileCompleted?: boolean;
+  requiresCustomization?: boolean;
+  reason?: string;
+  field?: string;
+}
+
+export interface PlayerEmoteEventPayload {
+  sessionId: string;
+  emote: string;
+  emoteSeq: number;
+  durationMs: number;
 }
 
 export interface WardenPresencePayload {

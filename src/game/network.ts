@@ -18,6 +18,7 @@ import {
   ContainerClosedInboundPayload,
   ContainerKind,
   ContainerStateInbound,
+  CustomizationSavedPayload,
   DecorRecord,
   DecorStateData,
   GameMode,
@@ -30,6 +31,7 @@ import {
   MoveOutboundPayload,
   NetworkBlockDelta,
   OnlinePlayerEntry,
+  PlayerEmoteEventPayload,
   PlayerFxInboundPayload,
   PlayerRole,
   ProjectileKind,
@@ -50,6 +52,7 @@ import {
   WeatherType,
   WelcomeSnapshot,
 } from './types';
+import { type EmoteId, type PlayerCustomizationProfile } from './customization';
 
 const PUBLIC_ROOM_NAME = 'global_world';
 const PUBLIC_ROOM_ID = 'main_public_world';
@@ -96,6 +99,11 @@ interface ServerPlayerSchemaLike {
   deaths?: number;
   isDead?: boolean;
   isSpawnProtected?: boolean;
+  appearanceJson?: string;
+  appearanceSeq?: number;
+  profileCompleted?: boolean;
+  activeEmote?: string;
+  emoteSeq?: number;
 }
 
 interface ServerMobSchemaLike {
@@ -221,6 +229,16 @@ export interface MultiplayerHandlers {
   onMobHit?: (payload: MobHitInboundPayload) => void;
   onBossDefeated?: (payload: BossDefeatedInboundPayload) => void;
   onItemPickup?: (payload: ItemPickupInboundPayload) => void;
+  onCustomizationSaved?: (payload: CustomizationSavedPayload) => void;
+  onCustomizationError?: (reason: string, field?: string) => void;
+  onCustomizationUpdated?: (payload: {
+    sessionId: string;
+    nickname: string;
+    appearanceJson: string;
+    appearanceSeq?: number;
+    profileCompleted: boolean;
+  }) => void;
+  onPlayerEmote?: (payload: PlayerEmoteEventPayload) => void;
 }
 
 function getOrCreatePlayerKey(): string {
@@ -1044,6 +1062,9 @@ export class MultiplayerClient {
         deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
         isDead: Boolean(p.isDead),
         isSpawnProtected: role === 'admin' ? false : Boolean(p.isSpawnProtected),
+        appearanceJson: typeof p.appearanceJson === 'string' ? p.appearanceJson : undefined,
+        appearanceSeq: typeof p.appearanceSeq === 'number' && Number.isFinite(p.appearanceSeq) ? p.appearanceSeq : 0,
+        profileCompleted: Boolean(p.profileCompleted),
       });
     });
 
@@ -1222,6 +1243,46 @@ export class MultiplayerClient {
       if (payload?.message) {
         this.handlers.onNotice?.(payload.message);
       }
+    });
+
+    room.onMessage('customization_saved', (payload: CustomizationSavedPayload) => {
+      if (this.room !== room) return;
+      this.handlers.onCustomizationSaved?.(payload);
+      this.emitRosterSnapshot(room);
+    });
+
+    room.onMessage('customization_error', (payload: { reason?: string; field?: string }) => {
+      if (this.room !== room) return;
+      this.handlers.onCustomizationError?.(payload?.reason || 'Unable to save appearance.', payload?.field);
+    });
+
+    room.onMessage(
+      'customization_updated',
+      (payload: {
+        sessionId?: string;
+        nickname?: string;
+        appearanceJson?: string;
+        appearanceSeq?: number;
+        profileCompleted?: boolean;
+      }) => {
+        if (this.room !== room || !payload?.sessionId) return;
+        this.handlers.onCustomizationUpdated?.({
+          sessionId: payload.sessionId,
+          nickname: payload.nickname || 'Player',
+          appearanceJson: payload.appearanceJson || '',
+          appearanceSeq:
+            typeof payload.appearanceSeq === 'number' && Number.isFinite(payload.appearanceSeq)
+              ? payload.appearanceSeq
+              : undefined,
+          profileCompleted: Boolean(payload.profileCompleted),
+        });
+        this.emitRosterSnapshot(room);
+      }
+    );
+
+    room.onMessage('player_emote', (payload: PlayerEmoteEventPayload) => {
+      if (this.room !== room || !payload?.sessionId) return;
+      this.handlers.onPlayerEmote?.(payload);
     });
 
     room.onMessage(
@@ -1983,6 +2044,14 @@ export class MultiplayerClient {
     this.safeSend('seat_leave', {});
   }
 
+  public sendSaveCustomization(profile: PlayerCustomizationProfile): boolean {
+    return this.safeSend('save_customization', { profile });
+  }
+
+  public sendEmote(emote: EmoteId | 'stop'): boolean {
+    return this.safeSend('emote_play', { emote });
+  }
+
   public sendMobAttack(mobId: string, isCrit: boolean = false): void {
     if (!mobId) return;
     this.safeSend('mob_attack', { mobId, isCrit });
@@ -2273,6 +2342,11 @@ function toRemoteSnapshot(sessionId: string, p: ServerPlayerSchemaLike): RemoteP
     deaths: typeof p.deaths === 'number' && Number.isFinite(p.deaths) ? p.deaths : 0,
     isDead: Boolean(p.isDead),
     isSpawnProtected: role === 'admin' ? false : Boolean(p.isSpawnProtected),
+    appearanceJson: typeof p.appearanceJson === 'string' ? p.appearanceJson : undefined,
+    appearanceSeq: typeof p.appearanceSeq === 'number' && Number.isFinite(p.appearanceSeq) ? p.appearanceSeq : 0,
+    profileCompleted: Boolean(p.profileCompleted),
+    activeEmote: typeof p.activeEmote === 'string' ? p.activeEmote : '',
+    emoteSeq: typeof p.emoteSeq === 'number' && Number.isFinite(p.emoteSeq) ? p.emoteSeq : 0,
   };
 }
 
