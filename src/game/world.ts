@@ -36,6 +36,7 @@ import {
 } from './constants';
 import { TextureManager } from './textures';
 import { DecorRenderer } from './decorRenderer';
+import { applyAtlasTextureFiltering, TextureFilteringMode } from './graphicsManager';
 
 function chunkHash(cx: number, cz: number): number {
   return (cx + 524288) * 1048576 + (cz + 524288);
@@ -58,15 +59,21 @@ export class VoxelWorld {
 
   public noise: SimplexNoise;
   public generator: WorldGenerator;
-  public atlasTexture: THREE.CanvasTexture;
-  public normalTexture: THREE.CanvasTexture;
-  public roughnessTexture: THREE.CanvasTexture;
-  public emissiveTexture: THREE.CanvasTexture;
+  public atlasTexture: THREE.Texture;
+  public normalTexture: THREE.Texture;
+  public roughnessTexture: THREE.Texture;
+  public metalnessTexture: THREE.Texture;
+  public emissiveTexture: THREE.Texture;
   public solidMaterial: THREE.MeshStandardMaterial;
   public waterMaterial: THREE.MeshStandardMaterial;
   public cutoutMaterial: THREE.MeshStandardMaterial;
+  public glassMaterial: THREE.MeshStandardMaterial;
+  public translucentMaterial: THREE.MeshStandardMaterial;
+  public lavaMaterial: THREE.MeshStandardMaterial;
+  public torchFlameMaterial: THREE.ShaderMaterial;
   public timeUniform = { value: 0 };
   public windUniform = { value: 0 };
+  public emissiveScaleUniform = { value: 1.0 };
   public sunDirUniform = { value: new THREE.Vector3(0.35, 0.85, 0.25) };
   public skyReflectUniform = { value: new THREE.Color(0x6ba6eb) };
   private rayDir = new THREE.Vector3();
@@ -100,6 +107,7 @@ export class VoxelWorld {
     this.atlasTexture = TextureManager.getAtlasTexture();
     this.normalTexture = TextureManager.getNormalTexture();
     this.roughnessTexture = TextureManager.getRoughnessTexture();
+    this.metalnessTexture = TextureManager.getMetalnessTexture();
     this.emissiveTexture = TextureManager.getEmissiveTexture();
 
     this.solidMaterial = new THREE.MeshStandardMaterial({
@@ -108,12 +116,13 @@ export class VoxelWorld {
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: this.roughnessTexture,
       roughness: 1.0,
-      metalness: 0.03,
+      metalnessMap: this.metalnessTexture,
+      metalness: 1.0,
       emissive: 0xffffff,
       emissiveMap: this.emissiveTexture,
       emissiveIntensity: 1.05,
       vertexColors: true,
-      envMapIntensity: 0.18,
+      envMapIntensity: 0.24,
     });
 
     this.solidMaterial.onBeforeCompile = (shader) => {
@@ -230,6 +239,192 @@ export class VoxelWorld {
           }`
         );
     };
+
+    // Dedicated glass / stained-glass / pane material with crisp translucency and subtle Fresnel edge sheen
+    this.glassMaterial = new THREE.MeshStandardMaterial({
+      map: this.atlasTexture,
+      normalMap: this.normalTexture,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughnessMap: this.roughnessTexture,
+      roughness: 1.0,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      vertexColors: true,
+      envMapIntensity: 0.42,
+    });
+
+    this.glassMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uSkyReflect = this.skyReflectUniform;
+      shader.vertexShader =
+        `varying vec3 vGlassWorldPos;\nvarying vec3 vGlassWorldNormal;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 gwp = modelMatrix * vec4(position, 1.0);
+          vGlassWorldPos = gwp.xyz;
+          vGlassWorldNormal = normalize(mat3(modelMatrix) * normal);`
+        );
+      shader.fragmentShader =
+        `uniform vec3 uSkyReflect;\nvarying vec3 vGlassWorldPos;\nvarying vec3 vGlassWorldNormal;\n` +
+        shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          `vec3 gView = normalize(cameraPosition - vGlassWorldPos);
+          float gNdv = max(dot(gView, normalize(vGlassWorldNormal)), 0.0);
+          float gFresnel = pow(1.0 - gNdv, 3.0);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflect, gFresnel * 0.34);
+          gl_FragColor.a = clamp(gl_FragColor.a + gFresnel * 0.22, 0.0, 0.98);
+          #include <dithering_fragment>`
+        );
+    };
+
+    // Dedicated translucent solid material for ice, slime, and honey blocks
+    this.translucentMaterial = new THREE.MeshStandardMaterial({
+      map: this.atlasTexture,
+      normalMap: this.normalTexture,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: this.roughnessTexture,
+      roughness: 1.0,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      vertexColors: true,
+      envMapIntensity: 0.28,
+    });
+
+    // Dedicated animated procedural molten lava material (reuses uTime, glows above bloom threshold 1.02)
+    this.lavaMaterial = new THREE.MeshStandardMaterial({
+      color: 0x3b1206,
+      roughness: 0.72,
+      metalness: 0.0,
+      side: THREE.FrontSide,
+      envMapIntensity: 0.08,
+    });
+
+    this.lavaMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uEmissiveScale = this.emissiveScaleUniform;
+      shader.vertexShader =
+        `uniform float uTime;\nvarying vec3 vLavaWorldPos;\nvarying vec3 vLavaBaseNormal;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 lwpTmp = modelMatrix * vec4(position, 1.0);
+          vLavaBaseNormal = normalize(mat3(modelMatrix) * normal);
+          if (normal.y > 0.5) {
+            float lBubble = sin(lwpTmp.x * 1.9 + uTime * 1.25) * cos(lwpTmp.z * 1.7 - uTime * 1.05);
+            transformed.y += lBubble * 0.015;
+          }
+          vLavaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader =
+        `uniform float uTime;\nuniform float uEmissiveScale;\nvarying vec3 vLavaWorldPos;\nvarying vec3 vLavaBaseNormal;\n` +
+        `float lavaHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }\n` +
+        `float lavaNoise(vec2 p) {\n` +
+        `  vec2 i = floor(p);\n` +
+        `  vec2 f = fract(p);\n` +
+        `  vec2 u = f * f * (3.0 - 2.0 * f);\n` +
+        `  return mix(mix(lavaHash(i), lavaHash(i + vec2(1.0, 0.0)), u.x), mix(lavaHash(i + vec2(0.0, 1.0)), lavaHash(i + vec2(1.0, 1.0)), u.x), u.y);\n` +
+        `}\n` +
+        `float lavaFbm(vec2 p) {\n` +
+        `  float v = 0.0;\n` +
+        `  v += 0.55 * lavaNoise(p);\n` +
+        `  v += 0.30 * lavaNoise(p * 2.13 + vec2(4.2, 1.7));\n` +
+        `  v += 0.15 * lavaNoise(p * 4.21 - vec2(2.3, 3.8));\n` +
+        `  return v;\n` +
+        `}\n` +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            bool lavaIsSide = abs(vLavaBaseNormal.y) < 0.5;
+            vec2 lUv;
+            if (lavaIsSide) {
+              float horiz = abs(vLavaBaseNormal.x) > 0.5 ? vLavaWorldPos.z : vLavaWorldPos.x;
+              lUv = vec2(horiz, vLavaWorldPos.y + uTime * 0.34);
+            } else {
+              lUv = vLavaWorldPos.xz + vec2(uTime * 0.11, -uTime * 0.08);
+            }
+            float lWarp1 = lavaFbm(lUv * 1.15 + vec2(uTime * 0.09, uTime * 0.06));
+            float lWarp2 = lavaFbm(lUv * 1.45 - vec2(uTime * 0.13, -uTime * 0.10) + vec2(lWarp1 * 1.25));
+            float lRidge = abs(lWarp1 - lWarp2);
+            float lHeat = 1.0 - smoothstep(0.03, 0.24, lRidge);
+            float lCore = 1.0 - smoothstep(0.0, 0.075, lRidge);
+            float lPulse = 0.90 + 0.14 * sin(uTime * 2.4 + lWarp2 * 6.0);
+            vec3 lCrust = vec3(0.165, 0.043, 0.024);
+            vec3 lMidCrust = vec3(0.35, 0.078, 0.024);
+            vec3 lOrange = vec3(0.85, 0.28, 0.059);
+            vec3 lGold = vec3(1.0, 0.745, 0.231);
+            vec3 lWhiteHot = vec3(1.0, 0.941, 0.659);
+            vec3 lCol = mix(lCrust, lMidCrust, smoothstep(0.28, 0.65, lWarp2));
+            lCol = mix(lCol, lOrange, lHeat);
+            lCol = mix(lCol, lGold, lCore * 0.9);
+            lCol = mix(lCol, lWhiteHot, pow(lCore, 2.2) * 0.75);
+            diffuseColor.rgb = lCol * 0.45;`
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            totalEmissiveRadiance = lCol * (0.55 + lHeat * 0.85 + lCore * 0.55) * lPulse * uEmissiveScale;`
+          );
+    };
+
+    // Dedicated animated procedural torch flame shader (zero extra PointLights, smooth alpha teardrop)
+    this.torchFlameMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.timeUniform,
+      },
+      vertexShader: `
+        attribute float aFlamePhase;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying float vPhase;
+        void main() {
+          vUv = uv;
+          vPhase = aFlamePhase;
+          vec3 p = position;
+          float tip = smoothstep(0.1, 1.0, uv.y);
+          float sway = sin(uTime * 7.2 + aFlamePhase * 6.2831) * 0.018 * tip;
+          float swayZ = cos(uTime * 5.9 + aFlamePhase * 4.7123) * 0.014 * tip;
+          float stretch = 1.0 + 0.09 * sin(uTime * 11.4 + aFlamePhase * 9.0) * tip;
+          p.x += sway;
+          p.z += swayZ;
+          p.y += (stretch - 1.0) * 0.08 * tip;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+        varying float vPhase;
+        void main() {
+          vec2 c = vec2(vUv.x - 0.5, vUv.y);
+          float halfWidth = mix(0.28, 0.02, pow(clamp(c.y, 0.0, 1.0), 1.35)) * smoothstep(0.0, 0.16, c.y);
+          float d = abs(c.x) / max(halfWidth, 0.001);
+          float topFade = smoothstep(0.98, 0.72, c.y);
+          float botFade = smoothstep(0.02, 0.15, c.y);
+          float body = (1.0 - smoothstep(0.55, 1.0, d)) * topFade * botFade;
+          if (body < 0.04) discard;
+          float flicker = 0.90 + 0.12 * sin(uTime * 13.7 + vPhase * 12.0) * sin(uTime * 5.3 + vPhase * 3.1);
+          float core = (1.0 - smoothstep(0.0, 0.52, d)) * (1.0 - smoothstep(0.18, 0.62, c.y)) * smoothstep(0.06, 0.22, c.y);
+          vec3 outerCol = vec3(0.92, 0.345, 0.047);
+          vec3 midCol = vec3(1.0, 0.62, 0.08);
+          vec3 coreCol = vec3(1.18, 1.12, 0.80);
+          vec3 col = mix(outerCol, midCol, smoothstep(0.18, 0.75, 1.0 - c.y * 0.6));
+          col = mix(col, coreCol, core);
+          gl_FragColor = vec4(col * flicker, clamp(body * 0.96, 0.0, 1.0));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
   }
 
   public setUnderwaterCulling(isUnderwater: boolean) {
@@ -249,6 +444,36 @@ export class VoxelWorld {
     this.windUniform.value = windSway ? 1.0 : 0.0;
     if (sunDir) this.sunDirUniform.value.copy(sunDir);
     if (skyHorizonColor) this.skyReflectUniform.value.copy(skyHorizonColor);
+  }
+
+  /**
+   * Live-updates PBR atlas filtering & anisotropy across all 5 shared maps
+   * without recreating textures or leaking GPU memory.
+   */
+  public applyGraphicsFiltering(mode: TextureFilteringMode, anisotropy: number) {
+    applyAtlasTextureFiltering(
+      [
+        this.atlasTexture,
+        this.normalTexture,
+        this.roughnessTexture,
+        this.metalnessTexture,
+        this.emissiveTexture,
+      ],
+      mode,
+      anisotropy
+    );
+  }
+
+  /**
+   * Modulates emissive intensity across glowing blocks and molten lava based on
+   * day/night darkness and the active graphics preset without exceeding tone-mapping balance.
+   */
+  public updateAtmosphereEmissive(nightFactor: number, emissiveScale: number) {
+    const safeNight = Number.isFinite(nightFactor) ? Math.max(0, Math.min(1, nightFactor)) : 0;
+    const safeScale = Number.isFinite(emissiveScale) ? Math.max(0.5, Math.min(1.6, emissiveScale)) : 1.0;
+    const boost = 0.92 + safeNight * 0.42;
+    this.solidMaterial.emissiveIntensity = safeScale * boost;
+    this.emissiveScaleUniform.value = safeScale * (0.94 + safeNight * 0.28);
   }
 
   public setSeed(seed: number) {
@@ -293,6 +518,10 @@ export class VoxelWorld {
     this.solidMaterial.dispose();
     this.waterMaterial.dispose();
     this.cutoutMaterial.dispose();
+    this.glassMaterial.dispose();
+    this.translucentMaterial.dispose();
+    this.lavaMaterial.dispose();
+    this.torchFlameMaterial.dispose();
     this.onChunksGenerated = undefined;
     this.onChunkUnloaded = undefined;
     TextureManager.release();
@@ -903,11 +1132,31 @@ export class VoxelWorld {
     return { changed, cropPops };
   }
 
+  private sampleBiomeTint(wx: number, wz: number, isLeaf: boolean, out: [number, number, number]): void {
+    const col = this.generator.getColumnInfo(wx, wz);
+    const warm = col.temp < -1 ? 0 : col.temp > 1 ? 1 : col.temp * 0.5 + 0.5;
+    const wet = col.moisture < -1 ? 0 : col.moisture > 1 ? 1 : col.moisture * 0.5 + 0.5;
+    const dryFactor = (1.0 - wet) * warm;
+    const lushFactor = wet * warm;
+    const coldFactor = 1.0 - warm;
+    if (isLeaf) {
+      out[0] = 0.94 + dryFactor * 0.14 - coldFactor * 0.06 - lushFactor * 0.05;
+      out[1] = 0.98 + lushFactor * 0.06 + dryFactor * 0.02 - coldFactor * 0.02;
+      out[2] = 0.92 + coldFactor * 0.12 - dryFactor * 0.10 - lushFactor * 0.02;
+    } else {
+      out[0] = 0.93 + dryFactor * 0.16 - coldFactor * 0.06 - lushFactor * 0.06;
+      out[1] = 0.98 + lushFactor * 0.07 + dryFactor * 0.03 - coldFactor * 0.03;
+      out[2] = 0.91 + coldFactor * 0.13 - dryFactor * 0.11 - lushFactor * 0.03;
+    }
+  }
+
   public rebuildDirtyChunks(maxChunks: number = Infinity, timeBudgetMs: number = Infinity) {
     let built = 0;
     const startMs = timeBudgetMs < Infinity ? performance.now() : 0;
     const getBlockBound = (nx: number, ny: number, nz: number) => this.getBlock(nx, ny, nz);
     const getDecorBound = (wx: number, wy: number, wz: number) => this.decorMeta.get(`${wx},${wy},${wz}`);
+    const getBiomeTintBound = (wx: number, wz: number, isLeaf: boolean, out: [number, number, number]) =>
+      this.sampleBiomeTint(wx, wz, isLeaf, out);
 
     for (const chunk of this.chunkHashMap.values()) {
       if (chunk.isDirty) {
@@ -921,11 +1170,16 @@ export class VoxelWorld {
           this.solidMaterial,
           this.waterMaterial,
           this.cutoutMaterial,
+          this.glassMaterial,
+          this.translucentMaterial,
+          this.lavaMaterial,
+          this.torchFlameMaterial,
           nxChunk,
           pxChunk,
           nzChunk,
           pzChunk,
-          getDecorBound
+          getDecorBound,
+          getBiomeTintBound
         );
         built++;
         if (built >= maxChunks) break;

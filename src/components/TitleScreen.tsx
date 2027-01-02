@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Play, FolderOpen, Globe, Loader2, Shield, Sparkles } from 'lucide-react';
+import { Play, FolderOpen, Globe, Loader2, Shield, Sparkles, Sliders } from 'lucide-react';
 import { GameMode } from '../game/types';
 
 interface TitleScreenProps {
@@ -13,6 +13,9 @@ interface TitleScreenProps {
   onLoadSavedWorld?: () => void;
   onJoinGlobalWorld?: (nickname: string, adminPasscode?: string) => Promise<void> | void;
   onOpenCustomization?: () => void;
+  onOpenGraphicsSelector?: () => void;
+  graphicsPresetLabel?: string;
+  recommendedPresetLabel?: string;
   isConnectingMp?: boolean;
   mpError?: string | null;
 }
@@ -25,6 +28,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onLoadSavedWorld,
   onJoinGlobalWorld,
   onOpenCustomization,
+  onOpenGraphicsSelector,
+  graphicsPresetLabel,
+  recommendedPresetLabel,
   isConnectingMp = false,
   mpError = null,
 }) => {
@@ -156,18 +162,38 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         )}
 
-        {onOpenCustomization && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenCustomization();
-            }}
-            className="w-full mb-4 py-2 px-3 bg-stone-800/90 hover:bg-stone-700 border border-emerald-500/50 rounded text-emerald-300 font-bold tracking-wider text-xs uppercase flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Customize Character
-          </button>
+        {(onOpenCustomization || onOpenGraphicsSelector) && (
+          <div className={`grid gap-2 mb-4 ${onOpenCustomization && onOpenGraphicsSelector ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+            {onOpenCustomization && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenCustomization();
+                }}
+                className="w-full py-2 px-3 bg-stone-800/90 hover:bg-stone-700 border border-emerald-500/50 rounded text-emerald-300 font-bold tracking-wider text-xs uppercase flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                Customize Character
+              </button>
+            )}
+            {onOpenGraphicsSelector && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenGraphicsSelector();
+                }}
+                className="w-full py-2 px-3 bg-stone-800/90 hover:bg-stone-700 border border-sky-500/50 rounded text-sky-200 font-bold tracking-wider text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sliders className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                <span>Graphics: {graphicsPresetLabel || 'HIGH'}</span>
+                {recommendedPresetLabel && graphicsPresetLabel !== recommendedPresetLabel && (
+                  <span className="text-[9px] text-amber-300 font-semibold">(Rec: {recommendedPresetLabel})</span>
+                )}
+              </button>
+            )}
+          </div>
         )}
 
         {/* Singleplayer Offline Mode */}

@@ -4,12 +4,32 @@
  */
 
 import React from 'react';
-import { X, Sun, Moon } from 'lucide-react';
+import { X, Sun, Moon, RotateCcw, ChevronDown, ChevronUp, Sliders } from 'lucide-react';
 import { GameSettings, WeatherType, FlightConfig, BuildConfig } from '../game/types';
+import {
+  DeviceCapabilities,
+  GRAPHICS_PRESET_META,
+  GRAPHICS_PRESET_ORDER,
+  GraphicsAdvancedOverrides,
+  GraphicsPresetId,
+  GraphicsRecommendation,
+  ParticleQualityLevel,
+  SavedGraphicsPreferences,
+  ShadowQualityLevel,
+  TextureFilteringMode,
+  normalizePresetId,
+  resolveGraphicsConfig,
+} from '../game/graphicsManager';
 
 interface SettingsModalProps {
   settings: GameSettings;
   onUpdateSettings: (newSettings: Partial<GameSettings>) => void;
+  graphicsPrefs?: SavedGraphicsPreferences;
+  graphicsRecommendation?: GraphicsRecommendation;
+  deviceCapabilities?: DeviceCapabilities;
+  onSelectGraphicsPreset?: (preset: GraphicsPresetId) => void;
+  onUpdateGraphicsOverrides?: (patch: Partial<GraphicsAdvancedOverrides>) => void;
+  onResetGraphics?: () => void;
   flightConfig?: FlightConfig;
   onUpdateFlightConfig?: (patch: Partial<FlightConfig>) => void;
   buildConfig?: BuildConfig;
@@ -21,6 +41,12 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onUpdateSettings,
+  graphicsPrefs,
+  graphicsRecommendation,
+  deviceCapabilities,
+  onSelectGraphicsPreset,
+  onUpdateGraphicsOverrides,
+  onResetGraphics,
   flightConfig,
   onUpdateFlightConfig,
   buildConfig,
@@ -28,6 +54,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onSetTime,
 }) => {
+  const [showAdvancedGraphics, setShowAdvancedGraphics] = React.useState(false);
+  const activePreset = graphicsPrefs
+    ? graphicsPrefs.selectedPreset
+    : normalizePresetId(settings.graphicsPreset, 'medium');
+  const resolved = React.useMemo(
+    () =>
+      resolveGraphicsConfig(
+        activePreset,
+        graphicsPrefs?.overrides,
+        deviceCapabilities
+      ),
+    [activePreset, graphicsPrefs?.overrides, deviceCapabilities]
+  );
+  const isSwGl = Boolean(deviceCapabilities?.isSoftwareGl);
+  const maxDprSlider = isSwGl
+    ? 1.0
+    : Math.min(2.0, Math.max(1.0, Math.round((deviceCapabilities?.devicePixelRatio || 1) * 20) / 20));
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:p-4 pointer-events-auto"
@@ -92,23 +135,187 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Graphics Preset */}
-          <div>
-            <label className="text-stone-300 font-bold block mb-1.5 uppercase">Graphics Quality</label>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-              {(['low', 'medium', 'high', 'ultra', 'cinematic'] as const).map((preset) => (
-                <button
-                  key={preset}
-                  onClick={() => onUpdateSettings({ graphicsPreset: preset })}
-                  className={`p-1.5 border rounded uppercase text-[10px] font-bold cursor-pointer ${
-                    settings.graphicsPreset === preset
-                      ? 'border-emerald-400 bg-emerald-950/60 text-white'
-                      : 'border-stone-700 bg-stone-800 text-stone-400 hover:border-stone-500'
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label className="text-stone-300 font-bold uppercase">Graphics Quality</label>
+              <div className="flex items-center gap-2">
+                {graphicsRecommendation && (
+                  <span className="text-[10px] text-amber-300 font-semibold">
+                    Rec: {GRAPHICS_PRESET_META[graphicsRecommendation.preset].label}
+                  </span>
+                )}
+                {onResetGraphics && (
+                  <button
+                    type="button"
+                    onClick={onResetGraphics}
+                    className="text-[10px] text-sky-300 hover:text-sky-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset
+                  </button>
+                )}
+              </div>
             </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              {GRAPHICS_PRESET_ORDER.map((preset) => {
+                const isActive = activePreset === preset;
+                const isRec = graphicsRecommendation?.preset === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      if (onSelectGraphicsPreset) onSelectGraphicsPreset(preset);
+                      else onUpdateSettings({ graphicsPreset: preset });
+                    }}
+                    className={`min-h-[38px] p-1.5 border rounded uppercase text-[10px] font-bold cursor-pointer flex flex-col items-center justify-center ${
+                      isActive
+                        ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                        : 'border-stone-700 bg-stone-800 text-stone-300 hover:border-stone-500'
+                    }`}
+                  >
+                    <span>{GRAPHICS_PRESET_META[preset].label}</span>
+                    {isRec && <span className="text-[8px] text-amber-300 leading-none mt-0.5">REC</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {onUpdateGraphicsOverrides && (
+              <div className="border border-stone-700 rounded bg-stone-950/50">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedGraphics((v) => !v)}
+                  className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-bold uppercase text-stone-300 hover:text-white cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sliders className="w-3.5 h-3.5 text-sky-400" />
+                    Advanced Graphics
+                  </span>
+                  {showAdvancedGraphics ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+
+                {showAdvancedGraphics && (
+                  <div className="px-2.5 pb-2.5 pt-2 border-t border-stone-800 space-y-2.5 text-[11px]">
+                    <div>
+                      <div className="flex justify-between text-stone-300 font-semibold mb-1">
+                        <span>Resolution Scale</span>
+                        <span>{Math.round(resolved.resolutionScale * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.65}
+                        max={maxDprSlider}
+                        step={0.05}
+                        disabled={isSwGl}
+                        value={resolved.resolutionScale}
+                        onChange={(e) => onUpdateGraphicsOverrides({ resolutionScale: parseFloat(e.target.value) })}
+                        className="w-full accent-emerald-500 disabled:opacity-40"
+                      />
+                    </div>
+
+                    <div>
+                      <span className="text-stone-300 font-semibold block mb-1">Shadows</span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(['off', 'low', 'medium', 'high'] as ShadowQualityLevel[]).map((sq) => (
+                          <button
+                            key={sq}
+                            type="button"
+                            disabled={isSwGl && sq !== 'off'}
+                            onClick={() => onUpdateGraphicsOverrides({ shadowQuality: sq })}
+                            className={`min-h-[30px] rounded border uppercase text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                              resolved.shadowQuality === sq
+                                ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                                : 'border-stone-700 bg-stone-800 text-stone-300'
+                            }`}
+                          >
+                            {sq}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="text-stone-300 font-semibold block mb-1">Texture Filtering</span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: 'nearest', label: 'Near' },
+                            { id: 'mipmapped', label: 'Mip' },
+                            { id: 'aniso_low', label: '4x' },
+                            { id: 'aniso_high', label: '8x' },
+                          ] as { id: TextureFilteringMode; label: string }[]
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            disabled={
+                              (f.id === 'aniso_low' || f.id === 'aniso_high') &&
+                              (isSwGl || (deviceCapabilities?.maxAnisotropy ?? 1) < 2)
+                            }
+                            onClick={() => onUpdateGraphicsOverrides({ textureFiltering: f.id })}
+                            className={`min-h-[30px] rounded border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                              resolved.textureFiltering === f.id
+                                ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                                : 'border-stone-700 bg-stone-800 text-stone-300'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="text-stone-300 font-semibold block mb-1">Particles</span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(['minimal', 'reduced', 'normal', 'full'] as ParticleQualityLevel[]).map((pq) => (
+                          <button
+                            key={pq}
+                            type="button"
+                            onClick={() => onUpdateGraphicsOverrides({ particleQuality: pq })}
+                            className={`min-h-[30px] rounded border capitalize text-[10px] font-bold cursor-pointer ${
+                              resolved.particleQuality === pq
+                                ? 'border-emerald-400 bg-emerald-950/60 text-white'
+                                : 'border-stone-700 bg-stone-800 text-stone-300'
+                            }`}
+                          >
+                            {pq}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1">
+                      {[
+                        { key: 'ambientEffects' as const, label: 'Ambient FX', val: resolved.ambientEffects, disabled: false },
+                        { key: 'fogEnabled' as const, label: 'Fog', val: resolved.fogEnabled, disabled: false },
+                        { key: 'weatherEffects' as const, label: 'Weather FX', val: resolved.weatherEffects, disabled: false },
+                        { key: 'cloudsEnabled' as const, label: 'Clouds', val: resolved.cloudsEnabled, disabled: false },
+                        { key: 'bloomEnabled' as const, label: 'Bloom', val: resolved.bloomEnabled, disabled: isSwGl },
+                      ].map((t) => (
+                        <label
+                          key={t.key}
+                          className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded border border-stone-700 bg-stone-800/80 ${
+                            t.disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                        >
+                          <span className="text-[10px] font-semibold text-stone-200">{t.label}</span>
+                          <input
+                            type="checkbox"
+                            disabled={t.disabled}
+                            checked={t.val}
+                            onChange={(e) => onUpdateGraphicsOverrides({ [t.key]: e.target.checked })}
+                            className="w-4 h-4 accent-emerald-500"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Flight Speed Preset */}

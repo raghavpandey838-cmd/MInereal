@@ -15,6 +15,7 @@ import { VoxelWorld } from './world';
  * 2 = rising bubble (hollow ring with specular rim)
  * 3 = waterfall mist / steam puff (soft wide Gaussian cloud)
  * 4 = directional flow streak (gliding current shimmer)
+ * 5 = rising lava ember (warm glowing spark drifting upward from exposed lava)
  */
 const enum ParticleKind {
   Droplet = 0,
@@ -22,6 +23,7 @@ const enum ParticleKind {
   Bubble = 2,
   Mist = 3,
   FlowStreak = 4,
+  Ember = 5,
 }
 
 interface QualityProfile {
@@ -84,6 +86,7 @@ const RIPPLE_Y_BIAS = 0.055; // Clears wave crest displacement (max ~0.067) with
 const MAX_SURFACE_CELLS = 180;
 const MAX_FLOW_CELLS = 96;
 const MAX_WATERFALL_CELLS = 44;
+const MAX_LAVA_CELLS = 48;
 
 const POINT_VERTEX_SHADER = /* glsl */ `
   attribute vec3 aColor;
@@ -155,12 +158,18 @@ const POINT_FRAGMENT_SHADER = /* glsl */ `
       // 3: Waterfall mist / steam puff — very soft wide Gaussian cloud
       float soft = exp(-r * r * 3.2) * (1.0 - r);
       mask = clamp(soft * 0.72, 0.0, 1.0);
-    } else {
+    } else if (vKind < 4.5) {
       // 4: Directional flow streak — luminous elongated bead
       vec2 e = vec2(uv.x * 1.15, uv.y * 1.65);
       float er = length(e);
       mask = smoothstep(1.0, 0.15, er) * 0.78;
       col = mix(vColor, vec3(0.92, 0.98, 1.0), smoothstep(0.55, 0.0, er) * 0.45);
+    } else {
+      // 5: Rising lava ember — bright hot core with soft warm halo
+      float core = smoothstep(0.45, 0.0, r);
+      float halo = exp(-r * r * 4.5) * (1.0 - r);
+      mask = clamp(core * 0.95 + halo * 0.55, 0.0, 1.0);
+      col = mix(vColor, vec3(1.0, 0.96, 0.72), core * 0.75);
     }
 
     float outAlpha = mask * vAlpha;
@@ -253,14 +262,14 @@ function getQualityProfile(
       sparkleEnabled: true,
     };
   }
-  if (preset === 'cinematic') {
+  if (preset === 'cinematic' || preset === 'ultra') {
     return {
       maxPoints: isMobile ? 640 : 1200,
       maxRipples: isMobile ? 44 : 76,
       maxDist: isMobile ? 30 : 38,
       scanRadius: 20,
-      ambientDensity: isMobile ? 0.85 : 1.35,
-      columnsPerFrame: 36,
+      ambientDensity: isMobile ? 0.85 : 1.25,
+      columnsPerFrame: 34,
       sparkleEnabled: true,
     };
   }
@@ -354,12 +363,16 @@ export class WaterParticleSystem {
   private surfaceCells: SurfaceCell[] = [];
   private flowCells: FlowCell[] = [];
   private waterfallCells: WaterfallCell[] = [];
+  private lavaCells: SurfaceCell[] = [];
+  private ambientEnabled = true;
+  private densityScale = 1.0;
 
   private sparkleAccum = 0;
   private flowAccum = 0;
   private waterfallAccum = 0;
   private bubbleAccum = 0;
   private rainRippleAccum = 0;
+  private emberAccum = 0;
   private elapsedSec = 0;
   private rngState = 133791;
 
@@ -496,6 +509,14 @@ export class WaterParticleSystem {
     }
   }
 
+  public setAmbientEnabled(enabled: boolean) {
+    this.ambientEnabled = enabled;
+  }
+
+  public setDensityScale(scale: number) {
+    this.densityScale = Number.isFinite(scale) ? Math.max(0.1, Math.min(1.5, scale)) : 1.0;
+  }
+
   /** Clears all active particles, ripples, and cached water cells (on world reset/quit). */
   public clear() {
     this.pActiveCount = 0;
@@ -505,6 +526,7 @@ export class WaterParticleSystem {
     this.surfaceCells.length = 0;
     this.flowCells.length = 0;
     this.waterfallCells.length = 0;
+    this.lavaCells.length = 0;
     this.remoteWaterState.clear();
     this.scanAnchorX = 999999;
     this.scanAnchorY = 999999;
@@ -527,6 +549,11 @@ export class WaterParticleSystem {
     for (let i = this.waterfallCells.length - 1; i >= 0; i--) {
       if (this.waterfallCells[i].cx === cx && this.waterfallCells[i].cz === cz) {
         this.waterfallCells.splice(i, 1);
+      }
+    }
+    for (let i = this.lavaCells.length - 1; i >= 0; i--) {
+      if (this.lavaCells[i].cx === cx && this.lavaCells[i].cz === cz) {
+        this.lavaCells.splice(i, 1);
       }
     }
     for (let i = this.pActiveCount - 1; i >= 0; i--) {
@@ -1062,7 +1089,32 @@ export class WaterParticleSystem {
 
       let foundTopWater = false;
       for (let y = maxY; y >= minY; y--) {
-        if (world.getBlock(wx, y, wz) !== BlockType.WATER) continue;
+        const b = world.getBlock(wx, y, wz);
+        if (b === BlockType.LAVA) {
+          if (world.getBlock(wx, y + 1, wz) === BlockType.AIR && this.lavaCells.length < MAX_LAVA_CELLS) {
+            let existsL = false;
+            for (let i = 0; i < this.lavaCells.length; i++) {
+              const c = this.lavaCells[i];
+              if (c.x === wx && c.y === y && c.z === wz) {
+                existsL = true;
+                break;
+              }
+            }
+            if (!existsL) {
+              this.lavaCells.push({
+                x: wx,
+                y,
+                z: wz,
+                cx,
+                cz,
+                hash: hashCoord(wx, y, wz, 43),
+                openSky: true,
+              });
+            }
+          }
+          continue;
+        }
+        if (b !== BlockType.WATER) continue;
         const above = world.getBlock(wx, y + 1, wz);
 
         if (above === BlockType.AIR && !foundTopWater) {
@@ -1223,13 +1275,13 @@ export class WaterParticleSystem {
     weather: string = 'clear'
   ) {
     this.elapsedSec += dt;
-    const density = this.profile.ambientDensity;
+    const density = this.profile.ambientDensity * this.densityScale;
 
-    // 1. Time-sliced local water feature discovery
+    // 1. Time-sliced local water & lava feature discovery
     this.updateAmbientScan(world, playerPos);
 
     // 2. Water Surface Sparkles (sunlit & moonlight glints)
-    if (this.profile.sparkleEnabled && this.surfaceCells.length > 0) {
+    if (this.ambientEnabled && this.profile.sparkleEnabled && this.surfaceCells.length > 0) {
       const sunFactor = Math.max(0.2, Math.min(1.0, sunDir.y * 1.15 + 0.2));
       this.sparkleAccum += dt * density * sunFactor * 16;
       const toSpawn = Math.min(6, Math.floor(this.sparkleAccum));
@@ -1473,6 +1525,46 @@ export class WaterParticleSystem {
       }
     }
 
+    // 6b. Ambient Rising Lava Embers (reuses single Points pool, zero extra draw calls)
+    if (this.ambientEnabled && this.lavaCells.length > 0) {
+      this.emberAccum += dt * density * 5.2;
+      const toSpawn = Math.min(3, Math.floor(this.emberAccum));
+      this.emberAccum -= toSpawn;
+      for (let e = 0; e < toSpawn; e++) {
+        const idx = Math.floor(this.rand() * this.lavaCells.length);
+        const cell = this.lavaCells[idx];
+        if (
+          world.getBlock(cell.x, cell.y, cell.z) !== BlockType.LAVA ||
+          world.getBlock(cell.x, cell.y + 1, cell.z) !== BlockType.AIR
+        ) {
+          this.lavaCells.splice(idx, 1);
+          continue;
+        }
+        const warm = this.rand();
+        this.pushPoint(
+          cell.x + 0.15 + this.rand() * 0.7,
+          cell.y + 0.96,
+          cell.z + 0.15 + this.rand() * 0.7,
+          (this.rand() - 0.5) * 0.25,
+          0.65 + this.rand() * 0.85,
+          (this.rand() - 0.5) * 0.25,
+          1.0,
+          0.38 + warm * 0.44,
+          0.06 + warm * 0.14,
+          0.075 + this.rand() * 0.055,
+          0.92,
+          1.0 + this.rand() * 0.9,
+          -0.25,
+          ParticleKind.Ember,
+          this.rand() * Math.PI * 2,
+          -999,
+          true,
+          cell.cx,
+          cell.cz
+        );
+      }
+    }
+
     // 7. Integrate active point particles in-place (zero allocations)
     for (let i = this.pActiveCount - 1; i >= 0; i--) {
       const age = this.pAge[i] + dt;
@@ -1519,6 +1611,12 @@ export class WaterParticleSystem {
       } else if (kind === ParticleKind.FlowStreak) {
         this.alphaArr[i] = this.pBaseAlpha[i] * Math.sin(t * Math.PI);
         this.sizeArr[i] = this.pBaseSize[i] * (0.9 + 0.2 * Math.sin(t * Math.PI));
+      } else if (kind === ParticleKind.Ember) {
+        nx += Math.sin(this.elapsedSec * 4.2 + this.pPhase[i]) * 0.28 * dt;
+        nz += Math.cos(this.elapsedSec * 3.7 + this.pPhase[i]) * 0.28 * dt;
+        const flicker = 0.72 + 0.28 * Math.sin(this.elapsedSec * 16.0 + this.pPhase[i]);
+        this.alphaArr[i] = this.pBaseAlpha[i] * Math.sin(t * Math.PI) * flicker;
+        this.sizeArr[i] = this.pBaseSize[i] * (1.0 - t * 0.45);
       } else {
         // Droplet hits water surface → miniature pop/retire
         if (vy < 0 && this.pSurfaceY[i] > -500 && ny <= this.pSurfaceY[i]) {

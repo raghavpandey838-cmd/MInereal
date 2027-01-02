@@ -28,22 +28,27 @@ function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
 }
 
-// High-fidelity procedural PBR texture generator (Albedo + Normal + Roughness + Emissive atlases)
+// High-fidelity procedural PBR texture generator (Albedo + Normal + Roughness + Metalness + Emissive atlases)
 export class TextureManager {
   private static canvas: HTMLCanvasElement;
   private static ctx: CanvasRenderingContext2D;
-  private static atlasTexture: THREE.CanvasTexture | null = null;
-  private static normalTexture: THREE.CanvasTexture | null = null;
-  private static roughnessTexture: THREE.CanvasTexture | null = null;
-  private static emissiveTexture: THREE.CanvasTexture | null = null;
+  private static atlasTexture: THREE.DataTexture | null = null;
+  private static normalTexture: THREE.DataTexture | null = null;
+  private static roughnessTexture: THREE.DataTexture | null = null;
+  private static metalnessTexture: THREE.DataTexture | null = null;
+  private static emissiveTexture: THREE.DataTexture | null = null;
   private static iconCache: Map<string, string> = new Map();
   private static paintingCache: Map<string, THREE.CanvasTexture> = new Map();
 
-  // Height, roughness (0..255), and emissive RGB buffers across the full 256x1024 atlas
+  // Height, roughness (0..255), metalness (0..255), and emissive RGB buffers across the full 256x1024 atlas
   private static atlasW = ATLAS_COLS * TILE_SIZE;
   private static atlasH = ATLAS_ROWS * TILE_SIZE;
   private static heightMap: Float32Array;
   private static roughMap: Uint8Array;
+  private static metalMap: Uint8Array;
+  private static tileNormStrength: Float32Array;
+  private static tileSmoothMask: Uint8Array;
+  private static tileCutoutMask: Uint8Array;
   private static emissiveCanvas: HTMLCanvasElement;
   private static emissiveCtx: CanvasRenderingContext2D;
   private static refCount = 0;
@@ -72,6 +77,10 @@ export class TextureManager {
       this.roughnessTexture.dispose();
       this.roughnessTexture = null;
     }
+    if (this.metalnessTexture) {
+      this.metalnessTexture.dispose();
+      this.metalnessTexture = null;
+    }
     if (this.emissiveTexture) {
       this.emissiveTexture.dispose();
       this.emissiveTexture = null;
@@ -82,7 +91,315 @@ export class TextureManager {
     }
   }
 
-  public static getAtlasTexture(): THREE.CanvasTexture {
+  private static configureTileMetadata() {
+    this.tileNormStrength = new Float32Array(ATLAS_COLS * ATLAS_ROWS);
+    this.tileNormStrength.fill(2.0);
+    this.tileSmoothMask = new Uint8Array(ATLAS_COLS * ATLAS_ROWS);
+    this.tileCutoutMask = new Uint8Array(ATLAS_COLS * ATLAS_ROWS);
+
+    const setTile = (tx: number, ty: number, strength: number, smooth: boolean = false, cutout: boolean = false) => {
+      const idx = ty * ATLAS_COLS + tx;
+      this.tileNormStrength[idx] = strength;
+      this.tileSmoothMask[idx] = smooth ? 1 : 0;
+      this.tileCutoutMask[idx] = cutout ? 1 : 0;
+    };
+
+    // Terrain & foliage
+    setTile(0, 0, 1.55); // grass top
+    setTile(1, 0, 1.75); // grass side
+    setTile(2, 0, 1.60); // dirt
+    setTile(3, 0, 2.35); // stone
+    setTile(4, 0, 3.05); // cobblestone
+    setTile(5, 0, 2.25); // oak log top
+    setTile(6, 0, 2.75); // oak log side
+    setTile(7, 0, 1.25, false, true); // oak leaves (cutout alpha preservation)
+
+    // Row 1
+    setTile(0, 1, 1.20); // sand
+    setTile(1, 1, 2.20); // gravel
+    setTile(2, 1, 0.45, true); // water
+    setTile(3, 1, 0.55, true); // glass
+    setTile(4, 1, 3.15); // bedrock
+    setTile(5, 1, 2.30); // oak planks
+    setTile(6, 1, 2.95); // bricks
+    setTile(7, 1, 2.55); // coal ore
+
+    // Row 2
+    setTile(0, 2, 2.60); // iron ore
+    setTile(1, 2, 2.60); // gold ore
+    setTile(2, 2, 2.55); // diamond ore
+    setTile(3, 2, 2.20); // crafting top
+    setTile(4, 2, 2.25); // crafting side
+    setTile(5, 2, 2.85); // furnace front
+    setTile(6, 2, 2.20); // chest top
+    setTile(7, 2, 2.25); // chest side
+
+    // Row 3
+    setTile(0, 3, 2.35); // bookshelf
+    setTile(1, 3, 1.90); // tnt top
+    setTile(2, 3, 1.95); // tnt side
+    setTile(3, 3, 1.85); // tnt bottom
+    setTile(4, 3, 2.15, true); // obsidian (volcanic glass)
+    setTile(5, 3, 1.05, true); // snow
+    setTile(6, 3, 0.65, true); // ice
+    setTile(7, 3, 1.65); // cactus top
+
+    // Row 4
+    setTile(0, 4, 2.10); // cactus side
+    setTile(1, 4, 1.15); // clay
+    setTile(2, 4, 2.95); // mossy cobble
+    setTile(3, 4, 1.00, false, true); // torch
+    setTile(4, 4, 1.45, true); // lava
+    setTile(5, 4, 1.45); // white wool
+    setTile(6, 4, 1.45); // black wool
+    setTile(7, 4, 1.45); // yellow wool
+
+    // Row 5
+    setTile(0, 5, 1.45); // red wool
+    setTile(1, 5, 2.90); // stone bricks
+    setTile(2, 5, 3.05); // cracked stone bricks
+    setTile(3, 5, 1.60, true); // smooth stone / iron-gray
+    setTile(4, 5, 1.45, true); // iron block
+    setTile(5, 5, 1.45, true); // gold block
+    setTile(6, 5, 1.35, true); // diamond block
+    setTile(7, 5, 1.35, true); // emerald block
+
+    // Row 6
+    setTile(0, 6, 1.65); // lapis block
+    setTile(1, 6, 1.75); // redstone block
+    setTile(2, 6, 1.60); // coal block
+    setTile(3, 6, 0.60, true); // slime block
+    setTile(4, 6, 0.65, true); // honey block
+    setTile(5, 6, 2.55); // ruby ore
+    setTile(6, 6, 1.40, true); // sea lantern
+    setTile(7, 6, 2.35); // glowstone
+
+    // Row 7
+    setTile(0, 7, 1.30, true); // quartz block
+    setTile(1, 7, 2.15); // sandstone
+    setTile(2, 7, 2.15); // red sandstone
+    setTile(3, 7, 0.55, true); // cyan stained glass
+    setTile(4, 7, 0.55, true); // red stained glass
+    setTile(5, 7, 2.40); // netherrack
+    setTile(6, 7, 1.15, false, true); // poppy
+    setTile(7, 7, 1.15, false, true); // dandelion
+
+    // Farmland & crops (rows 8..10)
+    setTile(0, 8, 2.35); // farmland dry
+    setTile(1, 8, 2.25); // farmland wet
+    setTile(2, 8, 1.75); // farmland side
+    for (let s = 0; s < 5; s++) setTile(3 + s, 8, 1.10, false, true);
+    for (let s = 0; s < 8; s++) setTile(s, 9, 1.10, false, true);
+    for (let s = 0; s < 3; s++) setTile(s, 10, 1.10, false, true);
+
+    // Colored planks (row 10: 3..7, row 11: 0..1)
+    for (let tx = 3; tx <= 7; tx++) setTile(tx, 10, 2.30);
+    setTile(0, 11, 2.30);
+    setTile(1, 11, 2.30);
+
+    // Colored log tops & sides
+    for (let tx = 2; tx <= 7; tx++) setTile(tx, 11, 2.25);
+    setTile(0, 12, 2.25);
+    for (let tx = 1; tx <= 7; tx++) setTile(tx, 12, 2.75);
+
+    // Row 13: architecture, roofs & metal
+    setTile(0, 13, 2.05, true); // quartz pillar
+    setTile(1, 13, 2.40); // stone pillar
+    setTile(2, 13, 2.45); // wooden beam
+    setTile(3, 13, 2.85); // terracotta roof
+    setTile(4, 13, 2.75); // slate roof
+    setTile(5, 13, 1.35, true); // polished andesite
+    setTile(6, 13, 1.25, true); // checkered tile
+    setTile(7, 13, 1.85, true, true); // iron chain
+
+    // Row 14: fabric
+    for (let tx = 0; tx < 8; tx++) setTile(tx, 14, 1.35);
+
+    // Row 15: plants, pot, white glass, doors
+    setTile(0, 15, 1.15, false, true); // blue orchid
+    setTile(1, 15, 1.15, false, true); // fern
+    setTile(2, 15, 1.15, false, true); // lavender
+    setTile(3, 15, 1.15, false, true); // sapling
+    setTile(4, 15, 1.75); // flower pot
+    setTile(5, 15, 0.55, true); // stained glass white
+    setTile(6, 15, 2.30); // oak door
+    setTile(7, 15, 2.30); // spruce door
+
+    // Row 16: doors
+    for (let tx = 0; tx <= 5; tx++) setTile(tx, 16, 2.30);
+    setTile(6, 16, 1.85, true); // iron door
+  }
+
+  private static srgbToLinear(c: number): number {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  private static linearToSrgb(v: number): number {
+    const c = Math.max(0, Math.min(1, v));
+    return clampByte((c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255);
+  }
+
+  // Builds a WebGL-complete DataTexture whose mipmap pyramid averages strictly inside each tile (zero cross-tile bleed!)
+  private static buildDataTextureWithTileMipmaps(
+    srcRGBA: Uint8ClampedArray | Uint8Array,
+    w: number,
+    h: number,
+    mode: 'albedo' | 'normal' | 'linear' | 'emissive'
+  ): THREE.DataTexture {
+    const level0 = new Uint8Array(w * h * 4);
+    // Flip vertically once on CPU so flipY=false works identically across all WebGL2 drivers & mip levels
+    for (let y = 0; y < h; y++) {
+      const srcRow = (h - 1 - y) * w * 4;
+      const dstRow = y * w * 4;
+      level0.set(srcRGBA.subarray(srcRow, srcRow + w * 4), dstRow);
+    }
+
+    const mipmaps: { data: Uint8Array; width: number; height: number }[] = [
+      { data: level0, width: w, height: h },
+    ];
+
+    let curW = w;
+    let curH = h;
+    let curData = level0;
+    let tileSize = TILE_SIZE;
+
+    while (curW > 1 || curH > 1) {
+      const nextW = Math.max(1, curW >> 1);
+      const nextH = Math.max(1, curH >> 1);
+      const nextTile = Math.max(1, tileSize >> 1);
+      const nextData = new Uint8Array(nextW * nextH * 4);
+
+      for (let dy = 0; dy < nextH; dy++) {
+        // Flip tile row index consistently with flipped level 0
+        const flippedTileY = tileSize > 1 ? Math.floor((nextH - 1 - dy) / nextTile) : 0;
+        const sy0 = dy * 2;
+        const sy1 = Math.min(curH - 1, sy0 + 1);
+        for (let dx = 0; dx < nextW; dx++) {
+          const tileX = tileSize > 1 ? Math.floor(dx / nextTile) : 0;
+          const isCutout =
+            tileSize > 1 &&
+            flippedTileY >= 0 &&
+            flippedTileY < ATLAS_ROWS &&
+            tileX >= 0 &&
+            tileX < ATLAS_COLS &&
+            this.tileCutoutMask[flippedTileY * ATLAS_COLS + tileX] === 1;
+
+          const sx0 = dx * 2;
+          const sx1 = Math.min(curW - 1, sx0 + 1);
+          const i00 = (sy0 * curW + sx0) * 4;
+          const i10 = (sy0 * curW + sx1) * 4;
+          const i01 = (sy1 * curW + sx0) * 4;
+          const i11 = (sy1 * curW + sx1) * 4;
+          const outIdx = (dy * nextW + dx) * 4;
+
+          if (mode === 'albedo') {
+            const a0 = curData[i00 + 3];
+            const a1 = curData[i10 + 3];
+            const a2 = curData[i01 + 3];
+            const a3 = curData[i11 + 3];
+            const aSum = a0 + a1 + a2 + a3;
+            if (aSum === 0) {
+              nextData[outIdx] = 0;
+              nextData[outIdx + 1] = 0;
+              nextData[outIdx + 2] = 0;
+              nextData[outIdx + 3] = 0;
+            } else {
+              // Alpha-weighted linear-light average prevents dark fringes on cutouts & preserves foliage brightness
+              const lr =
+                (this.srgbToLinear(curData[i00]) * a0 +
+                  this.srgbToLinear(curData[i10]) * a1 +
+                  this.srgbToLinear(curData[i01]) * a2 +
+                  this.srgbToLinear(curData[i11]) * a3) /
+                aSum;
+              const lg =
+                (this.srgbToLinear(curData[i00 + 1]) * a0 +
+                  this.srgbToLinear(curData[i10 + 1]) * a1 +
+                  this.srgbToLinear(curData[i01 + 1]) * a2 +
+                  this.srgbToLinear(curData[i11 + 1]) * a3) /
+                aSum;
+              const lb =
+                (this.srgbToLinear(curData[i00 + 2]) * a0 +
+                  this.srgbToLinear(curData[i10 + 2]) * a1 +
+                  this.srgbToLinear(curData[i01 + 2]) * a2 +
+                  this.srgbToLinear(curData[i11 + 2]) * a3) /
+                aSum;
+              const avgA = aSum * 0.25;
+              // Preserve alphaTest coverage on distant oak leaves/flowers/crops so they don't vanish
+              const outA = isCutout && avgA >= 68 ? Math.max(avgA, 158) : avgA;
+              nextData[outIdx] = this.linearToSrgb(lr);
+              nextData[outIdx + 1] = this.linearToSrgb(lg);
+              nextData[outIdx + 2] = this.linearToSrgb(lb);
+              nextData[outIdx + 3] = clampByte(outA);
+            }
+          } else if (mode === 'normal') {
+            let nx =
+              (curData[i00] + curData[i10] + curData[i01] + curData[i11]) * 0.25 / 127.5 - 1.0;
+            let ny =
+              (curData[i00 + 1] + curData[i10 + 1] + curData[i01 + 1] + curData[i11 + 1]) * 0.25 / 127.5 - 1.0;
+            let nz =
+              (curData[i00 + 2] + curData[i10 + 2] + curData[i01 + 2] + curData[i11 + 2]) * 0.25 / 127.5 - 1.0;
+            const len = Math.hypot(nx, ny, nz) || 1.0;
+            nx /= len;
+            ny /= len;
+            nz /= len;
+            nextData[outIdx] = clampByte((nx * 0.5 + 0.5) * 255);
+            nextData[outIdx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
+            nextData[outIdx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
+            nextData[outIdx + 3] = 255;
+          } else if (mode === 'emissive') {
+            const lr =
+              (this.srgbToLinear(curData[i00]) +
+                this.srgbToLinear(curData[i10]) +
+                this.srgbToLinear(curData[i01]) +
+                this.srgbToLinear(curData[i11])) * 0.25;
+            const lg =
+              (this.srgbToLinear(curData[i00 + 1]) +
+                this.srgbToLinear(curData[i10 + 1]) +
+                this.srgbToLinear(curData[i01 + 1]) +
+                this.srgbToLinear(curData[i11 + 1])) * 0.25;
+            const lb =
+              (this.srgbToLinear(curData[i00 + 2]) +
+                this.srgbToLinear(curData[i10 + 2]) +
+                this.srgbToLinear(curData[i01 + 2]) +
+                this.srgbToLinear(curData[i11 + 2])) * 0.25;
+            nextData[outIdx] = this.linearToSrgb(lr);
+            nextData[outIdx + 1] = this.linearToSrgb(lg);
+            nextData[outIdx + 2] = this.linearToSrgb(lb);
+            nextData[outIdx + 3] = 255;
+          } else {
+            nextData[outIdx] = (curData[i00] + curData[i10] + curData[i01] + curData[i11]) >> 2;
+            nextData[outIdx + 1] = (curData[i00 + 1] + curData[i10 + 1] + curData[i01 + 1] + curData[i11 + 1]) >> 2;
+            nextData[outIdx + 2] = (curData[i00 + 2] + curData[i10 + 2] + curData[i01 + 2] + curData[i11 + 2]) >> 2;
+            nextData[outIdx + 3] = 255;
+          }
+        }
+      }
+
+      mipmaps.push({ data: nextData, width: nextW, height: nextH });
+      curW = nextW;
+      curH = nextH;
+      curData = nextData;
+      tileSize = nextTile;
+    }
+
+    const tex = new THREE.DataTexture(level0, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tex.mipmaps = mipmaps;
+    tex.flipY = false;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    // Crisp voxel pixel-art magnification + smooth anti-shimmering mipmap transitions at distance (activates anisotropy!)
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestMipmapLinearFilter;
+    tex.generateMipmaps = false;
+    if (mode === 'albedo' || mode === 'emissive') {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  public static getAtlasTexture(): THREE.DataTexture {
     if (this.atlasTexture) return this.atlasTexture;
 
     this.canvas = document.createElement('canvas');
@@ -101,29 +418,39 @@ export class TextureManager {
     this.heightMap.fill(0.5);
     this.roughMap = new Uint8Array(this.atlasW * this.atlasH);
     this.roughMap.fill(235); // balanced matte ~0.92
+    this.metalMap = new Uint8Array(this.atlasW * this.atlasH);
+    this.metalMap.fill(0); // non-metallic dielectric default
 
+    this.configureTileMetadata();
     this.generateAllTiles();
     this.buildDerivedPBRTextures();
 
-    this.atlasTexture = new THREE.CanvasTexture(this.canvas);
-    this.atlasTexture.magFilter = THREE.NearestFilter;
-    this.atlasTexture.minFilter = THREE.NearestFilter;
-    this.atlasTexture.generateMipmaps = false;
-    this.atlasTexture.colorSpace = THREE.SRGBColorSpace;
+    const albedoImg = this.ctx.getImageData(0, 0, this.atlasW, this.atlasH);
+    this.atlasTexture = this.buildDataTextureWithTileMipmaps(
+      albedoImg.data,
+      this.atlasW,
+      this.atlasH,
+      'albedo'
+    );
     return this.atlasTexture;
   }
 
-  public static getNormalTexture(): THREE.CanvasTexture {
+  public static getNormalTexture(): THREE.DataTexture {
     if (!this.normalTexture) this.getAtlasTexture();
     return this.normalTexture!;
   }
 
-  public static getRoughnessTexture(): THREE.CanvasTexture {
+  public static getRoughnessTexture(): THREE.DataTexture {
     if (!this.roughnessTexture) this.getAtlasTexture();
     return this.roughnessTexture!;
   }
 
-  public static getEmissiveTexture(): THREE.CanvasTexture {
+  public static getMetalnessTexture(): THREE.DataTexture {
+    if (!this.metalnessTexture) this.getAtlasTexture();
+    return this.metalnessTexture!;
+  }
+
+  public static getEmissiveTexture(): THREE.DataTexture {
     if (!this.emissiveTexture) this.getAtlasTexture();
     return this.emissiveTexture!;
   }
@@ -132,18 +459,13 @@ export class TextureManager {
     const w = this.atlasW;
     const h = this.atlasH;
 
-    // 1. Tangent-space Normal Map via within-tile Sobel filter (prevents bleeding across tile seams)
-    const normCanvas = document.createElement('canvas');
-    normCanvas.width = w;
-    normCanvas.height = h;
-    const normCtx = normCanvas.getContext('2d')!;
-    const normImg = normCtx.createImageData(w, h);
-    const strength = 2.6;
-
+    // 1. Tangent-space Normal Map via within-tile Sobel filter with per-tile material relief strength (zero seam bleed)
+    const normData = new Uint8Array(w * h * 4);
     for (let ty = 0; ty < ATLAS_ROWS; ty++) {
       const y0 = ty * TILE_SIZE;
       for (let tx = 0; tx < ATLAS_COLS; tx++) {
         const x0 = tx * TILE_SIZE;
+        const strength = this.tileNormStrength[ty * ATLAS_COLS + tx] || 2.0;
         for (let py = 0; py < TILE_SIZE; py++) {
           const ym = y0 + ((py - 1 + TILE_SIZE) % TILE_SIZE);
           const yc = y0 + py;
@@ -164,49 +486,46 @@ export class TextureManager {
             const invLen = 1.0 / Math.hypot(dx, dy, dz);
 
             const idx = (yc * w + xc) * 4;
-            normImg.data[idx] = clampByte((dx * invLen * 0.5 + 0.5) * 255);
-            normImg.data[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
-            normImg.data[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
-            normImg.data[idx + 3] = 255;
+            normData[idx] = clampByte((dx * invLen * 0.5 + 0.5) * 255);
+            normData[idx + 1] = clampByte((dy * invLen * 0.5 + 0.5) * 255);
+            normData[idx + 2] = clampByte((dz * invLen * 0.5 + 0.5) * 255);
+            normData[idx + 3] = 255;
           }
         }
       }
     }
-    normCtx.putImageData(normImg, 0, 0);
-    this.normalTexture = new THREE.CanvasTexture(normCanvas);
-    this.normalTexture.magFilter = THREE.NearestFilter;
-    this.normalTexture.minFilter = THREE.NearestFilter;
-    this.normalTexture.generateMipmaps = false;
+    this.normalTexture = this.buildDataTextureWithTileMipmaps(normData, w, h, 'normal');
 
     // 2. Roughness Map (linear NoColorSpace)
-    const roughCanvas = document.createElement('canvas');
-    roughCanvas.width = w;
-    roughCanvas.height = h;
-    const roughCtx = roughCanvas.getContext('2d')!;
-    const roughImg = roughCtx.createImageData(w, h);
+    const roughData = new Uint8Array(w * h * 4);
     for (let i = 0; i < w * h; i++) {
       const r = this.roughMap[i];
       const o = i * 4;
-      roughImg.data[o] = r;
-      roughImg.data[o + 1] = r;
-      roughImg.data[o + 2] = r;
-      roughImg.data[o + 3] = 255;
+      roughData[o] = r;
+      roughData[o + 1] = r;
+      roughData[o + 2] = r;
+      roughData[o + 3] = 255;
     }
-    roughCtx.putImageData(roughImg, 0, 0);
-    this.roughnessTexture = new THREE.CanvasTexture(roughCanvas);
-    this.roughnessTexture.magFilter = THREE.NearestFilter;
-    this.roughnessTexture.minFilter = THREE.NearestFilter;
-    this.roughnessTexture.generateMipmaps = false;
+    this.roughnessTexture = this.buildDataTextureWithTileMipmaps(roughData, w, h, 'linear');
 
-    // 3. Emissive Map
-    this.emissiveTexture = new THREE.CanvasTexture(this.emissiveCanvas);
-    this.emissiveTexture.magFilter = THREE.NearestFilter;
-    this.emissiveTexture.minFilter = THREE.NearestFilter;
-    this.emissiveTexture.generateMipmaps = false;
-    this.emissiveTexture.colorSpace = THREE.SRGBColorSpace;
+    // 3. Metalness Map (linear NoColorSpace — 0 for all natural blocks, physical metalness only on true metals)
+    const metalData = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const m = this.metalMap[i];
+      const o = i * 4;
+      metalData[o] = m;
+      metalData[o + 1] = m;
+      metalData[o + 2] = m;
+      metalData[o + 3] = 255;
+    }
+    this.metalnessTexture = this.buildDataTextureWithTileMipmaps(metalData, w, h, 'linear');
+
+    // 4. Emissive Map (SRGBColorSpace)
+    const emImg = this.emissiveCtx.getImageData(0, 0, w, h);
+    this.emissiveTexture = this.buildDataTextureWithTileMipmaps(emImg.data, w, h, 'emissive');
   }
 
-  // Draws a 16x16 logical texel (2x2 native px) OR fine sub-pixel (32x32) with height, roughness & optional glow
+  // Draws a 16x16 logical texel (2x2 native px) with height, roughness, optional glow & optional metalness
   private static setTexel(
     tx: number,
     ty: number,
@@ -215,7 +534,8 @@ export class TextureManager {
     color: string,
     height: number = 0.5,
     roughness: number = 0.88,
-    emissiveColor: string | null = null
+    emissiveColor: string | null = null,
+    metalness: number = 0.0
   ) {
     const scale = TILE_SIZE / 16;
     const sx = tx * TILE_SIZE + gx * scale;
@@ -229,13 +549,17 @@ export class TextureManager {
     }
 
     const rByte = clampByte(roughness * 255);
+    const mByte = clampByte(metalness * 255);
+    const isSmooth = this.tileSmoothMask[ty * ATLAS_COLS + tx] === 1;
+    const microAmp = isSmooth ? 0.0 : 0.045;
     for (let dy = 0; dy < scale; dy++) {
       const rowOff = (sy + dy) * this.atlasW + sx;
       for (let dx = 0; dx < scale; dx++) {
-        // Slight sub-pixel bevel micro-relief inside each voxel texel for crisp HD stone/wood feel
-        const micro = (hash2(tx, ty, sx + dx, sy + dy, 91) - 0.5) * 0.06;
+        // Suppress random micro-relief on smooth/glass/ice/metal tiles so they never look artificially bumpy
+        const micro = microAmp > 0 ? (hash2(tx, ty, sx + dx, sy + dy, 91) - 0.5) * microAmp : 0;
         this.heightMap[rowOff + dx] = Math.max(0, Math.min(1, height + micro));
         this.roughMap[rowOff + dx] = rByte;
+        this.metalMap[rowOff + dx] = mByte;
       }
     }
   }
@@ -248,7 +572,8 @@ export class TextureManager {
     color: string,
     height: number = 0.5,
     roughness: number = 0.88,
-    emissiveColor: string | null = null
+    emissiveColor: string | null = null,
+    metalness: number = 0.0
   ) {
     const ax = tx * TILE_SIZE + px;
     const ay = ty * TILE_SIZE + py;
@@ -261,6 +586,7 @@ export class TextureManager {
     const idx = ay * this.atlasW + ax;
     this.heightMap[idx] = height;
     this.roughMap[idx] = clampByte(roughness * 255);
+    this.metalMap[idx] = clampByte(metalness * 255);
   }
 
   private static drawPixel(tx: number, ty: number, x: number, y: number, color: string) {
@@ -286,12 +612,12 @@ export class TextureManager {
     this.paintBedrock(4, 1);
     this.paintPlanks(5, 1);
     this.paintBricks(6, 1);
-    this.paintOre(7, 1, '#1e2024', '#0f1012', null, 0.65);
+    this.paintOre(7, 1, '#1e2024', '#0f1012', null, 0.72, 0.0);
 
     // Row 2
-    this.paintOre(0, 2, '#dfb597', '#b58465', null, 0.42);
-    this.paintOre(1, 2, '#fde047', '#ca8a04', '#fef08a', 0.24);
-    this.paintOre(2, 2, '#4ef5df', '#14b8a6', '#2dd4bf', 0.16);
+    this.paintOre(0, 2, '#dfb597', '#b58465', null, 0.38, 0.42);
+    this.paintOre(1, 2, '#fde047', '#ca8a04', '#b8860b', 0.22, 0.70);
+    this.paintOre(2, 2, '#4ef5df', '#14b8a6', '#2dd4bf', 0.16, 0.12);
     this.paintCraftingTop(3, 2);
     this.paintCraftingSide(4, 2);
     this.paintFurnaceFront(5, 2);
@@ -322,29 +648,29 @@ export class TextureManager {
     this.paintSolidNoise(0, 5, ['#9b2424', '#891f1f', '#ab2a2a'], 0.75);
     this.paintStoneBricks(1, 5, false);
     this.paintStoneBricks(2, 5, true);
-    this.paintSmoothBlock(3, 5, '#a1a4a8', '#c2c5ca', '#797d82', 0.42);
-    this.paintSmoothBlock(4, 5, '#dce0e6', '#f8fafc', '#94a3b8', 0.22);
-    this.paintSmoothBlock(5, 5, '#f6cc36', '#fef08a', '#b45309', 0.18);
-    this.paintSmoothBlock(6, 5, '#4ee7dc', '#a5f3fc', '#0d9488', 0.14);
-    this.paintSmoothBlock(7, 5, '#2ed866', '#86efac', '#15803d', 0.16);
+    this.paintSmoothBlock(3, 5, '#a1a4a8', '#c2c5ca', '#797d82', 0.42, null, 0.0);
+    this.paintSmoothBlock(4, 5, '#dce0e6', '#f8fafc', '#8f9fb2', 0.24, null, 0.86);
+    this.paintSmoothBlock(5, 5, '#f4c630', '#fef08a', '#a15c0b', 0.18, null, 0.94);
+    this.paintSmoothBlock(6, 5, '#4ee7dc', '#b6fafc', '#0d9488', 0.14, null, 0.16);
+    this.paintSmoothBlock(7, 5, '#2ed866', '#9af5b7', '#15803d', 0.16, null, 0.14);
 
     // Row 6
-    this.paintSmoothBlock(0, 6, '#1e429f', '#3b82f6', '#172554', 0.35);
-    this.paintSmoothBlock(1, 6, '#b91c1c', '#ef4444', '#7f1d1d', 0.32, '#991b1b');
-    this.paintSolidNoise(2, 6, ['#141414', '#1d1d1d', '#0d0d0d'], 0.85);
-    this.paintSmoothBlock(3, 6, '#74c257', '#a3e635', '#3f6212', 0.22);
-    this.paintSmoothBlock(4, 6, '#f59e0b', '#fcd34d', '#b45309', 0.25);
-    this.paintOre(5, 6, '#f43f5e', '#9f1239', '#e11d48', 0.25);
+    this.paintSmoothBlock(0, 6, '#1e429f', '#3b82f6', '#172554', 0.36, null, 0.0);
+    this.paintSmoothBlock(1, 6, '#b91c1c', '#ef4444', '#6d1616', 0.34, '#991b1b', 0.0);
+    this.paintSolidNoise(2, 6, ['#141414', '#1d1d1d', '#0d0d0d'], 0.88);
+    this.paintTranslucentGel(3, 6, '#74c257', '92,196,68', '#a3e635', 0.18);
+    this.paintTranslucentGel(4, 6, '#f59e0b', '245,158,11', '#fde68a', 0.20);
+    this.paintOre(5, 6, '#f43f5e', '#9f1239', '#be123c', 0.22, 0.08);
     this.paintSeaLantern(6, 6);
     this.paintGlowstone(7, 6);
 
     // Row 7
-    this.paintSmoothBlock(0, 7, '#ede7df', '#faf8f5', '#c8beb2', 0.38);
+    this.paintSmoothBlock(0, 7, '#ede7df', '#faf8f5', '#c8beb2', 0.36, null, 0.0);
     this.paintSandstone(1, 7, ['#e3d5a3', '#d4c48d', '#efe5bd']);
     this.paintSandstone(2, 7, ['#bc6429', '#a65018', '#ce7538']);
     this.paintStainedGlass(3, 7, '#38bdf8');
     this.paintStainedGlass(4, 7, '#ef4444');
-    this.paintSolidNoise(5, 7, ['#6e2b2b', '#5b2020', '#823838', '#4f1818'], 0.90);
+    this.paintNetherrack(5, 7);
     this.paintFlower(6, 7, '#ef4444');
     this.paintFlower(7, 7, '#facc15');
 
@@ -442,9 +768,15 @@ export class TextureManager {
           y % 4 === 0 ||
           ((y < 4 || (y >= 8 && y < 12)) && x === 7) ||
           (((y >= 4 && y < 8) || y >= 12) && x === 11);
+        const isTopBevel = y % 4 === 1 && !isBorder;
+        const isNail =
+          (y % 4 === 2 && ((y < 4 || (y >= 8 && y < 12)) ? x === 6 || x === 8 : x === 10 || x === 12));
         const n = hash2(tx, ty, x, y, 134);
-        const c = isBorder ? seam : woods[Math.floor(n * woods.length)];
-        this.setTexel(tx, ty, x, y, c, isBorder ? 0.22 : 0.62 + n * 0.14, 0.87, null);
+        const grain = Math.sin(x * 0.55 + Math.floor(y / 4) * 2.1 + n * 0.5);
+        const idx = grain > 0.35 ? Math.min(woods.length - 1, 3) : grain < -0.35 ? Math.min(woods.length - 1, 2) : Math.floor(n * 2);
+        const c = isBorder ? seam : isNail ? seam : woods[idx];
+        const h = isBorder ? 0.18 : isNail ? 0.38 : isTopBevel ? 0.72 : 0.56 + (grain * 0.08) + n * 0.06;
+        this.setTexel(tx, ty, x, y, c, h, isBorder ? 0.94 : 0.80 + n * 0.08, null, isNail ? 0.35 : 0.0);
       }
     }
   }
@@ -453,16 +785,20 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const dist = Math.hypot(x - 7.5, y - 7.5);
+        const n = hash2(tx, ty, x, y, 131);
         let c = core;
-        let h = 0.55;
+        let h = 0.54 + n * 0.08;
+        let r = 0.82;
         if (dist > 6.6) {
           c = bark;
-          h = 0.72;
+          h = 0.76 + n * 0.08;
+          r = 0.92;
         } else if ((dist > 4.2 && dist < 5.3) || (dist > 1.8 && dist < 2.8)) {
           c = bark;
-          h = 0.44;
+          h = 0.40;
+          r = 0.87;
         }
-        this.setTexel(tx, ty, x, y, c, h, 0.88, null);
+        this.setTexel(tx, ty, x, y, c, h, r, null);
       }
     }
   }
@@ -471,9 +807,11 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 128);
-        const groove = x % 3 === 0 || (x + y) % 11 === 0;
-        const c = groove ? barks[barks.length - 1] : barks[Math.floor(n * (barks.length - 1))];
-        this.setTexel(tx, ty, x, y, c, groove ? 0.22 : 0.68 + n * 0.16, 0.92, null);
+        const fiber = Math.sin(x * 1.3 + Math.cos(y * 0.4) * 0.7);
+        const groove = x % 3 === 0 || (x + y) % 11 === 0 || fiber < -0.78;
+        const ridge = !groove && fiber > 0.45;
+        const c = groove ? barks[barks.length - 1] : ridge ? barks[Math.min(barks.length - 2, 2)] : barks[Math.floor(n * Math.max(1, barks.length - 1))];
+        this.setTexel(tx, ty, x, y, c, groove ? 0.18 : ridge ? 0.78 : 0.58 + n * 0.12, groove ? 0.96 : 0.89, null);
       }
     }
   }
@@ -505,9 +843,16 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const ironBand = y === 3 || y === 12;
+        const rivet = ironBand && (x === 2 || x === 13);
         const n = hash2(tx, ty, x, y, 140);
-        const col = ironBand ? '#334155' : x % 4 === 0 ? '#493017' : n > 0.5 ? '#6b4724' : '#593a1c';
-        this.setTexel(tx, ty, x, y, col, ironBand ? 0.84 : 0.6, ironBand ? 0.32 : 0.86, null);
+        const col = rivet ? '#94a3b8' : ironBand ? '#475569' : x % 4 === 0 ? '#493017' : n > 0.5 ? '#6b4724' : '#593a1c';
+        this.setTexel(
+          tx, ty, x, y, col,
+          rivet ? 0.94 : ironBand ? 0.84 : x % 4 === 0 ? 0.40 : 0.62,
+          ironBand ? 0.30 : 0.86,
+          null,
+          ironBand ? 0.78 : 0.0
+        );
       }
     }
   }
@@ -517,8 +862,10 @@ export class TextureManager {
       for (let x = 0; x < 16; x++) {
         const rowEdge = y % 4 === 0;
         const colEdge = ((Math.floor(y / 4) % 2 === 0 ? x : x + 2) % 4) === 0;
-        const c = rowEdge ? shadow : colEdge ? shadow : y % 4 === 1 ? hi : base;
-        this.setTexel(tx, ty, x, y, c, rowEdge ? 0.22 : 0.70, 0.72, null);
+        const lipHi = y % 4 === 1 && !colEdge;
+        const n = hash2(tx, ty, x, y, 142);
+        const c = rowEdge ? shadow : colEdge ? shadow : lipHi ? hi : base;
+        this.setTexel(tx, ty, x, y, c, rowEdge ? 0.16 : colEdge ? 0.34 : lipHi ? 0.82 : 0.62 + n * 0.08, rowEdge ? 0.90 : 0.70 + n * 0.08, null);
       }
     }
   }
@@ -529,7 +876,7 @@ export class TextureManager {
         const dark = (Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0;
         const seam = x === 0 || x === 8 || y === 0 || y === 8;
         const col = seam ? '#64748b' : dark ? '#1e293b' : '#f1f5f9';
-        this.setTexel(tx, ty, x, y, col, seam ? 0.28 : 0.68, 0.25, null);
+        this.setTexel(tx, ty, x, y, col, seam ? 0.24 : 0.68, seam ? 0.82 : 0.22, null);
       }
     }
   }
@@ -539,7 +886,7 @@ export class TextureManager {
       for (let x = 0; x < 16; x++) {
         const isLink = (x >= 6 && x <= 9 && y % 4 !== 0) || (x === 7 || x === 8);
         if (isLink) {
-          this.setTexel(tx, ty, x, y, x === 7 ? '#64748b' : '#334155', 0.75, 0.3, null);
+          this.setTexel(tx, ty, x, y, x === 7 ? '#8b99ab' : '#3d4a5c', x === 7 ? 0.86 : 0.66, 0.26, null, 0.88);
         }
       }
     }
@@ -593,13 +940,20 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const frame = x <= 1 || x >= 14 || y <= 1 || y >= 14 || y === 7 || y === 8;
+        const rivet = isMetal && ((x === 1 && (y === 2 || y === 13)) || (x === 14 && (y === 2 || y === 13)));
         const windowCut = !isMetal && x >= 4 && x <= 11 && y >= 3 && y <= 5 && x % 3 !== 0;
         if (windowCut) {
-          this.setTexel(tx, ty, x, y, '#93c5fd', 0.3, 0.15, null);
+          this.setTexel(tx, ty, x, y, 'rgba(147,197,253,0.45)', 0.30, 0.12, null, 0.0);
         } else {
           const handle = x === 12 && y === 9;
-          const col = handle ? (isMetal ? '#475569' : '#facc15') : frame ? trim : primary;
-          this.setTexel(tx, ty, x, y, col, handle ? 0.9 : frame ? 0.7 : 0.5, isMetal ? 0.3 : 0.82, null);
+          const col = rivet ? '#94a3b8' : handle ? (isMetal ? '#475569' : '#facc15') : frame ? trim : primary;
+          this.setTexel(
+            tx, ty, x, y, col,
+            rivet ? 0.88 : handle ? 0.92 : frame ? 0.72 : 0.48,
+            isMetal ? 0.28 : handle ? 0.25 : 0.82,
+            null,
+            isMetal ? 0.82 : handle ? 0.86 : 0.0
+          );
         }
       }
     }
@@ -922,16 +1276,30 @@ export class TextureManager {
     highlight: string,
     border: string,
     rough: number = 0.32,
-    emissive: string | null = null
+    emissive: string | null = null,
+    metalness: number = 0.0
   ) {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const isBorder = x === 0 || y === 0 || x === 15 || y === 15;
-        const isInner = x === 1 || y === 1;
+        const isInnerHi = !isBorder && (x === 1 || y === 1);
+        const isInnerSh = !isBorder && !isInnerHi && (x === 14 || y === 14);
         const isDiag = !isBorder && (x === y || x + y === 15) && x >= 3 && x <= 6;
-        const col = isBorder ? border : isInner || isDiag ? highlight : base;
-        const h = isBorder ? 0.26 : isInner ? 0.84 : 0.64;
-        this.setTexel(tx, ty, x, y, col, h, isBorder ? Math.min(0.85, rough + 0.2) : rough, emissive);
+        const isCornerRivet =
+          metalness >= 0.5 &&
+          ((x === 2 && y === 2) || (x === 13 && y === 2) || (x === 2 && y === 13) || (x === 13 && y === 13));
+        const n = hash2(tx, ty, x, y, 83);
+        const brush = metalness >= 0.5 && (y % 4 === 0) && !isBorder;
+        const col = isBorder || isInnerSh ? border : isCornerRivet ? highlight : isInnerHi || isDiag ? highlight : base;
+        const h = isBorder ? 0.22 : isCornerRivet ? 0.88 : isInnerHi ? 0.80 : isInnerSh ? 0.38 : 0.62 + (brush ? 0.02 : 0);
+        // Only emit on inner panel pixels so block borders stay crisp without glowing halos
+        const em = emissive && !isBorder ? (isInnerHi || isDiag ? emissive : emissive) : null;
+        this.setTexel(
+          tx, ty, x, y, col, h,
+          isBorder ? Math.min(0.88, rough + 0.18) : Math.max(0.08, rough + (n - 0.5) * 0.04),
+          em,
+          isBorder && metalness > 0 ? metalness * 0.82 : metalness
+        );
       }
     }
   }
@@ -940,22 +1308,25 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const edge = x === 0 || y === 0 || x === 15 || y === 15;
+        const innerFrame = !edge && (x === 1 || y === 1 || x === 14 || y === 14);
         const core = x >= 4 && x <= 11 && y >= 4 && y <= 11;
-        const col = edge ? '#4b928b' : core ? '#ecfeff' : '#99f6e4';
-        const em = edge ? null : core ? '#ccfbf1' : '#5eead4';
-        this.setTexel(tx, ty, x, y, col, edge ? 0.35 : 0.72, 0.25, em);
+        const hotCenter = x >= 6 && x <= 9 && y >= 6 && y <= 9;
+        const col = edge ? '#417f7a' : innerFrame ? '#60b0a8' : hotCenter ? '#f0fdfa' : core ? '#ccfbf1' : '#99f6e4';
+        const em = edge || innerFrame ? null : hotCenter ? '#ccfbf1' : core ? '#99f6e4' : '#2dd4bf';
+        this.setTexel(tx, ty, x, y, col, edge ? 0.32 : innerFrame ? 0.46 : 0.72, edge ? 0.65 : 0.22, em);
       }
     }
   }
 
   private static paintGlowstone(tx: number, ty: number) {
-    const pal = ['#f5b851', '#ffe484', '#c9781c', '#fff4cc'];
+    const pal = ['#e3a038', '#ffe078', '#b86814', '#fff0b3'];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 7);
-        const bright = n > 0.48;
-        const c = pal[Math.floor(n * pal.length)];
-        this.setTexel(tx, ty, x, y, c, 0.35 + n * 0.55, bright ? 0.45 : 0.82, bright ? c : '#7c3f08');
+        const vein = (x + y * 2) % 7 === 0 || (x * 3 - y) % 11 === 0;
+        const bright = !vein && n > 0.42;
+        const c = vein ? pal[2] : bright && n > 0.80 ? pal[3] : pal[bright ? 1 : 0];
+        this.setTexel(tx, ty, x, y, c, vein ? 0.30 : 0.48 + n * 0.40, vein ? 0.86 : 0.42, vein ? '#4a2305' : bright ? c : '#7c3f08');
       }
     }
   }
@@ -964,22 +1335,77 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const band = y === 3 || y === 11;
+        const hiBand = y === 2 || y === 10;
         const n = hash2(tx, ty, x, y, 12);
-        const col = band ? pal[1] : pal[Math.floor(n * pal.length)];
-        this.setTexel(tx, ty, x, y, col, band ? 0.35 : 0.56 + n * 0.14, 0.86, null);
+        const col = band ? pal[1] : hiBand ? pal[2] : pal[Math.floor(n * pal.length)];
+        this.setTexel(tx, ty, x, y, col, band ? 0.30 : hiBand ? 0.72 : 0.54 + n * 0.14, 0.87 + n * 0.06, null);
+      }
+    }
+  }
+
+  private static paintNetherrack(tx: number, ty: number) {
+    const pal = ['#6e2b2b', '#561c1c', '#843636', '#461414', '#943f34'];
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const n = hash2(tx, ty, x, y, 19);
+        const crack = Math.abs(Math.sin(x * 0.7 + y * 0.9) * Math.cos(y * 0.5 - x * 0.4)) < 0.16;
+        const col = crack ? pal[3] : pal[Math.floor(n * pal.length)];
+        this.setTexel(tx, ty, x, y, col, crack ? 0.18 : 0.46 + n * 0.34, crack ? 0.96 : 0.88 + n * 0.06, null);
       }
     }
   }
 
   private static paintStainedGlass(tx: number, ty: number, tint: string) {
+    const r = parseInt(tint.slice(1, 3), 16);
+    const g = parseInt(tint.slice(3, 5), 16);
+    const b = parseInt(tint.slice(5, 7), 16);
+    const borderCol = `rgba(${r},${g},${b},0.88)`;
+    const innerRimCol = `rgba(${Math.min(255, r + 35)},${Math.min(255, g + 35)},${Math.min(255, b + 35)},0.48)`;
+    const bodyCol = `${tint}5c`;
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const isBorder = x === 0 || y === 0 || x === 15 || y === 15;
-        const isGlint = (x === 3 && y === 3) || (x === 4 && y === 4) || (x === 11 && y === 11);
-        if (isBorder || isGlint) {
-          this.setTexel(tx, ty, x, y, isGlint ? '#ffffff' : tint, isBorder ? 0.75 : 0.85, 0.12, null);
+        const isInnerRim = !isBorder && (x === 1 || y === 1);
+        const isGlint = (x === 3 && y === 3) || (x === 4 && y === 4) || (x === 3 && y === 4) || (x === 11 && y === 11);
+        if (isBorder) {
+          this.setTexel(tx, ty, x, y, borderCol, 0.72, 0.12, null);
+        } else if (isGlint) {
+          this.setTexel(tx, ty, x, y, 'rgba(255,255,255,0.72)', 0.85, 0.08, null);
+        } else if (isInnerRim) {
+          this.setTexel(tx, ty, x, y, innerRimCol, 0.52, 0.10, null);
         } else {
-          this.setTexel(tx, ty, x, y, tint + '66', 0.4, 0.08, null);
+          this.setTexel(tx, ty, x, y, bodyCol, 0.40, 0.08, null);
+        }
+      }
+    }
+  }
+
+  private static paintTranslucentGel(
+    tx: number,
+    ty: number,
+    innerHex: string,
+    outerRgb: string,
+    rimHex: string,
+    rough: number
+  ) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const isOuter = x < 3 || y < 3 || x > 12 || y > 12;
+        const isEdge = x === 0 || y === 0 || x === 15 || y === 15;
+        const isSpec = (x === 4 && y === 4) || (x === 5 && y === 4) || (x === 4 && y === 5);
+        if (isSpec) {
+          this.setTexel(tx, ty, x, y, rimHex, 0.82, Math.max(0.08, rough - 0.1), null);
+        } else if (isEdge) {
+          this.setTexel(tx, ty, x, y, `rgba(${outerRgb},0.74)`, 0.42, rough, null);
+        } else if (isOuter) {
+          this.setTexel(tx, ty, x, y, `rgba(${outerRgb},0.56)`, 0.48, Math.max(0.1, rough - 0.04), null);
+        } else {
+          const n = hash2(tx, ty, x, y, 51);
+          const coreCol = n > 0.78 ? rimHex : innerHex;
+          const r = parseInt(coreCol.slice(1, 3), 16);
+          const g = parseInt(coreCol.slice(3, 5), 16);
+          const b = parseInt(coreCol.slice(5, 7), 16);
+          this.setTexel(tx, ty, x, y, `rgba(${r},${g},${b},0.92)`, 0.62 + n * 0.12, rough, null);
         }
       }
     }
@@ -1004,9 +1430,10 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 21);
-        const blade = hash2(tx, ty, x, y, 22);
-        const c = greens[Math.floor(n * greens.length)];
-        this.setTexel(tx, ty, x, y, c, 0.35 + blade * 0.50, 0.91, null);
+        const tuft = hash2(tx, ty, x >> 1, y >> 1, 22);
+        const idx = Math.min(greens.length - 1, Math.floor((n * 0.65 + tuft * 0.35) * greens.length));
+        const c = greens[idx];
+        this.setTexel(tx, ty, x, y, c, 0.36 + tuft * 0.28 + n * 0.22, 0.89 + n * 0.06, null);
       }
     }
   }
@@ -1019,11 +1446,11 @@ export class TextureManager {
         const grassH = 3 + (Math.sin(x * 1.5) > 0 ? 1 : 0) + (x % 3 === 0 ? 1 : 0);
         const n = hash2(tx, ty, x, y, 23);
         if (y < grassH) {
-          this.setTexel(tx, ty, x, y, greens[Math.floor(n * greens.length)], 0.68, 0.90, null);
+          this.setTexel(tx, ty, x, y, greens[Math.floor(n * greens.length)], 0.72 + n * 0.10, 0.89, null);
         } else if (y === grassH) {
-          this.setTexel(tx, ty, x, y, '#3d2816', 0.30, 0.94, null);
+          this.setTexel(tx, ty, x, y, '#3d2816', 0.26, 0.95, null);
         } else {
-          this.setTexel(tx, ty, x, y, dirts[Math.floor(n * dirts.length)], 0.40 + n * 0.25, 0.94, null);
+          this.setTexel(tx, ty, x, y, dirts[Math.floor(n * dirts.length)], 0.38 + n * 0.24, 0.93 + n * 0.04, null);
         }
       }
     }
@@ -1034,7 +1461,9 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 24);
-        this.setTexel(tx, ty, x, y, dirts[Math.floor(n * dirts.length)], 0.32 + n * 0.36, 0.94, null);
+        const pebble = n > 0.90;
+        const c = pebble ? '#85776c' : dirts[Math.floor(n * dirts.length)];
+        this.setTexel(tx, ty, x, y, c, pebble ? 0.76 : 0.32 + n * 0.32, pebble ? 0.84 : 0.93 + n * 0.04, null);
       }
     }
   }
@@ -1044,15 +1473,14 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 25);
-        const strata = Math.sin(y * 0.8 + x * 0.25) > 0.45 ? 0.14 : 0;
+        const vein = Math.sin(y * 0.82 + Math.cos(x * 0.45) * 0.9);
+        const strata = vein > 0.52 ? 0.14 : vein < -0.68 ? -0.10 : 0;
+        const idx =
+          vein > 0.65 ? 3 : vein < -0.72 ? 4 : Math.floor(n * stones.length);
         this.setTexel(
-          tx,
-          ty,
-          x,
-          y,
-          stones[Math.floor(n * stones.length)],
-          0.35 + n * 0.32 + strata,
-          0.90,
+          tx, ty, x, y, stones[idx],
+          0.38 + n * 0.28 + strata,
+          0.86 + n * 0.09,
           null
         );
       }
@@ -1066,7 +1494,7 @@ export class TextureManager {
         const isBorder = (x % 4 === 0 && y % 3 !== 0) || (y % 4 === 0 && x % 3 !== 0);
         const n = hash2(tx, ty, x, y, 26);
         const c = isBorder ? '#27292e' : base[Math.floor(n * base.length)];
-        this.setTexel(tx, ty, x, y, c, isBorder ? 0.12 : 0.56 + n * 0.28, isBorder ? 0.95 : 0.87, null);
+        this.setTexel(tx, ty, x, y, c, isBorder ? 0.10 : 0.56 + n * 0.30, isBorder ? 0.96 : 0.84 + n * 0.08, null);
       }
     }
   }
@@ -1077,19 +1505,24 @@ export class TextureManager {
         const dx = x - 7.5;
         const dy = y - 7.5;
         const dist = Math.hypot(dx, dy);
+        const n = hash2(tx, ty, x, y, 27);
         let c = '#886336';
-        let h = 0.55;
+        let h = 0.54 + n * 0.08;
+        let r = 0.82;
         if (dist > 6.8) {
           c = '#3a2915';
-          h = 0.72;
+          h = 0.78;
+          r = 0.93;
         } else if (dist > 4.5 && dist < 5.8) {
           c = '#6b4d27';
-          h = 0.42;
+          h = 0.40;
+          r = 0.87;
         } else if (dist > 2.0 && dist < 3.2) {
           c = '#75552c';
-          h = 0.46;
+          h = 0.44;
+          r = 0.86;
         }
-        this.setTexel(tx, ty, x, y, c, h, 0.89, null);
+        this.setTexel(tx, ty, x, y, c, h, r, null);
       }
     }
   }
@@ -1099,20 +1532,43 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 28);
-        const groove = x % 3 === 0 || (x + y) % 11 === 0;
+        const fiber = Math.sin(x * 1.4 + Math.cos(y * 0.4) * 0.6);
+        const groove = x % 3 === 0 || (x + y) % 11 === 0 || fiber < -0.78;
         const c = groove ? barks[3] : barks[Math.floor(n * 3)];
-        this.setTexel(tx, ty, x, y, c, groove ? 0.22 : 0.68 + n * 0.18, 0.93, null);
+        this.setTexel(tx, ty, x, y, c, groove ? 0.18 : 0.66 + n * 0.18, groove ? 0.96 : 0.89, null);
       }
     }
   }
 
   private static paintLeaves(tx: number, ty: number) {
-    const greens = ['#225213', '#2c6619', '#377a21', '#183d0d', '#428a29'];
+    const greens = ['#1f4b12', '#2c6619', '#377a21', '#16380b', '#448f2a'];
+    // Deterministic organic leaf-cluster mask (~24% transparent cutout holes) so canopies have layered depth
+    const isHole = (x: number, y: number): boolean => {
+      const n1 = hash2(tx, ty, x, y, 29);
+      const n2 = hash2(tx, ty, (x + 1) & 15, (y + 3) & 15, 71);
+      const cluster =
+        ((x >= 2 && x <= 4 && y >= 2 && y <= 3) ||
+          (x >= 10 && x <= 12 && y >= 1 && y <= 2) ||
+          (x >= 6 && x <= 8 && y >= 6 && y <= 8) ||
+          (x >= 1 && x <= 2 && y >= 10 && y <= 12) ||
+          (x >= 12 && x <= 14 && y >= 9 && y <= 11) ||
+          (x >= 5 && x <= 7 && y >= 13 && y <= 14)) &&
+        n1 > 0.34;
+      // Scatter a few small pinholes away from corners while keeping strong leafy framing
+      const pinhole = x > 0 && x < 15 && y > 0 && y < 15 && n1 < 0.14 && n2 > 0.42;
+      return cluster || pinhole;
+    };
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const n = hash2(tx, ty, x, y, 29);
-        const c = greens[Math.floor(n * greens.length)];
-        this.setTexel(tx, ty, x, y, c, 0.25 + n * 0.65, 0.89, null);
+        if (isHole(x, y)) continue;
+        const nearHole =
+          (x > 0 && isHole(x - 1, y)) ||
+          (x < 15 && isHole(x + 1, y)) ||
+          (y > 0 && isHole(x, y - 1)) ||
+          (y < 15 && isHole(x, y + 1));
+        const n = hash2(tx, ty, x, y, 63);
+        const c = nearHole && n < 0.65 ? greens[3] : greens[Math.floor(n * greens.length)];
+        this.setTexel(tx, ty, x, y, c, nearHole ? 0.22 : 0.36 + n * 0.56, 0.86, null);
       }
     }
   }
@@ -1152,9 +1608,18 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const isBorder = x === 0 || x === 15 || y === 0 || y === 15;
-        const isReflection = (x + y === 8 || x + y === 9) && x > 2 && x < 12;
-        const c = isBorder ? '#9ec6d4' : isReflection ? '#e2f3fa' : '#356378';
-        this.setTexel(tx, ty, x, y, c, isBorder ? 0.72 : 0.45, 0.14, null);
+        const isInnerBevel = !isBorder && (x === 1 || y === 1);
+        const isGlintMain = (x + y === 6 || x + y === 7) && x >= 2 && x <= 5;
+        const isGlintSub = (x + y === 22) && x >= 10 && x <= 13;
+        if (isBorder) {
+          this.setTexel(tx, ty, x, y, 'rgba(158,206,226,0.92)', 0.72, 0.14, null);
+        } else if (isGlintMain || isGlintSub) {
+          this.setTexel(tx, ty, x, y, 'rgba(232,247,255,0.72)', 0.82, 0.08, null);
+        } else if (isInnerBevel) {
+          this.setTexel(tx, ty, x, y, 'rgba(214,240,250,0.34)', 0.56, 0.10, null);
+        } else {
+          this.setTexel(tx, ty, x, y, 'rgba(195,235,248,0.16)', 0.45, 0.08, null);
+        }
       }
     }
   }
@@ -1178,9 +1643,12 @@ export class TextureManager {
           y % 4 === 0 ||
           ((y < 4 || (y >= 8 && y < 12)) && x === 7) ||
           (((y >= 4 && y < 8) || y >= 12) && x === 11);
+        const isTopBevel = y % 4 === 1 && !isBorder;
         const n = hash2(tx, ty, x, y, 34);
-        const c = isBorder ? '#442e14' : woods[Math.floor(n * woods.length)];
-        this.setTexel(tx, ty, x, y, c, isBorder ? 0.22 : 0.62 + n * 0.14, 0.87, null);
+        const grain = Math.sin(x * 0.55 + Math.floor(y / 4) * 1.9 + n * 0.45);
+        const idx = grain > 0.35 ? 3 : grain < -0.35 ? 2 : Math.floor(n * 2);
+        const c = isBorder ? '#442e14' : woods[idx];
+        this.setTexel(tx, ty, x, y, c, isBorder ? 0.18 : isTopBevel ? 0.72 : 0.58 + grain * 0.08 + n * 0.06, isBorder ? 0.94 : 0.80 + n * 0.08, null);
       }
     }
   }
@@ -1192,9 +1660,12 @@ export class TextureManager {
           y % 4 === 0 ||
           ((y < 4 || (y >= 8 && y < 12)) && x % 8 === 0) ||
           (((y >= 4 && y < 8) || y >= 12) && (x + 4) % 8 === 0);
+        const isBevel = !isMortar && y % 4 === 1;
+        const brickId = Math.floor(y / 4) * 3 + Math.floor((x + (Math.floor(y / 4) % 2) * 4) / 8);
+        const tint = hash2(tx, ty, brickId, 0, 36);
         const n = hash2(tx, ty, x, y, 35);
-        const c = isMortar ? '#8f8479' : n > 0.5 ? '#8c2f23' : '#7a261b';
-        this.setTexel(tx, ty, x, y, c, isMortar ? 0.20 : 0.68 + n * 0.12, isMortar ? 0.95 : 0.85, null);
+        const c = isMortar ? '#8f8479' : isBevel ? '#a33a2c' : tint > 0.65 ? '#963326' : tint < 0.3 ? '#722319' : n > 0.5 ? '#8c2f23' : '#7a261b';
+        this.setTexel(tx, ty, x, y, c, isMortar ? 0.16 : isBevel ? 0.80 : 0.64 + n * 0.10, isMortar ? 0.96 : 0.83 + n * 0.06, null);
       }
     }
   }
@@ -1205,7 +1676,8 @@ export class TextureManager {
     oreColor: string,
     oreDark: string,
     emissiveGlow: string | null,
-    gemRoughness: number
+    gemRoughness: number,
+    metalness: number = 0.0
   ) {
     this.paintStone(tx, ty);
     const spots = [
@@ -1217,9 +1689,11 @@ export class TextureManager {
     ];
     for (let i = 0; i < spots.length; i++) {
       const [x, y] = spots[i];
-      this.setTexel(tx, ty, x, y, oreColor, 0.88, gemRoughness, emissiveGlow);
+      // Subtle recessed stone socket around ore nugget for true 3D mineral relief
+      if (y - 1 >= 0) this.setTexel(tx, ty, x, y - 1, '#44484f', 0.24, 0.94, null, 0.0);
+      this.setTexel(tx, ty, x, y, oreColor, 0.92, gemRoughness, emissiveGlow, metalness);
       if (i % 2 === 0 && x + 1 < 16) {
-        this.setTexel(tx, ty, x + 1, y, oreDark, 0.72, gemRoughness + 0.1, null);
+        this.setTexel(tx, ty, x + 1, y, oreDark, 0.74, Math.min(0.9, gemRoughness + 0.1), null, metalness * 0.75);
       }
     }
   }
@@ -1229,7 +1703,7 @@ export class TextureManager {
     for (let y = 3; y < 13; y++) {
       for (let x = 3; x < 13; x++) {
         const isGrid = x === 6 || x === 9 || y === 6 || y === 9;
-        if (isGrid) this.setTexel(tx, ty, x, y, '#4a331a', 0.25, 0.86, null);
+        if (isGrid) this.setTexel(tx, ty, x, y, '#4a331a', 0.24, 0.86, null);
       }
     }
   }
@@ -1239,14 +1713,14 @@ export class TextureManager {
     for (let y = 4; y < 12; y++) {
       for (let x = 4; x < 12; x++) {
         if (x === 4 || x === 11 || y === 4 || y === 11) {
-          this.setTexel(tx, ty, x, y, '#2e1c0d', 0.25, 0.85, null);
+          this.setTexel(tx, ty, x, y, '#2e1c0d', 0.24, 0.85, null);
         }
       }
     }
-    // Iron saw / hammer detail
+    // Iron saw / hammer detail (metallic steel only)
     for (let y = 6; y < 10; y++) {
-      this.setTexel(tx, ty, 6, y, '#cbd5e1', 0.82, 0.28, null);
-      this.setTexel(tx, ty, 9, y, '#94a3b8', 0.78, 0.30, null);
+      this.setTexel(tx, ty, 6, y, '#cbd5e1', 0.84, 0.24, null, 0.76);
+      this.setTexel(tx, ty, 9, y, '#94a3b8', 0.80, 0.28, null, 0.72);
     }
   }
 
@@ -1254,8 +1728,16 @@ export class TextureManager {
     this.paintCobblestone(tx, ty);
     for (let y = 8; y < 13; y++) {
       for (let x = 4; x < 12; x++) {
+        const rim = x === 4 || x === 11 || y === 8;
         const ember = y >= 11 && x >= 6 && x <= 9;
-        this.setTexel(tx, ty, x, y, ember ? '#f97316' : '#18181b', 0.15, 0.90, ember ? '#ea580c' : null);
+        this.setTexel(
+          tx, ty, x, y,
+          rim ? '#3f434a' : ember ? '#f97316' : '#18181b',
+          rim ? 0.74 : 0.14,
+          rim ? 0.68 : 0.90,
+          ember ? '#ea580c' : null,
+          rim ? 0.22 : 0.0
+        );
       }
     }
   }
@@ -1275,7 +1757,7 @@ export class TextureManager {
     this.paintPlanks(tx, ty);
     for (let y = 6; y < 9; y++) {
       for (let x = 7; x < 9; x++) {
-        this.setTexel(tx, ty, x, y, y === 6 ? '#f8fafc' : '#cbd5e1', 0.92, 0.20, null);
+        this.setTexel(tx, ty, x, y, y === 6 ? '#f8fafc' : '#cbd5e1', 0.92, 0.20, null, 0.86);
       }
     }
   }
@@ -1336,7 +1818,8 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 40);
-        this.setTexel(tx, ty, x, y, ob[Math.floor(n * ob.length)], 0.35 + n * 0.45, 0.28, null);
+        const glint = n > 0.84;
+        this.setTexel(tx, ty, x, y, glint ? '#543982' : ob[Math.floor(n * ob.length)], 0.42 + n * 0.34, glint ? 0.16 : 0.24, null);
       }
     }
   }
@@ -1346,18 +1829,31 @@ export class TextureManager {
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 41);
-        this.setTexel(tx, ty, x, y, sn[Math.floor(n * sn.length)], 0.42 + n * 0.22, 0.78, null);
+        this.setTexel(tx, ty, x, y, sn[Math.floor(n * sn.length)], 0.44 + n * 0.16, n > 0.82 ? 0.56 : 0.82, null);
       }
     }
   }
 
   private static paintIce(tx: number, ty: number) {
-    const ic = ['#558cc4', '#689fd6', '#497eb5', '#82b6eb'];
+    const ic = [
+      'rgba(85,148,206,0.70)',
+      'rgba(108,168,224,0.72)',
+      'rgba(76,134,192,0.72)',
+      'rgba(132,190,238,0.74)',
+    ];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 42);
-        const streak = x + y === 12 || x + y === 19;
-        this.setTexel(tx, ty, x, y, streak ? '#b2def7' : ic[Math.floor(n * ic.length)], 0.52, 0.18, null);
+        const isEdge = x === 0 || y === 0 || x === 15 || y === 15;
+        const streak =
+          (x + y === 10 || x + y === 11 || x + y === 19 || (x + y === 6 && x < 5)) &&
+          n > 0.2;
+        const col = streak
+          ? 'rgba(196,232,252,0.88)'
+          : isEdge
+          ? 'rgba(156,208,242,0.84)'
+          : ic[Math.floor(n * ic.length)];
+        this.setTexel(tx, ty, x, y, col, isEdge ? 0.62 : 0.50, 0.14, null);
       }
     }
   }
@@ -1417,13 +1913,39 @@ export class TextureManager {
   }
 
   private static paintLava(tx: number, ty: number) {
-    const lavas = ['#b82b04', '#d1430a', '#ea580c', '#f59e0b', '#961e00'];
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
         const n = hash2(tx, ty, x, y, 45);
-        const c = lavas[Math.floor(n * lavas.length)];
-        const hot = n > 0.4;
-        this.setTexel(tx, ty, x, y, c, 0.4 + n * 0.3, 0.5, hot ? c : '#7c2d12');
+        const cell =
+          Math.sin(x * 0.85 + Math.cos(y * 0.7) * 1.6) *
+          Math.cos(y * 0.82 - Math.sin(x * 0.65) * 1.5);
+        const ridge = Math.abs(cell) + (n - 0.5) * 0.22;
+        let col: string;
+        let em: string | null;
+        let h: number;
+        let r: number;
+        if (ridge < 0.16) {
+          col = '#fff0a8';
+          em = '#ffd166';
+          h = 0.26;
+          r = 0.22;
+        } else if (ridge < 0.34) {
+          col = '#ff8c1a';
+          em = '#ff7b00';
+          h = 0.36;
+          r = 0.36;
+        } else if (ridge < 0.56) {
+          col = '#d9480f';
+          em = '#b83206';
+          h = 0.52;
+          r = 0.54;
+        } else {
+          col = n > 0.5 ? '#591406' : '#330d06';
+          em = '#450f05';
+          h = 0.76;
+          r = 0.84;
+        }
+        this.setTexel(tx, ty, x, y, col, h, r, em);
       }
     }
   }

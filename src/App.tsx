@@ -98,6 +98,7 @@ import { F3DebugScreen } from './components/F3DebugScreen';
 import { TouchControls } from './components/TouchControls';
 import { WardenTrackerPanel } from './components/WardenTrackerPanel';
 import { CharacterCreatorModal } from './components/CharacterCreatorModal';
+import { GraphicsSelectModal } from './components/GraphicsSelectModal';
 import {
   type EmoteId,
   isWinterSeasonActive,
@@ -106,6 +107,61 @@ import {
   type PlayerCustomizationProfile,
   saveLocalCustomization,
 } from './game/customization';
+import {
+  type DeviceCapabilities,
+  GRAPHICS_PRESET_META,
+  type GraphicsAdvancedOverrides,
+  type GraphicsConfig,
+  type GraphicsPresetId,
+  type GraphicsRecommendation,
+  type SavedGraphicsPreferences,
+  computeEffectivePixelRatio,
+  createRecommendedPreferences,
+  detectDeviceCapabilities,
+  loadGraphicsPreferences,
+  normalizePresetId,
+  recommendGraphicsPreset,
+  resolveGraphicsConfig,
+  saveGraphicsPreferences,
+} from './game/graphicsManager';
+import type { BiomeId } from './game/worldGen';
+
+function makeInitialCapabilities(): DeviceCapabilities {
+  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : undefined;
+  return {
+    webglVersion: 0,
+    isSoftwareGl: false,
+    maxTextureSize: 4096,
+    maxCubeMapTextureSize: 1024,
+    maxAnisotropy: 4,
+    deviceMemoryGb: nav && typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
+    hardwareConcurrency: nav && typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : null,
+    screenWidth: isBrowser ? Math.max(0, window.screen?.width || window.innerWidth || 0) : 0,
+    screenHeight: isBrowser ? Math.max(0, window.screen?.height || window.innerHeight || 0) : 0,
+    devicePixelRatio: isBrowser ? Math.max(0.5, Math.min(4, window.devicePixelRatio || 1)) : 1,
+    isTouchDevice: isBrowser
+      ? 'ontouchstart' in window ||
+        (nav?.maxTouchPoints ?? 0) > 0 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
+      : false,
+    detectionSucceeded: false,
+  };
+}
+
+const BIOME_DISPLAY_NAMES: Record<BiomeId, string> = {
+  plains: 'Plains',
+  forest: 'Forest',
+  desert: 'Desert',
+  mountains: 'Mountains',
+  jungle: 'Jungle',
+  snow: 'Snowy Peaks',
+  savanna: 'Savanna',
+  swamp: 'Swamp',
+  beach: 'Beach',
+  ocean: 'Ocean',
+  river: 'River',
+};
 
 type ModalType =
   | 'none'
@@ -247,29 +303,70 @@ export default function App() {
   });
   const [touchSprint, setTouchSprint] = useState<boolean>(false);
 
-  const [gameSettings, setGameSettings] = useState<GameSettings>(() => {
+  const [deviceCaps, setDeviceCaps] = useState<DeviceCapabilities>(() => makeInitialCapabilities());
+  const [graphicsPrefs, setGraphicsPrefs] = useState<SavedGraphicsPreferences>(() => {
+    const saved = loadGraphicsPreferences();
+    if (saved) return saved;
     const isTouch =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window ||
         (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
         Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
     return {
+      version: 1,
+      selectedPreset: isTouch ? 'medium' : 'high',
+      overrides: {},
+      hasConfirmedPreJoin: false,
+    };
+  });
+  const [showGraphicsModal, setShowGraphicsModal] = useState<'none' | 'prejoin' | 'edit'>('none');
+  const pendingJoinRef = useRef<{ nickname: string; adminPasscode?: string } | null>(null);
+
+  const graphicsRecommendation = React.useMemo<GraphicsRecommendation>(
+    () => recommendGraphicsPreset(deviceCaps),
+    [deviceCaps]
+  );
+
+  const [gameSettings, setGameSettings] = useState<GameSettings>(() => {
+    const saved = loadGraphicsPreferences();
+    const isTouch =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+        Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
+    const initPreset: GraphicsPresetId = saved
+      ? saved.selectedPreset
+      : isTouch
+      ? 'medium'
+      : 'high';
+    const initCfg = resolveGraphicsConfig(initPreset, saved?.overrides, null);
+    return {
       fov: 75,
-      renderDistance: isTouch ? 2 : 3,
-      graphicsPreset: isTouch ? 'medium' : 'ultra',
+      renderDistance: initCfg.renderDistance,
+      graphicsPreset: initPreset,
       soundVolume: 0.8,
       musicVolume: 0.5,
       weatherVolume: 0.6,
       weather: 'clear',
       season: 'summer',
       isAutoDayNight: true,
-      windSway: false,
+      windSway: initCfg.windSwayDefault,
       cameraMode: 'first-person',
       mouseSensitivity: 0.0022,
     };
   });
 
   const isSoftwareGlRef = useRef<boolean>(false);
+  const deviceCapsRef = useRef<DeviceCapabilities>(deviceCaps);
+  const graphicsPrefsRef = useRef<SavedGraphicsPreferences>(graphicsPrefs);
+  const resolvedGraphicsRef = useRef<GraphicsConfig>(
+    resolveGraphicsConfig(graphicsPrefs.selectedPreset, graphicsPrefs.overrides, deviceCaps)
+  );
+  const currentBiomeRef = useRef<{ cx: number; cz: number; biome: BiomeId }>({
+    cx: 999999,
+    cz: 999999,
+    biome: 'plains',
+  });
   const shadowConfigRef = useRef<{ enabled: boolean; type: THREE.ShadowMapType }>({
     enabled: false,
     type: THREE.PCFShadowMap,
@@ -1079,43 +1176,42 @@ export default function App() {
     camera.rotation.order = 'YXZ';
     scene.add(camera);
 
-    const isSoftwareGl = (() => {
-      const gl = document.createElement('canvas').getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
-    isSoftwareGlRef.current = isSoftwareGl;
-
-    const initSettings = stateRefs.current.gameSettings;
-    const initPreset = initSettings.graphicsPreset;
-    const dpr = window.devicePixelRatio || 1;
-    const initPixelRatio = isSoftwareGl
-      ? 1
-      : initPreset === 'low'
-      ? 1
-      : initPreset === 'medium'
-      ? Math.min(dpr, 1.15)
-      : initPreset === 'cinematic'
-      ? Math.min(dpr, 2.0)
-      : Math.min(dpr, 1.35);
-    const initShadows = !isSoftwareGl && initPreset !== 'low';
-    const initShadowType = initPreset === 'cinematic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    const initShadowSize: 512 | 1024 | 2048 =
-      initPreset === 'medium' ? 512 : initPreset === 'cinematic' ? 2048 : 1024;
-    shadowConfigRef.current = { enabled: initShadows, type: initShadowType };
-
+    // Probe WebGL safely without creating a throwaway second context
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: true,
       powerPreference: 'high-performance',
       stencil: false,
     });
+    const detectedCaps = detectDeviceCapabilities(renderer);
+    const isSoftwareGl = detectedCaps.isSoftwareGl;
+    isSoftwareGlRef.current = isSoftwareGl;
+    deviceCapsRef.current = detectedCaps;
+    setDeviceCaps(detectedCaps);
+
+    const savedPrefs = loadGraphicsPreferences();
+    const initialPrefs = savedPrefs ?? createRecommendedPreferences(detectedCaps, false);
+    graphicsPrefsRef.current = initialPrefs;
+    setGraphicsPrefs(initialPrefs);
+
+    const initCfg = resolveGraphicsConfig(initialPrefs.selectedPreset, initialPrefs.overrides, detectedCaps);
+    resolvedGraphicsRef.current = initCfg;
+    const initPixelRatio = computeEffectivePixelRatio(initCfg, detectedCaps.devicePixelRatio, isSoftwareGl);
+    const initShadows = initCfg.shadowsEnabled;
+    const initShadowType = initCfg.shadowSoft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const initShadowSize: 512 | 1024 | 2048 = initCfg.shadowMapSize;
+    shadowConfigRef.current = { enabled: initShadows, type: initShadowType };
+
+    // Sync React gameSettings to resolved preset (render distance & wind default) on first mount
+    setGameSettings((prev) => ({
+      ...prev,
+      graphicsPreset: initCfg.preset,
+      renderDistance: initCfg.renderDistance,
+      windSway: initCfg.windSwayDefault,
+    }));
+
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = initPreset === 'cinematic' ? 0.94 : 0.90;
+    renderer.toneMappingExposure = initCfg.exposure;
     renderer.shadowMap.enabled = initShadows;
     renderer.shadowMap.type = initShadowType;
     renderer.shadowMap.autoUpdate = initShadows;
@@ -1129,7 +1225,7 @@ export default function App() {
     const roomEnv = new RoomEnvironment();
     const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.36;
+    scene.environmentIntensity = 0.36 * initCfg.envIntensityScale;
     roomEnv.dispose();
     pmremGenerator.dispose();
 
@@ -1137,17 +1233,16 @@ export default function App() {
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     const world = new VoxelWorld(scene, 7391542);
-    const isMobileDevice =
-      'ontouchstart' in window ||
-      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
-      Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+    const isMobileDevice = detectedCaps.isTouchDevice;
     const waterParticles = new WaterParticleSystem(
       scene,
-      initPreset,
+      initCfg.preset,
       isMobileDevice,
       isSoftwareGl,
       initPixelRatio
     );
+    waterParticles.setAmbientEnabled(initCfg.ambientEffects);
+    waterParticles.setDensityScale(initCfg.particleDensity);
     world.onChunksGenerated = (chunks) => {
       if (stateRefs.current.sessionMode === 'multiplayer') {
         networkClientRef.current?.requestChunkMods(chunks);
@@ -1156,15 +1251,24 @@ export default function App() {
     world.onChunkUnloaded = (cx, cz) => {
       waterParticles.removeChunk(cx, cz);
     };
-    const maxAniso = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    world.atlasTexture.anisotropy = maxAniso;
-    world.normalTexture.anisotropy = maxAniso;
-    world.roughnessTexture.anisotropy = maxAniso;
-    world.emissiveTexture.anisotropy = maxAniso;
-    world.generateInitialWorld(0, 0, initSettings.renderDistance);
+    world.applyGraphicsFiltering(initCfg.textureFiltering, initCfg.anisotropy);
+    world.generateInitialWorld(0, 0, initCfg.renderDistance);
 
     const sky = new SkyManager(scene, initShadows, initShadowSize);
+    sky.applyGraphicsOptions({
+      cloudsEnabled: initCfg.cloudsEnabled,
+      cloudCount: initCfg.cloudCount,
+      fogEnabled: initCfg.fogEnabled,
+      fogDistanceScale: initCfg.fogDistanceScale,
+      shadowFrustumSize: initCfg.shadowFrustumSize,
+      shadowRadius: initCfg.shadowRadius,
+      shadowsEnabled: initCfg.shadowsEnabled,
+      shadowMapSize: initCfg.shadowMapSize,
+      weatherEffects: initCfg.weatherEffects,
+      ambientEffects: initCfg.ambientEffects,
+    });
     const weather = new WeatherSystem(scene);
+    weather.setQuality(initCfg.weatherEffects, initCfg.particleDensity);
     weather.onThunder = () => soundsRef.current.playThunder();
 
     const entities = new EntityManager(scene);
@@ -1238,14 +1342,14 @@ export default function App() {
       composer.addPass(new RenderPass(scene, camera));
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
-        initPreset === 'cinematic' ? 0.26 : 0.18,
+        initCfg.bloomStrength || 0.18,
         0.32,
         1.02
       );
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
     }
-    const useComposer = !isSoftwareGl && (initPreset === 'ultra' || initPreset === 'cinematic');
+    const useComposer = !isSoftwareGl && !!composer && initCfg.bloomEnabled;
 
     const playerPos = new THREE.Vector3(0, 36, 0);
     const playerVel = new THREE.Vector3(0, 0, 0);
@@ -1284,11 +1388,14 @@ export default function App() {
 
     const handleResize = () => {
       if (!engineRef.current) return;
-      const { camera: cam, renderer: rend, composer: comp } = engineRef.current;
-      cam.aspect = window.innerWidth / window.innerHeight;
+      const { camera: cam, renderer: rend, composer: comp, bloomPass: bp } = engineRef.current;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      cam.aspect = w / h;
       cam.updateProjectionMatrix();
-      rend.setSize(window.innerWidth, window.innerHeight);
-      if (comp) comp.setSize(window.innerWidth, window.innerHeight);
+      rend.setSize(w, h);
+      if (comp) comp.setSize(w, h);
+      if (bp) bp.resolution.set(Math.floor(w * 0.5), Math.floor(h * 0.5));
     };
     window.addEventListener('resize', handleResize);
 
@@ -1711,7 +1818,7 @@ export default function App() {
     };
   }, [flushPlayerStateImmediate]);
 
-  // Live Settings Synchronization (respects Software WebGL budget)
+  // Live Settings Synchronization (Smart Graphics Manager — zero renderer restart, zero GPU leaks)
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -1721,66 +1828,47 @@ export default function App() {
     soundsRef.current.masterVolume = gameSettings.soundVolume;
     soundsRef.current.weatherVolume = gameSettings.weatherVolume;
 
-    const isSwGl = isSoftwareGlRef.current;
-    const preset = gameSettings.graphicsPreset;
-    const dpr = window.devicePixelRatio || 1;
+    graphicsPrefsRef.current = graphicsPrefs;
+    deviceCapsRef.current = deviceCaps;
 
-    let targetPixelRatio = 1;
-    let nextShadows = false;
-    let nextShadowType: THREE.ShadowMapType = THREE.PCFShadowMap;
-    let nextMapSize: 512 | 1024 | 2048 = 512;
-    let nextExposure = 0.90;
+    const isSwGl = isSoftwareGlRef.current || deviceCaps.isSoftwareGl;
+    const cfg = resolveGraphicsConfig(graphicsPrefs.selectedPreset, graphicsPrefs.overrides, deviceCaps);
+    resolvedGraphicsRef.current = cfg;
 
-    if (isSwGl) {
-      targetPixelRatio = 1;
-      nextShadows = false;
-      nextShadowType = THREE.PCFShadowMap;
-      nextMapSize = 512;
-      nextExposure = 0.88;
-    } else if (preset === 'low') {
-      targetPixelRatio = 1;
-      nextShadows = false;
-      nextShadowType = THREE.PCFShadowMap;
-      nextMapSize = 512;
-      nextExposure = 0.86;
-    } else if (preset === 'medium') {
-      targetPixelRatio = Math.min(dpr, 1.15);
-      nextShadows = true;
-      nextShadowType = THREE.PCFShadowMap;
-      nextMapSize = 512;
-      nextExposure = 0.88;
-    } else if (preset === 'high') {
-      targetPixelRatio = Math.min(dpr, 1.35);
-      nextShadows = true;
-      nextShadowType = THREE.PCFShadowMap;
-      nextMapSize = 1024;
-      nextExposure = 0.90;
-    } else if (preset === 'cinematic') {
-      targetPixelRatio = Math.min(dpr, 2.0);
-      nextShadows = true;
-      nextShadowType = THREE.PCFSoftShadowMap;
-      nextMapSize = 2048;
-      nextExposure = 0.94;
-    } else {
-      targetPixelRatio = Math.min(dpr, 1.5);
-      nextShadows = true;
-      nextShadowType = THREE.PCFShadowMap;
-      nextMapSize = 1024;
-      nextExposure = 0.90;
-    }
-
+    const targetPixelRatio = computeEffectivePixelRatio(cfg, window.devicePixelRatio || 1, isSwGl);
     if (Math.abs(engine.renderer.getPixelRatio() - targetPixelRatio) > 0.01) {
       engine.renderer.setPixelRatio(targetPixelRatio);
       if (engine.composer) engine.composer.setPixelRatio(targetPixelRatio);
     }
-    engine.renderer.toneMappingExposure = nextExposure;
-    engine.useComposer =
-      !isSwGl && !!engine.composer && (preset === 'ultra' || preset === 'cinematic');
-    if (engine.bloomPass) {
-      engine.bloomPass.strength = preset === 'cinematic' ? 0.26 : 0.18;
-    }
-    engine.waterParticles.setQuality(preset, targetPixelRatio, touchControlsEnabled);
 
+    engine.renderer.toneMappingExposure = cfg.exposure;
+    engine.useComposer = !isSwGl && !!engine.composer && cfg.bloomEnabled;
+    if (engine.bloomPass) {
+      engine.bloomPass.strength = cfg.bloomEnabled ? cfg.bloomStrength : 0;
+    }
+
+    engine.world.applyGraphicsFiltering(cfg.textureFiltering, cfg.anisotropy);
+    engine.sky.applyGraphicsOptions({
+      cloudsEnabled: cfg.cloudsEnabled,
+      cloudCount: cfg.cloudCount,
+      fogEnabled: cfg.fogEnabled,
+      fogDistanceScale: cfg.fogDistanceScale,
+      shadowFrustumSize: cfg.shadowFrustumSize,
+      shadowRadius: cfg.shadowRadius,
+      shadowsEnabled: cfg.shadowsEnabled,
+      shadowMapSize: cfg.shadowMapSize,
+      weatherEffects: cfg.weatherEffects,
+      ambientEffects: cfg.ambientEffects,
+    });
+    engine.weather.setQuality(cfg.weatherEffects, cfg.particleDensity);
+    engine.waterParticles.setQuality(cfg.preset, targetPixelRatio, touchControlsEnabled);
+    engine.waterParticles.setAmbientEnabled(cfg.ambientEffects);
+    engine.waterParticles.setDensityScale(cfg.particleDensity);
+
+    const nextShadows = cfg.shadowsEnabled;
+    const nextShadowType: THREE.ShadowMapType = cfg.shadowSoft
+      ? THREE.PCFSoftShadowMap
+      : THREE.PCFShadowMap;
     const prevShadow = shadowConfigRef.current;
     if (prevShadow.enabled !== nextShadows || prevShadow.type !== nextShadowType) {
       engine.renderer.shadowMap.enabled = nextShadows;
@@ -1795,8 +1883,7 @@ export default function App() {
         }
       });
     }
-    engine.sky.setShadowQuality(nextShadows, nextMapSize);
-  }, [gameSettings, isMuted]);
+  }, [gameSettings, graphicsPrefs, deviceCaps, isMuted, touchControlsEnabled]);
 
   // Update held item mesh on hand
   useEffect(() => {
@@ -1895,6 +1982,8 @@ export default function App() {
         engine.lastFpsUpdate = time;
       }
 
+      const activeCfg = resolvedGraphicsRef.current;
+
       if (s.gameState === 'title') {
         engine.titlePanAngle += dt * 0.15;
         const radius = 25;
@@ -1905,7 +1994,9 @@ export default function App() {
         );
         engine.camera.lookAt(0, 26, 0);
         engine.camera.rotation.z = 0;
-        engine.sky.update(dt, sc.titleTarget);
+        engine.sky.update(dt, sc.titleTarget, 'clear', false, 1.8, 0.3, false, 'plains');
+        engine.scene.environmentIntensity = engine.sky.suggestedEnvIntensity * activeCfg.envIntensityScale;
+        engine.world.updateAtmosphereEmissive(engine.sky.nightFactor, activeCfg.emissiveScale);
         engine.world.updateShaders(time * 0.001, engine.sky.sunDir, engine.sky.horizonColor, false);
         engine.waterParticles.update(dt, engine.world, engine.camera.position, false, engine.sky.sunDir, 'clear');
         if (engine.useComposer && engine.composer) engine.composer.render();
@@ -1921,7 +2012,18 @@ export default function App() {
             engine.sky.setTimeOfDay(serverTime);
           }
         }
-        engine.sky.update(dt * 0.2, engine.playerPos, s.gameSettings.weather);
+        engine.sky.update(
+          dt * 0.2,
+          engine.playerPos,
+          s.gameSettings.weather,
+          false,
+          engine.weather.windSpeed,
+          engine.weather.windAngle,
+          sc.wasHeadInWater,
+          currentBiomeRef.current.biome
+        );
+        engine.scene.environmentIntensity = engine.sky.suggestedEnvIntensity * activeCfg.envIntensityScale;
+        engine.world.updateAtmosphereEmissive(engine.sky.nightFactor, activeCfg.emissiveScale);
         if (engine.useComposer && engine.composer) engine.composer.render();
         else engine.renderer.render(engine.scene, engine.camera);
         scheduleNext();
@@ -2014,6 +2116,18 @@ export default function App() {
         if (sc.overdriveTimer === 0) setOverdriveActive(false);
       }
 
+      // Cached 4-block cell biome lookup for smooth biome-aware atmosphere & F3 display
+      const bCellX = Math.floor(playerPos.x / 4);
+      const bCellZ = Math.floor(playerPos.z / 4);
+      if (bCellX !== currentBiomeRef.current.cx || bCellZ !== currentBiomeRef.current.cz) {
+        currentBiomeRef.current.cx = bCellX;
+        currentBiomeRef.current.cz = bCellZ;
+        currentBiomeRef.current.biome = world.generator.getColumnInfo(
+          Math.floor(playerPos.x),
+          Math.floor(playerPos.z)
+        ).biome;
+      }
+
       sky.update(
         dt,
         playerPos,
@@ -2021,10 +2135,13 @@ export default function App() {
         weather.isLightningFlashing || sc.lightningFlashTimer > 0,
         weather.windSpeed,
         weather.windAngle,
-        sc.wasHeadInWater
+        sc.wasHeadInWater,
+        currentBiomeRef.current.biome
       );
+      engine.scene.environmentIntensity = sky.suggestedEnvIntensity * activeCfg.envIntensityScale;
+      world.updateAtmosphereEmissive(sky.nightFactor, activeCfg.emissiveScale);
 
-      // Handheld dynamic torch / lantern / lava-bucket illumination
+      // Handheld dynamic torch / lantern / lava-bucket illumination (gently richer at night)
       const heldIdNow = s.inventory[s.selectedHotbarIndex]?.id;
       const isWarmHeld =
         heldIdNow === 'torch' ||
@@ -2037,8 +2154,9 @@ export default function App() {
       if (isWarmHeld || isSoulHeld) {
         engine.playerLight.position.set(playerPos.x, playerPos.y + 1.35, playerPos.z);
         engine.playerLight.color.setHex(isSoulHeld ? 0x38bdf8 : 0xffaa44);
+        const nightBoost = activeCfg.ambientEffects ? 1 + sky.nightFactor * 0.25 : 1.0;
         const flicker = isWarmHeld ? 1.48 + Math.sin(time * 0.011) * 0.13 : 1.38;
-        engine.playerLight.intensity = flicker;
+        engine.playerLight.intensity = flicker * nightBoost;
       } else {
         engine.playerLight.intensity = 0;
       }
@@ -4317,8 +4435,59 @@ export default function App() {
     setSelectedHotbarIndex((prev) => (e.deltaY > 0 ? (prev + 1) % 9 : (prev + 8) % 9));
   };
 
-  // Join the single shared Global Public World (Colyseus)
-  const handleJoinGlobalWorld = async (nickname: string, adminPasscode?: string) => {
+  // Client-only Smart Graphics Manager handlers (persisted locally, never sent over multiplayer)
+  const applyGraphicsPrefsUpdate = useCallback(
+    (nextPrefs: SavedGraphicsPreferences, syncPresetDefaults: boolean = false) => {
+      saveGraphicsPreferences(nextPrefs);
+      graphicsPrefsRef.current = nextPrefs;
+      setGraphicsPrefs(nextPrefs);
+      const nextCfg = resolveGraphicsConfig(nextPrefs.selectedPreset, nextPrefs.overrides, deviceCapsRef.current);
+      setGameSettings((prev) => ({
+        ...prev,
+        graphicsPreset: nextCfg.preset,
+        renderDistance: nextCfg.renderDistance,
+        ...(syncPresetDefaults ? { windSway: nextCfg.windSwayDefault } : {}),
+      }));
+    },
+    []
+  );
+
+  const handleSelectGraphicsPreset = useCallback(
+    (preset: GraphicsPresetId) => {
+      const normalized = normalizePresetId(preset, 'medium');
+      const nextPrefs: SavedGraphicsPreferences = {
+        version: 1,
+        selectedPreset: normalized,
+        overrides: {},
+        hasConfirmedPreJoin: graphicsPrefsRef.current.hasConfirmedPreJoin,
+      };
+      applyGraphicsPrefsUpdate(nextPrefs, true);
+    },
+    [applyGraphicsPrefsUpdate]
+  );
+
+  const handleUpdateGraphicsOverrides = useCallback(
+    (patch: Partial<GraphicsAdvancedOverrides>) => {
+      const cur = graphicsPrefsRef.current;
+      const nextPrefs: SavedGraphicsPreferences = {
+        ...cur,
+        overrides: { ...cur.overrides, ...patch },
+      };
+      applyGraphicsPrefsUpdate(nextPrefs, false);
+    },
+    [applyGraphicsPrefsUpdate]
+  );
+
+  const handleResetGraphicsToRecommended = useCallback(() => {
+    const nextPrefs = createRecommendedPreferences(
+      deviceCapsRef.current,
+      graphicsPrefsRef.current.hasConfirmedPreJoin
+    );
+    applyGraphicsPrefsUpdate(nextPrefs, true);
+  }, [applyGraphicsPrefsUpdate]);
+
+  // Execute joining the single shared Global Public World (Colyseus)
+  const executeJoinGlobalWorld = async (nickname: string, adminPasscode?: string) => {
     const engine = engineRef.current;
     if (!engine || isConnectingMp) return;
 
@@ -5773,13 +5942,54 @@ export default function App() {
           onStartGame={handleStartGame}
           hasSavedWorld={hasSavedWorld}
           onLoadSavedWorld={handleLoadWorld}
-          onJoinGlobalWorld={handleJoinGlobalWorld}
+          onJoinGlobalWorld={(nickname, adminPasscode) => {
+            if (!graphicsPrefsRef.current.hasConfirmedPreJoin) {
+              pendingJoinRef.current = { nickname, adminPasscode };
+              setShowGraphicsModal('prejoin');
+              return;
+            }
+            return executeJoinGlobalWorld(nickname, adminPasscode);
+          }}
           onOpenCustomization={() => {
             setCustomizationError(null);
             setCustomizationModalOpen(true);
           }}
+          onOpenGraphicsSelector={() => setShowGraphicsModal('edit')}
+          graphicsPresetLabel={GRAPHICS_PRESET_META[graphicsPrefs.selectedPreset].label}
+          recommendedPresetLabel={GRAPHICS_PRESET_META[graphicsRecommendation.preset].label}
           isConnectingMp={isConnectingMp}
           mpError={mpError}
+        />
+      )}
+
+      {/* Pre-Join / Title Smart Graphics Selection Modal */}
+      {showGraphicsModal !== 'none' && (
+        <GraphicsSelectModal
+          mode={showGraphicsModal}
+          prefs={graphicsPrefs}
+          recommendation={graphicsRecommendation}
+          capabilities={deviceCaps}
+          onSelectPreset={handleSelectGraphicsPreset}
+          onUpdateOverrides={handleUpdateGraphicsOverrides}
+          onResetToRecommended={handleResetGraphicsToRecommended}
+          onConfirm={() => {
+            const nextPrefs: SavedGraphicsPreferences = {
+              ...graphicsPrefsRef.current,
+              hasConfirmedPreJoin: true,
+            };
+            applyGraphicsPrefsUpdate(nextPrefs, false);
+            const pending = pendingJoinRef.current;
+            const wasPreJoin = showGraphicsModal === 'prejoin';
+            pendingJoinRef.current = null;
+            setShowGraphicsModal('none');
+            if (wasPreJoin && pending) {
+              void executeJoinGlobalWorld(pending.nickname, pending.adminPasscode);
+            }
+          }}
+          onCancel={() => {
+            pendingJoinRef.current = null;
+            setShowGraphicsModal('none');
+          }}
         />
       )}
 
@@ -5961,7 +6171,7 @@ export default function App() {
               fps={fpsDisplay}
               entitiesCount={engineRef.current?.entities.mobs.size || 0}
               timeOfDay={engineRef.current?.sky.timeOfDay || 0.5}
-              biome={playerCoords.y > 50 ? 'Snowy Peaks' : playerCoords.y <= 26 ? 'Ocean / Coast' : 'Temperate Plains'}
+              biome={BIOME_DISPLAY_NAMES[currentBiomeRef.current.biome] || 'Plains'}
             />
           )}
         </>
@@ -6364,6 +6574,12 @@ export default function App() {
       {activeModal === 'settings' && (
         <SettingsModal
           settings={gameSettings}
+          graphicsPrefs={graphicsPrefs}
+          graphicsRecommendation={graphicsRecommendation}
+          deviceCapabilities={deviceCaps}
+          onSelectGraphicsPreset={handleSelectGraphicsPreset}
+          onUpdateGraphicsOverrides={handleUpdateGraphicsOverrides}
+          onResetGraphics={handleResetGraphicsToRecommended}
           onUpdateSettings={(newSettings) => {
             if (newSettings.weather !== undefined && sessionMode === 'multiplayer') {
               if (playerRole !== 'admin') {
@@ -6375,6 +6591,12 @@ export default function App() {
                 return;
               }
               networkClientRef.current?.sendAdminWeather(newSettings.weather);
+            }
+            if (newSettings.renderDistance !== undefined) {
+              handleUpdateGraphicsOverrides({ renderDistance: newSettings.renderDistance });
+            }
+            if (newSettings.graphicsPreset !== undefined) {
+              handleSelectGraphicsPreset(normalizePresetId(newSettings.graphicsPreset, 'medium'));
             }
             setGameSettings((prev) => ({ ...prev, ...newSettings }));
           }}
