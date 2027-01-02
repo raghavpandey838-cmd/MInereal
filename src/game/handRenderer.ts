@@ -9,13 +9,27 @@ import { BLOCK_DEFS, ITEM_TO_BLOCK } from './constants';
 import { TextureManager } from './textures';
 
 function disposeObjectTree(root: THREE.Object3D) {
+  const disposedGeoms = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
   root.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.geometry?.dispose();
+      if (mesh.geometry && !disposedGeoms.has(mesh.geometry)) {
+        mesh.geometry.dispose();
+        disposedGeoms.add(mesh.geometry);
+      }
       const mat = mesh.material;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else mat?.dispose();
+      if (Array.isArray(mat)) {
+        for (const m of mat) {
+          if (!disposedMats.has(m)) {
+            m.dispose();
+            disposedMats.add(m);
+          }
+        }
+      } else if (mat && !disposedMats.has(mat)) {
+        mat.dispose();
+        disposedMats.add(mat);
+      }
     }
   });
 }
@@ -43,9 +57,11 @@ export class HandRenderer {
   public swingProgress: number = 0;
   public isSwinging: boolean = false;
   public currentItem: ItemId | null = null;
+  private disposed = false;
 
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera;
+    TextureManager.retain();
     this.handGroup = new THREE.Group();
     this.handGroup.position.set(0.35, -0.32, -0.6);
     this.camera.add(this.handGroup);
@@ -530,11 +546,15 @@ export class HandRenderer {
   }
 
   public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     if (this.heldItemObject) {
       this.handGroup.remove(this.heldItemObject);
       disposeObjectTree(this.heldItemObject);
+      this.heldItemObject = null;
     }
     this.camera.remove(this.handGroup);
+    TextureManager.release();
   }
 }
 
@@ -543,6 +563,7 @@ export class BlockHighlightManager {
   public selectionBox: THREE.LineSegments;
   public symmetryMarker: THREE.Line;
   public scene: THREE.Scene;
+  private disposed = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -613,5 +634,21 @@ export class BlockHighlightManager {
     }
     this.symmetryMarker.position.set(anchor.x + 0.5, y, anchor.z + 0.5);
     this.symmetryMarker.visible = true;
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.scene.remove(this.outlineMesh);
+    this.outlineMesh.geometry.dispose();
+    (this.outlineMesh.material as THREE.Material).dispose();
+
+    this.scene.remove(this.selectionBox);
+    this.selectionBox.geometry.dispose();
+    (this.selectionBox.material as THREE.Material).dispose();
+
+    this.scene.remove(this.symmetryMarker);
+    this.symmetryMarker.geometry.dispose();
+    (this.symmetryMarker.material as THREE.Material).dispose();
   }
 }

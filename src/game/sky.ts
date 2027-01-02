@@ -30,6 +30,7 @@ export class SkyManager {
   public horizonColor = new THREE.Color(0x7fb4f2);
   private underwaterFogColor = new THREE.Color(0x031830);
   private elapsed = 0;
+  private disposed = false;
 
   private makeCelestialTexture(isSun: boolean): THREE.CanvasTexture {
     const c = document.createElement('canvas');
@@ -80,7 +81,11 @@ export class SkyManager {
     return tex;
   }
 
-  constructor(scene: THREE.Scene, highQualityShadows: boolean = true) {
+  constructor(
+    scene: THREE.Scene,
+    shadowsEnabled: boolean = true,
+    shadowMapSize: 512 | 1024 | 2048 = shadowsEnabled ? 2048 : 1024
+  ) {
     this.scene = scene;
 
     // Atmospheric Horizon Fog
@@ -162,10 +167,9 @@ export class SkyManager {
 
     // Directional Sun / Moon Light with tight tracking orthographic shadow frustum
     this.dirLight = new THREE.DirectionalLight(0xfff1d6, 1.0);
-    this.dirLight.castShadow = true;
-    const shadowRes = highQualityShadows ? 2048 : 1024;
-    this.dirLight.shadow.mapSize.width = shadowRes;
-    this.dirLight.shadow.mapSize.height = shadowRes;
+    this.dirLight.castShadow = shadowsEnabled;
+    this.dirLight.shadow.mapSize.width = shadowMapSize;
+    this.dirLight.shadow.mapSize.height = shadowMapSize;
     this.dirLight.shadow.camera.near = 1;
     this.dirLight.shadow.camera.far = 130;
     this.dirLight.shadow.camera.left = -32;
@@ -251,6 +255,43 @@ export class SkyManager {
 
   public setTimeOfDay(time: number) {
     this.timeOfDay = ((time % 1.0) + 1.0) % 1.0;
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    this.scene.remove(this.skyDome);
+    this.skyDome.geometry.dispose();
+    this.skyMaterial.dispose();
+
+    this.scene.remove(this.sunMesh);
+    this.sunMesh.geometry.dispose();
+    const sunMat = this.sunMesh.material as THREE.MeshBasicMaterial;
+    sunMat.map?.dispose();
+    sunMat.dispose();
+
+    this.scene.remove(this.moonMesh);
+    this.moonMesh.geometry.dispose();
+    const moonMat = this.moonMesh.material as THREE.MeshBasicMaterial;
+    moonMat.map?.dispose();
+    moonMat.dispose();
+
+    this.scene.remove(this.clouds);
+    this.clouds.geometry.dispose();
+    this.cloudMaterial.dispose();
+
+    if (this.dirLight.shadow.map) {
+      this.dirLight.shadow.map.dispose();
+      this.dirLight.shadow.map = null;
+    }
+    this.scene.remove(this.dirLight);
+    this.scene.remove(this.dirLight.target);
+    this.scene.remove(this.hemiLight);
+
+    if (this.scene.fog === this.fog) {
+      this.scene.fog = null;
+    }
   }
 
   public update(

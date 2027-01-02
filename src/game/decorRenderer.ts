@@ -41,17 +41,26 @@ interface DecorEntry {
 }
 
 function disposeGroupResources(root: THREE.Object3D, sharedMats: Set<THREE.Material>) {
+  const disposedGeoms = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.geometry?.dispose();
+      if (mesh.geometry && !disposedGeoms.has(mesh.geometry)) {
+        mesh.geometry.dispose();
+        disposedGeoms.add(mesh.geometry);
+      }
       const mat = mesh.material;
       if (Array.isArray(mat)) {
         for (const m of mat) {
-          if (!sharedMats.has(m)) m.dispose();
+          if (!sharedMats.has(m) && !disposedMats.has(m)) {
+            m.dispose();
+            disposedMats.add(m);
+          }
         }
-      } else if (mat && !sharedMats.has(mat)) {
+      } else if (mat && !sharedMats.has(mat) && !disposedMats.has(mat)) {
         mat.dispose();
+        disposedMats.add(mat);
       }
     }
   });
@@ -73,6 +82,7 @@ export class DecorRenderer {
   private sharedMaterialSet: Set<THREE.Material> = new Set();
   private itemIconTexCache: Map<string, THREE.Texture> = new Map();
   private lightPool: THREE.PointLight[] = [];
+  private disposed = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -118,6 +128,7 @@ export class DecorRenderer {
     tex.minFilter = THREE.NearestFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     img.onload = () => {
+      if (this.disposed) return;
       tex.needsUpdate = true;
     };
     img.src = dataUrl;
@@ -170,6 +181,8 @@ export class DecorRenderer {
   }
 
   public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.clear();
     for (const mat of this.sharedMaterials.values()) {
       mat.dispose();

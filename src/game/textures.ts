@@ -39,13 +39,48 @@ export class TextureManager {
   private static iconCache: Map<string, string> = new Map();
   private static paintingCache: Map<string, THREE.CanvasTexture> = new Map();
 
-  // Height, roughness (0..255), and emissive RGB buffers across the full 256x256 atlas
+  // Height, roughness (0..255), and emissive RGB buffers across the full 256x1024 atlas
   private static atlasW = ATLAS_COLS * TILE_SIZE;
   private static atlasH = ATLAS_ROWS * TILE_SIZE;
   private static heightMap: Float32Array;
   private static roughMap: Uint8Array;
   private static emissiveCanvas: HTMLCanvasElement;
   private static emissiveCtx: CanvasRenderingContext2D;
+  private static refCount = 0;
+
+  public static retain(): void {
+    this.refCount++;
+  }
+
+  public static release(): void {
+    if (this.refCount > 0) this.refCount--;
+    if (this.refCount === 0) {
+      this.disposeSharedTextures();
+    }
+  }
+
+  public static disposeSharedTextures(): void {
+    if (this.atlasTexture) {
+      this.atlasTexture.dispose();
+      this.atlasTexture = null;
+    }
+    if (this.normalTexture) {
+      this.normalTexture.dispose();
+      this.normalTexture = null;
+    }
+    if (this.roughnessTexture) {
+      this.roughnessTexture.dispose();
+      this.roughnessTexture = null;
+    }
+    if (this.emissiveTexture) {
+      this.emissiveTexture.dispose();
+      this.emissiveTexture = null;
+    }
+    if (this.paintingCache.size > 0) {
+      this.paintingCache.forEach((tex) => tex.dispose());
+      this.paintingCache.clear();
+    }
+  }
 
   public static getAtlasTexture(): THREE.CanvasTexture {
     if (this.atlasTexture) return this.atlasTexture;

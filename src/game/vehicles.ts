@@ -28,10 +28,37 @@ export interface VehicleInstance {
   phase: number;
 }
 
+function disposeVehicleGroup(root: THREE.Object3D) {
+  const disposedGeoms = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      if (mesh.geometry && !disposedGeoms.has(mesh.geometry)) {
+        mesh.geometry.dispose();
+        disposedGeoms.add(mesh.geometry);
+      }
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        for (const m of mat) {
+          if (!disposedMats.has(m)) {
+            m.dispose();
+            disposedMats.add(m);
+          }
+        }
+      } else if (mat && !disposedMats.has(mat)) {
+        mat.dispose();
+        disposedMats.add(mat);
+      }
+    }
+  });
+}
+
 export class VehicleManager {
   public scene: THREE.Scene;
   public vehicles: Map<string, VehicleInstance> = new Map();
   public mountedVehicle: VehicleInstance | null = null;
+  private disposed = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -199,6 +226,7 @@ export class VehicleManager {
     const v = this.vehicles.get(id);
     if (!v) return;
     this.scene.remove(v.mesh);
+    disposeVehicleGroup(v.mesh);
     this.vehicles.delete(id);
     if (this.mountedVehicle?.id === id) {
       this.mountedVehicle = null;
@@ -370,8 +398,17 @@ export class VehicleManager {
   }
 
   public clearAll() {
-    this.vehicles.forEach((v) => this.scene.remove(v.mesh));
+    this.vehicles.forEach((v) => {
+      this.scene.remove(v.mesh);
+      disposeVehicleGroup(v.mesh);
+    });
     this.vehicles.clear();
     this.mountedVehicle = null;
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearAll();
   }
 }

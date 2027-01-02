@@ -324,6 +324,7 @@ export class WaterParticleSystem {
   private rippleColorAttr: THREE.InstancedBufferAttribute;
 
   private rActiveCount = 0;
+  private disposed = false;
   private rX = new Float32Array(MAX_POOL_RIPPLES);
   private rY = new Float32Array(MAX_POOL_RIPPLES);
   private rZ = new Float32Array(MAX_POOL_RIPPLES);
@@ -545,6 +546,8 @@ export class WaterParticleSystem {
   }
 
   public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.clear();
     this.scene.remove(this.pointsMesh);
     this.scene.remove(this.rippleMesh);

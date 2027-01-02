@@ -106,8 +106,59 @@ const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 const ITEM_DROP_GEOM = new THREE.BoxGeometry(0.32, 0.32, 0.32);
 
+// Module-level shared resources reused across EntityManager instances; never dispose per-instance
+const SHARED_GEOMS = new Set<THREE.BufferGeometry>([
+  PARTICLE_GEOM,
+  ARROW_GEOM,
+  PEARL_GEOM,
+  FIREBALL_GEOM,
+  SONIC_BOOM_GEOM,
+  TNT_GEOM,
+  FALL_BLOCK_GEOM,
+  ITEM_DROP_GEOM,
+]);
+const SHARED_MATS = new Set<THREE.Material>([
+  PARTICLE_MAT,
+  ARROW_PLAYER_MAT,
+  ARROW_MOB_MAT,
+  PEARL_MAT,
+  DRAGON_FIREBALL_MAT,
+  WITHER_SKULL_MAT,
+  PLAYER_FIREBALL_MAT,
+  SONIC_BOOM_MAT,
+  TNT_MAT_RED,
+  TNT_MAT_FLASH,
+  SAND_FALL_MAT,
+  GRAVEL_FALL_MAT,
+  LIGHTNING_MAT,
+  GRAPPLE_MAT,
+]);
+
+function disposeEntityObject(root: THREE.Object3D, protectedMats?: Set<THREE.Material>) {
+  const disposedGeoms = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const renderable = obj as THREE.Mesh | THREE.Line;
+    const geom = renderable.geometry;
+    if (geom && !SHARED_GEOMS.has(geom) && !disposedGeoms.has(geom)) {
+      geom.dispose();
+      disposedGeoms.add(geom);
+    }
+    const mat = renderable.material;
+    if (!mat) return;
+    const mats = Array.isArray(mat) ? mat : [mat];
+    for (const m of mats) {
+      if (!SHARED_MATS.has(m) && !protectedMats?.has(m) && !disposedMats.has(m)) {
+        m.dispose();
+        disposedMats.add(m);
+      }
+    }
+  });
+}
+
 export class EntityManager {
   public scene: THREE.Scene;
+  private disposed = false;
   public mobs: Map<
     string,
     {
@@ -496,7 +547,11 @@ export class EntityManager {
   }
 
   public clearAll() {
-    this.mobs.forEach(({ mesh }) => this.scene.remove(mesh));
+    const cachedDropMats = new Set<THREE.Material>(this.itemDropMaterials.values());
+    this.mobs.forEach(({ mesh }) => {
+      this.scene.remove(mesh);
+      disposeEntityObject(mesh, cachedDropMats);
+    });
     this.mobs.clear();
     this.arrows.forEach(({ mesh }) => this.scene.remove(mesh));
     this.arrows.clear();
@@ -514,8 +569,33 @@ export class EntityManager {
     this.fallingBlocks.clear();
     for (const fx of this.transientFX) {
       this.scene.remove(fx.obj);
+      disposeEntityObject(fx.obj, cachedDropMats);
     }
     this.transientFX.length = 0;
+    this.activeParticles.length = 0;
+    this.particlePoolMesh.count = 0;
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearAll();
+    this.scene.remove(this.particlePoolMesh);
+    this.itemDropMaterials.forEach((mat) => {
+      mat.map?.dispose();
+      mat.dispose();
+    });
+    this.itemDropMaterials.clear();
+    this.particleColors.clear();
+    this.onDragonDefeated = undefined;
+    this.onBossDefeated = undefined;
+    this.onExplosion = undefined;
+    this.onSplash = undefined;
+    this.onMobSound = undefined;
+    this.onSonicBoom = undefined;
+    this.onFireballShoot = undefined;
+    this.onBlocksChanged = undefined;
+    this.onTntIgniteRequested = undefined;
   }
 
   private getItemDropMaterial(itemId: string): THREE.MeshStandardMaterial {
@@ -606,6 +686,7 @@ export class EntityManager {
       this.spawnParticleBurst(entry.entity.x, entry.entity.y + 1.1, entry.entity.z, '#facc15', 16);
     }
     this.scene.remove(entry.mesh);
+    disposeEntityObject(entry.mesh);
     this.mobs.delete(id);
   }
 
@@ -788,6 +869,7 @@ export class EntityManager {
       }
       this.spawnParticleBurst(entity.x, entity.y + 1.2, entity.z, '#facc15', 18);
       this.scene.remove(mesh);
+      disposeEntityObject(mesh);
       this.mobs.delete(id);
       return true;
     }
@@ -1056,10 +1138,7 @@ export class EntityManager {
       fx.life -= dt;
       if (fx.life <= 0) {
         this.scene.remove(fx.obj);
-        fx.obj.traverse((c) => {
-          const m = c as THREE.Mesh | THREE.Line;
-          if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose();
-        });
+        disposeEntityObject(fx.obj);
         this.transientFX.splice(i, 1);
       }
     }
@@ -1364,6 +1443,7 @@ export class EntityManager {
             if (entity.type === 'creeper') {
               this.explodeAt(world, entity.x, entity.y + 0.5, entity.z, 3.8, playerPos, onPlayerDamage);
               this.scene.remove(mesh);
+              disposeEntityObject(mesh);
               this.mobs.delete(id);
               return;
             }

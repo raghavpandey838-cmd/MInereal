@@ -19,6 +19,7 @@ export class WeatherSystem {
   public windAngle: number = 0.4;
   public disableLocalThunder: boolean = false;
   public onThunder?: () => void;
+  private disposed = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -119,5 +120,23 @@ export class WeatherSystem {
     }
 
     this.particleGeometry.attributes.position.needsUpdate = true;
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.particles) {
+      this.scene.remove(this.particles);
+      this.particles = null;
+    }
+    if (this.particleGeometry) {
+      this.particleGeometry.dispose();
+      this.particleGeometry = null;
+    }
+    if (this.particleMaterial) {
+      this.particleMaterial.dispose();
+      this.particleMaterial = null;
+    }
+    this.onThunder = undefined;
   }
 }

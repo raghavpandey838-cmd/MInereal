@@ -1163,8 +1163,7 @@ export default function App() {
     world.emissiveTexture.anisotropy = maxAniso;
     world.generateInitialWorld(0, 0, initSettings.renderDistance);
 
-    const sky = new SkyManager(scene, initShadows);
-    sky.setShadowQuality(initShadows, initShadowSize);
+    const sky = new SkyManager(scene, initShadows, initShadowSize);
     const weather = new WeatherSystem(scene);
     weather.onThunder = () => soundsRef.current.playThunder();
 
@@ -1616,9 +1615,20 @@ export default function App() {
       void networkClientRef.current?.disconnect();
       clearRemotePlayers();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      hand.dispose();
+      entities.dispose();
+      vehicles.dispose();
+      highlighter.dispose();
+      playerModel.dispose();
+      scene.remove(playerLight);
+      playerLight.dispose();
       waterParticles.dispose();
+      weather.dispose();
+      sky.dispose();
+      world.dispose();
       bloomPass?.dispose();
       composer?.dispose();
+      scene.environment = null;
       envTarget.dispose();
       renderer.dispose();
       renderer.domElement.remove();

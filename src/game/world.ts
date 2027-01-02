@@ -88,6 +88,7 @@ export class VoxelWorld {
   private hasPendingMissing = true;
   public decorMeta: Map<string, DecorRecord> = new Map();
   public decorRenderer: DecorRenderer;
+  private disposed = false;
 
   constructor(scene: THREE.Scene, seed: number = DEFAULT_WORLD_SEED) {
     this.scene = scene;
@@ -95,6 +96,7 @@ export class VoxelWorld {
     this.seed = seed;
     this.noise = new SimplexNoise(seed);
     this.generator = new WorldGenerator(seed);
+    TextureManager.retain();
     this.atlasTexture = TextureManager.getAtlasTexture();
     this.normalTexture = TextureManager.getNormalTexture();
     this.roughnessTexture = TextureManager.getRoughnessTexture();
@@ -116,18 +118,13 @@ export class VoxelWorld {
 
     this.solidMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.timeUniform;
-      shader.uniforms.uWind = this.windUniform;
       shader.vertexShader =
-        `uniform float uTime;\nuniform float uWind;\nvarying vec3 vWorldPos;\n` +
+        `varying vec3 vWorldPos;\n` +
         shader.vertexShader.replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
           vec4 solidWp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = solidWp.xyz;
-          if (uWind > 0.5 && normal.y > 0.2 && solidWp.y > 26.0) {
-            float sway = sin(uTime * 2.1 + solidWp.x * 0.65 + solidWp.z * 0.55) * 0.032;
-            transformed.x += sway;
-          }`
+          vWorldPos = solidWp.xyz;`
         );
 
       shader.fragmentShader =
@@ -286,6 +283,19 @@ export class VoxelWorld {
     this.hasPendingMissing = true;
     this.decorMeta.clear();
     this.decorRenderer.clear();
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearWorldData();
+    this.decorRenderer.dispose();
+    this.solidMaterial.dispose();
+    this.waterMaterial.dispose();
+    this.cutoutMaterial.dispose();
+    this.onChunksGenerated = undefined;
+    this.onChunkUnloaded = undefined;
+    TextureManager.release();
   }
 
   public getDecorMeta(x: number, y: number, z: number): DecorRecord | undefined {
